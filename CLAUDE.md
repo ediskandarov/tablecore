@@ -14,7 +14,7 @@ TypeScript monorepo with Bun workspaces.
 
 - Guarantees, not features. Do not add a capability without a written guarantee and a test that proves it.
 - Work on one guarantee at a time, in the order of their numbers.
-- Prove a guarantee with property tests (fast-check) across the full path JS → JSON → engine → SQLite → JSON → JS.
+- Prove a guarantee with property tests (fast-check) through the public interface in `docs/specs/operations.md`, from the Zod schema to SQLite and back.
 - Docs and code in English.
 - Git Commits
   - The project must be fun - use gitmoji for git commit messages

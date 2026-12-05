@@ -1,0 +1,119 @@
+# Operations: the public interface
+
+Status: ready-for-agent
+
+This is the contract every guarantee builds on. Implement only the parts the current guarantee lists under **Implemented by**.
+
+## Problem Statement
+
+A Host application needs one stable way to create and change Tables and Fields, write Records, read them back, and know when the schema it holds is stale. Names must stay readable in the SQLite file, every change must be reversible until the Journal is pruned, and a client working from an old schema must not write into the wrong Field.
+
+## Solution
+
+Two kinds of Operation, both plain data validated by Zod: schema Operations through `doc.apply`, Record Operations through `doc.table(tableId).apply`. Every Operation is appended to one Journal with its inverse. The schema has a Revision; any `apply` can require it with `expectedRevision`.
+
+## User Stories
+
+1. As a Host application developer, I want to create a Table with its Fields in one Operation, so that a Table never exists half-built.
+2. As a Host application developer, I want to give every Table and Field a Name and a Label, so that the SQLite file is readable and End users see their own wording.
+3. As a Host application developer, I want an invalid Name rejected rather than repaired, so that the Name I sent is the Name that exists.
+4. As a Host application developer, I want to rename a Table or Field by its id, so that references survive the rename.
+5. As a Host application developer, I want a deleted Table or Field to free its Name at once, so that End users can reuse it.
+6. As a Host application developer, I want Operations to be data validated by a Zod schema, so that the client can check them before sending.
+7. As a Host application developer, I want to read the current schema with its Revision, so that I can build forms and Zod schemas for it.
+8. As a Host application developer, I want a write made against a stale schema rejected, so that a renamed Field never receives a Value meant for another.
+9. As a Host application developer, I want Record writes by other clients to leave the Revision alone, so that they do not reject my writes.
+10. As a Host application developer, I want to read a Record as an object keyed by Field Names, validated by the Record's Zod schema.
+11. As a Host application developer, I want to update only some Fields of a Record, so that the others stay untouched.
+12. As an End user, I want to undo my changes to Records and to the schema, so that a mistake is not final.
+13. As a Host application operator, I want to prune the Journal, so that it does not grow forever and deleted data is finally removed.
+14. As an engine maintainer, I want one call that reports every broken invariant, so that each guarantee's tests can check it after any sequence of Operations.
+
+## Implementation Decisions
+
+### Names, Labels and ids
+
+- **Name**: `^[a-z][a-z0-9_]*$`, at most 64 characters, never `id` or `sqlite_*`, unique among live Tables of a Document or live Fields of a Table. Validated, never derived or repaired (ADR 0009).
+- **Label**: required string stored as given; rejected if empty, whitespace-only, longer than 255 characters, or containing control characters or lone surrogates. Not unique.
+- `tableId`, `fieldId`, `recordId`: `INTEGER PRIMARY KEY AUTOINCREMENT`, never reused.
+- All Columns are nullable; `NULL` means no Value. Field order is the client's concern.
+
+### Interface
+
+Type shape, trimmed to the decisions:
+
+```ts
+// @tablecore/schema
+fieldType: z.ZodEnum<["text", "number", "checkbox", "date"]>
+fieldValue: { [T in FieldType]: z.ZodType }   // normalize_T, see Guarantee 1
+name, label: z.ZodType<string>
+schemaOperation: z.ZodDiscriminatedUnion       // by "type"
+recordOperation: z.ZodDiscriminatedUnion       // by "type"
+
+// @tablecore/engine
+openDocument(path: string): Document           // ":memory:" for tests
+
+Document
+  apply(op: unknown, options?: { expectedRevision?: number }): { seq; revision; result }
+  table(tableId): Table
+  schema(): { revision; tables: { id; name; label; fields: { id; name; label; fieldType }[] }[] }
+  prune(seq): void
+  checkInvariants(): Violation[]               // empty when every invariant holds
+  close(): void
+
+Table
+  apply(op: unknown, options?: { expectedRevision?: number }): { seq; result }
+  read(recordId): { id; [name]: Value }
+  recordSchema(): z.ZodObject                  // strict; writes use .omit({ id: true }).partial()
+```
+
+| Operation      | Through       | Shape                                                   | `result`              |
+| -------------- | ------------- | ------------------------------------------------------- | --------------------- |
+| `createTable`  | `doc.apply`   | `name`, `label`, `fields: { name, label, fieldType }[]` | `tableId`, `fieldIds` |
+| `renameTable`  | `doc.apply`   | `tableId`, `name?`, `label?`                            |                       |
+| `deleteTable`  | `doc.apply`   | `tableId`                                               |                       |
+| `addField`     | `doc.apply`   | `tableId`, `name`, `label`, `fieldType`                 | `fieldId`             |
+| `renameField`  | `doc.apply`   | `fieldId`, `name?`, `label?`                            |                       |
+| `deleteField`  | `doc.apply`   | `fieldId`                                               |                       |
+| `createRecord` | `table.apply` | `values` (missing Fields have no Value)                 | `recordId`            |
+| `updateRecord` | `table.apply` | `recordId`, `values` (missing Fields unchanged)         |                       |
+
+- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision` and an unknown id are rejected with errors distinct from validation errors.
+- Changing a Field's type is not an Operation yet.
+- A rename of a Name is an `ALTER TABLE … RENAME` in the same transaction as the Metadata change.
+- Delete is soft: the Table or Column is renamed to an engine name starting with `_`, freeing its Name, and disappears from `schema()` and `recordSchema()`.
+
+### Journal, `seq` and Revision (ADR 0010)
+
+- Every Operation of either kind is appended to one Journal; `seq` is its `INTEGER PRIMARY KEY AUTOINCREMENT`.
+- For Record Operations the Journal stores only the inverse: old Values of the changed Fields, or the created `recordId`.
+- The Revision is stored in the Document, grows by exactly 1 with each schema Operation, is unchanged by Record Operations, and never decreases, not even on undo.
+- `prune(seq)` deletes Journal entries before `seq`, ends undo before that point, and drops Tables and Columns soft-deleted before it. Neither counter resets.
+- The undo interface is decided in Guarantee 5.
+
+### Invariants reported by `checkInvariants()`
+
+- Every Column holds a single SQLite storage class plus `NULL`.
+- `seq` strictly increases.
+- Across the Journal, the Revision grows by exactly 1 on each schema Operation and stays the same on each Record Operation; the Document's Revision equals the last entry's, or is not below it when the Journal is empty.
+
+### Implemented by
+
+| Guarantee                      | Parts                                                                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 1 Round-trip fidelity          | `createTable`, `createRecord`, `updateRecord`, `read`, `recordSchema`, `schema`, storage-class invariant, Name and Label validation |
+| 2 Schema conformance           | `recordSchema` matches Metadata after any Operation                                                                                 |
+| 4 Metadata and physical schema | `renameTable`, `deleteTable`, `addField`, `renameField`, `deleteField`, soft delete                                                 |
+| 5 Reversibility                | Journal of inverses, undo, `prune`                                                                                                  |
+| 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Journal invariants                                                                             |
+| 7 Identifier safety            | quoting of every identifier, Name validation as the only path for user text into SQL                                                |
+
+## Testing Decisions
+
+- Tests call only the public interface above; none query SQLite directly. `checkInvariants()` is how a test sees the physical state.
+- Each guarantee's property tests generate sequences of Operations and assert `checkInvariants()` is empty after each.
+- Prior art: none yet.
+
+## Out of Scope
+
+Changing a Field's type, reordering Fields, deleting Records, Links, Field options, concurrent writers to one Record (last write wins).

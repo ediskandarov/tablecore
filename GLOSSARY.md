@@ -15,7 +15,7 @@ The engine's own tables inside a **Document** that describe every **Table** and 
 _Avoid_: system tables, catalog
 
 **Column**:
-The SQL column that stores the **Values** of one **Field**, named by the Field's **Physical name**.
+The SQL column that stores the **Values** of one **Field**, named by the Field's **Name**.
 
 **Row**:
 The SQL row that stores one **Record**.
@@ -39,12 +39,12 @@ A **Field** whose **Value** points at **Records** of another **Table**.
 _Avoid_: relation, reference, foreign key
 
 **Name**:
-The label an **End user** gives a **Table** or **Field**; it lives only in **Metadata** and may change at any time.
-_Avoid_: title, label
+The lowercase ASCII identifier a client gives a **Table** or **Field**; it is also the Table's or **Column**'s name in SQL.
+_Avoid_: alias, slug, physical name
 
-**Physical name**:
-The immutable engine-generated id of a **Table** or **Field** (`t_…`, `f_…`), the only identifier that reaches SQL.
-_Avoid_: internal name, slug
+**Label**:
+The human-readable caption of a **Table** or **Field**, shown to **End users**.
+_Avoid_: title, display name
 
 ### Data
 
@@ -62,11 +62,15 @@ _Avoid_: conversion, coercion, casting
 ### Change
 
 **Operation**:
-A single change to the schema or data of a **Document**; the only way a Document changes.
+A single change to a **Document**, either to its schema (**Tables** and **Fields**) or to the **Records** of one Table; the only way a Document changes.
 _Avoid_: mutation, command, migration
 
+**Journal**:
+The ordered list of **Operations** applied to a **Document**, holding what is needed to reverse each one; it can be pruned, which ends reversal before that point.
+_Avoid_: log, history
+
 **Revision**:
-The position of a **Document**'s state in the sequence of **Operations** applied to it.
+The version of a **Document**'s schema; it grows with every schema **Operation** and never decreases.
 _Avoid_: version
 
 ### Project

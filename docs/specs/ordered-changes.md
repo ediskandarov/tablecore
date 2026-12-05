@@ -2,4 +2,6 @@
 
 Status: needs-triage
 
-> The Revision of a Document strictly increases; a client can fetch all Operations since a Revision.
+> `seq` strictly increases; the Revision grows by exactly 1 with every schema Operation and never decreases; an Operation with a stale `expectedRevision` is rejected and changes nothing; a client can fetch every schema Operation since a Revision that has not been pruned.
+
+See [Operations](operations.md) and ADR 0010.

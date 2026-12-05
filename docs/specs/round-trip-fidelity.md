@@ -10,7 +10,7 @@ A Host application writes the Values an End user enters and reads them back thro
 
 > If the engine accepts value `v` for a Field of type `T`, every read of that Field until the next change returns exactly `normalize_T(v)`. If `v` is rejected, the Document is unchanged. `normalize_T` is idempotent: `normalize_T(normalize_T(v)) = normalize_T(v)`.
 
-The statement covers the whole path JS → JSON → engine → SQLite → JSON → JS, not only SQLite. Every Normalization is written down below; there are no silent conversions.
+The statement covers the whole path through the public interface ([Operations](operations.md)): the Zod schema in `@tablecore/schema`, the engine, SQLite and back. Every normalized Value is JSON-safe: it survives `JSON.stringify` and `JSON.parse` unchanged, so the host's transport cannot alter it. Every Normalization is written down below; there are no silent conversions.
 
 ## User Stories
 
@@ -32,6 +32,7 @@ The statement covers the whole path JS → JSON → engine → SQLite → JSON �
 ## Implementation Decisions
 
 - Field types covered: text, number, checkbox, date.
+- Public interface: [Operations](operations.md). This guarantee implements `createTable`, `createRecord`, `updateRecord`, `read`, `recordSchema`, `schema`, Name and Label validation and the storage-class invariant.
 - `normalize_T` is a Zod schema per Field type in `@tablecore/schema`. It takes `unknown` (the result of `JSON.parse`) and either returns the normalized Value or rejects.
 - `@tablecore/engine` runs `normalize_T` on every write and is the only place the guarantee depends on. A client may run the same schema early; the engine never relies on that.
 - Input types are strict: no conversion between JS types. `null` means no Value for every Field type, and writing `null` clears the Value.
@@ -50,15 +51,16 @@ Decisions and the facts behind them: [01 empty vs absent](round-trip-fidelity/01
 
 ## Testing Decisions
 
-- Test only external behavior: write through the engine's public API, serialize through JSON, read back, compare.
+- Test only through the public interface: write with `table.apply`, read with `table.read`, check `doc.checkInvariants()`.
 - Property tests with fast-check, one per Field type:
 
   ```
-  for any generated v:
-    either write(f, v) is rejected and the Row is unchanged,
-    or     read(f) == normalize_T(v)
-    and    normalize_T(read(f)) == read(f)
-    and    typeof(column) in SQLite is the storage class of T, or null
+  for any generated v and Field f of type T in Record r:
+    either updateRecord { [f.name]: v } is rejected and read(r) is unchanged,
+    or     read(r)[f.name] == normalize_T(v)
+    and    normalize_T(read(r)[f.name]) == read(r)[f.name]
+    and    JSON.parse(JSON.stringify(read(r))) deep-equals read(r)
+    and    doc.checkInvariants() is empty
   ```
 
 - Generators deliberately produce edge Values: `-0`, ±(2^53−1), ±2^53, `NaN`, `±Infinity`, lone surrogates, NFD text, `''`, whitespace-only strings, `2026-02-29`, `2024-02-29`, `0000-01-01`, `9999-12-31`, full ISO date-time strings, values of the wrong JS type, `null`.

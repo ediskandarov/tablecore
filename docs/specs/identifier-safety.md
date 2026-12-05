@@ -2,6 +2,6 @@
 
 Status: needs-triage
 
-> Only engine-generated Physical names that pass a pattern check reach SQL.
+> Every identifier that reaches SQL is either a validated Name or an engine name starting with `_`, always quoted by one function; Values are always bound parameters.
 
-See ADR 0004.
+See ADR 0009.
