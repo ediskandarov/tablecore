@@ -1,0 +1,19 @@
+import { z } from "zod";
+
+const reserved = (value: string) => value === "id" || value.startsWith("sqlite_");
+
+export const name = z
+  .string()
+  .max(64)
+  .regex(
+    /^[a-z][a-z0-9_]*$/,
+    "A Name is lowercase ASCII letters, digits and _, starting with a letter",
+  )
+  .refine((value) => !reserved(value), "This Name is reserved");
+
+export const label = z
+  .string()
+  .refine((value) => value.isWellFormed(), "A Label must not contain lone surrogates")
+  .refine((value) => value.trim() !== "", "A Label must not be empty or whitespace-only")
+  .refine((value) => [...value].length <= 255, "A Label is at most 255 characters")
+  .refine((value) => !/\p{Cc}/u.test(value), "A Label must not contain control characters");

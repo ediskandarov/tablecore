@@ -1,0 +1,16 @@
+import { type FieldType, fieldValue } from "@tablecore/schema";
+import type { z } from "zod";
+
+import type { SqlValue } from "./sqlite.ts";
+
+export type StorageClass = "text" | "real" | "integer";
+
+type Codec = {
+  storageClass: StorageClass;
+  encode: z.ZodType<SqlValue>;
+  decode: (stored: SqlValue) => unknown;
+};
+
+export const codecs = {
+  text: { storageClass: "text", encode: fieldValue.text, decode: (stored) => stored },
+} satisfies Record<FieldType, Codec>;
