@@ -1,0 +1,52 @@
+# Working on tablecore
+
+## Repository
+
+TypeScript monorepo with Bun workspaces.
+
+- `packages/schema` — `@tablecore/schema`: Zod schemas, types and code shared by client and server
+- `packages/engine` — `@tablecore/engine`: SQLite, operations, queries
+- `GLOSSARY.md` — domain terms
+- `docs/adr/` — architecture decisions
+- `docs/specs/` — guarantees (one spec each) and their tickets
+
+## Rules
+
+- Guarantees, not features. Do not add a capability without a written guarantee and a test that proves it.
+- Work on one guarantee at a time, in the order of their numbers.
+- Prove a guarantee with property tests (fast-check) across the full path JS → JSON → engine → SQLite → JSON → JS.
+- Docs and code in English.
+- Git Commits
+  - The project must be fun - use gitmoji for git commit messages
+  - Do not commit until user asks to
+  - When commiting use short `Conventional Commits` specification `<type>[optional scope]: <description>`
+  - Extend `Conventional Commits` types with types available gitmoji
+- Documentation
+  - Do not write documentation until user asks to
+  - Put documentation in `docs` directory.
+  - Do not write documentation in README.md
+  - Do not dump context into code comments
+  - Matt Pocock skill documents are permitted
+- Domain-Driven Design
+  - Organize sub systems into clear boundaries
+  - Sub systems live in `packages`
+  - Sub system must be a resonable size or significant enough to have its own package
+- Coding Conventions
+  - The repository applies strict rules for type-checking, linting and formatting (code quality checks)
+  - Code quality checks run automatically upon commits with git hooks
+  - Use Bun for package management
+  - Produce idiomatic code with modern TypeScript v7 syntax
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown: specs and tickets are files under `docs/specs/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default labels, recorded in each file's `Status:` line. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` at the repo root and ADRs in `docs/adr/`. See `docs/agents/domain.md`.

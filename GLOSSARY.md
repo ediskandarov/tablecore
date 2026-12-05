@@ -1,0 +1,84 @@
+# tablecore
+
+A TypeScript library that keeps user-defined tables, their typed fields and their records inside one SQLite file, and states its behavior as tested guarantees.
+
+## Language
+
+### Storage
+
+**Document**:
+One SQLite file managed by the engine, holding its **Metadata** and the **Records** of every **Table**.
+_Avoid_: file, base, workspace, database
+
+**Metadata**:
+The engine's own tables inside a **Document** that describe every **Table** and **Field**; the source of truth for the Document's structure.
+_Avoid_: system tables, catalog
+
+**Column**:
+The SQL column that stores the **Values** of one **Field**, named by the Field's **Physical name**.
+
+**Row**:
+The SQL row that stores one **Record**.
+
+### Schema
+
+**Table**:
+A collection of **Records** sharing a set of **Fields**, defined by an **End user** at runtime.
+_Avoid_: sheet, collection
+
+**Field**:
+A named, typed attribute of a **Table**, defined by an **End user** at runtime.
+_Avoid_: column, attribute, property
+
+**Field type**:
+The kind of a **Field** (text, number, checkbox, date), which fixes the **Values** it accepts and their **Normalization**.
+_Avoid_: data type
+
+**Link**:
+A **Field** whose **Value** points at **Records** of another **Table**.
+_Avoid_: relation, reference, foreign key
+
+**Name**:
+The label an **End user** gives a **Table** or **Field**; it lives only in **Metadata** and may change at any time.
+_Avoid_: title, label
+
+**Physical name**:
+The immutable engine-generated id of a **Table** or **Field** (`t_…`, `f_…`), the only identifier that reaches SQL.
+_Avoid_: internal name, slug
+
+### Data
+
+**Record**:
+One entry of a **Table**, holding a **Value** for each of its **Fields**.
+_Avoid_: row, item, entry
+
+**Value**:
+What a **Record** holds for one **Field**.
+
+**Normalization**:
+The documented, idempotent mapping from an accepted input to the **Value** the engine stores and returns for a **Field type**.
+_Avoid_: conversion, coercion, casting
+
+### Change
+
+**Operation**:
+A single change to the schema or data of a **Document**; the only way a Document changes.
+_Avoid_: mutation, command, migration
+
+**Revision**:
+The position of a **Document**'s state in the sequence of **Operations** applied to it.
+_Avoid_: version
+
+### Project
+
+**Guarantee**:
+A verifiable statement about the engine's behavior, proven by a test across the whole path from client to client; the only unit by which tablecore grows.
+_Avoid_: feature, requirement
+
+**Host application**:
+The program that embeds tablecore and decides which **Document** to open and who may change it.
+_Avoid_: server, app, client
+
+**End user**:
+A person who creates **Tables**, **Fields** and **Records** through a **Host application**.
+_Avoid_: user
