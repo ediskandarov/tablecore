@@ -1,7 +1,7 @@
 import { createRecord, fieldValue, updateRecord, type Value } from "@tablecore/schema";
 import { z } from "zod";
 
-import { codecs } from "./codecs.ts";
+import { codecs, placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
 import { findTable, type TableMetadata } from "./metadata.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
@@ -38,8 +38,11 @@ const recordOperationOf = ({ fields }: TableMetadata) => {
   ]);
 };
 
-const definedEntries = (values: Record<string, SqlValue | undefined>) =>
-  Object.entries(values).filter((entry): entry is [string, SqlValue] => entry[1] !== undefined);
+const writtenFields = (table: TableMetadata, values: Record<string, SqlValue | undefined>) =>
+  table.fields.flatMap(({ name, fieldType }) => {
+    const value = values[name];
+    return value === undefined ? [] : [{ name, value, placeholder: placeholderOf(fieldType) }];
+  });
 
 export const openTable = (db: Sqlite, tableId: number): Table => {
   findTable(db, tableId);
@@ -56,22 +59,25 @@ export const openTable = (db: Sqlite, tableId: number): Table => {
   function apply(input: unknown): { result: RecordResult[RecordOperationType] } {
     const table = findTable(db, tableId);
     const op = recordOperationOf(table).parse(input);
-    const entries = definedEntries(op.values);
-    const columns = entries.map(([name]) => quote(name));
-    const params = entries.map(([, value]) => value);
+    const entries = writtenFields(table, op.values);
+    const columns = entries.map(({ name }) => quote(name));
+    const placeholders = entries.map(({ placeholder }) => placeholder);
+    const params = entries.map(({ value }) => value);
     return db.transaction(() => {
       switch (op.type) {
         case "createRecord": {
           const sql =
             entries.length === 0
               ? `INSERT INTO ${quote(table.name)} DEFAULT VALUES`
-              : `INSERT INTO ${quote(table.name)} (${columns.join(", ")}) VALUES (${params.map(() => "?").join(", ")})`;
+              : `INSERT INTO ${quote(table.name)} (${columns.join(", ")}) VALUES (${placeholders.join(", ")})`;
           return { result: { recordId: db.run(sql, params).lastInsertRowid } };
         }
         case "updateRecord": {
           selectRecord(table, op.recordId);
           if (entries.length > 0) {
-            const assignments = columns.map((column) => `${column} = ?`).join(", ");
+            const assignments = columns
+              .map((column, index) => `${column} = ${placeholders[index]}`)
+              .join(", ");
             db.run(`UPDATE ${quote(table.name)} SET ${assignments} WHERE "id" = ?`, [
               ...params,
               op.recordId,

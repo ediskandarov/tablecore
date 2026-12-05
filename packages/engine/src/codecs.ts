@@ -9,8 +9,20 @@ type Codec = {
   storageClass: StorageClass;
   encode: z.ZodType<SqlValue>;
   decode: (stored: SqlValue) => unknown;
+  placeholder?: string;
 };
 
 export const codecs = {
   text: { storageClass: "text", encode: fieldValue.text, decode: (stored) => stored },
+  number: {
+    storageClass: "real",
+    encode: fieldValue.number,
+    decode: (stored) => stored,
+    placeholder: "CAST(? AS REAL)",
+  },
 } satisfies Record<FieldType, Codec>;
+
+export const placeholderOf = (fieldType: FieldType) => {
+  const codec: Codec = codecs[fieldType];
+  return codec.placeholder ?? "?";
+};
