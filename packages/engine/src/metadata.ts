@@ -1,4 +1,5 @@
-import { type FieldType, fieldType } from "@tablecore/schema";
+import { type FieldType, fieldType, id } from "@tablecore/schema";
+import { z } from "zod";
 
 import { UnknownIdError } from "./errors.ts";
 import { quote, type Sqlite, type SqlRow } from "./sqlite.ts";
@@ -44,21 +45,22 @@ export const insertField = (
     field.fieldType,
   ]).lastInsertRowid;
 
-const fieldsOf = (db: Sqlite, tableId: number): FieldMetadata[] =>
+const tableRow = z.object({ id, name: z.string(), label: z.string() });
+
+const fieldRow = z
+  .object({ id, name: z.string(), label: z.string(), field_type: fieldType })
+  .transform(({ field_type, ...field }): FieldMetadata => ({ ...field, fieldType: field_type }));
+
+const fieldsOf = (db: Sqlite, tableId: number) =>
   db
     .all(`SELECT id, name, label, field_type FROM ${fields} WHERE table_id = ? ORDER BY id`, [
       tableId,
     ])
-    .map((row) => ({
-      id: Number(row["id"]),
-      name: String(row["name"]),
-      label: String(row["label"]),
-      fieldType: fieldType.parse(row["field_type"]),
-    }));
+    .map((row) => fieldRow.parse(row));
 
 const toTable = (db: Sqlite, row: SqlRow): TableMetadata => {
-  const id = Number(row["id"]);
-  return { id, name: String(row["name"]), label: String(row["label"]), fields: fieldsOf(db, id) };
+  const table = tableRow.parse(row);
+  return { ...table, fields: fieldsOf(db, table.id) };
 };
 
 export const listTables = (db: Sqlite): TableMetadata[] =>
