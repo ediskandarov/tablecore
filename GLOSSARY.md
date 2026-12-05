@@ -53,7 +53,7 @@ One entry of a **Table**, holding a **Value** for each of its **Fields**.
 _Avoid_: row, item, entry
 
 **Value**:
-What a **Record** holds for one **Field**.
+What a **Record** holds for one **Field**. A Record may hold no Value for a Field, which is different from any Value, including an empty text.
 
 **Normalization**:
 The documented, idempotent mapping from an accepted input to the **Value** the engine stores and returns for a **Field type**.
