@@ -25,6 +25,7 @@ export const codecs = {
     encode: fieldValue.checkbox.transform((checked) => (checked ? 1 : 0)),
     decode: (stored) => stored === 1,
   },
+  date: { storageClass: "text", encode: fieldValue.date, decode: (stored) => stored },
 } satisfies Record<FieldType, Codec>;
 
 export const placeholderOf = (fieldType: FieldType) => {
