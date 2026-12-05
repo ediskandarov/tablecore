@@ -1,9 +1,11 @@
 import { type FieldType, fieldValue } from "@tablecore/schema";
-import type { z } from "zod";
+import { z } from "zod";
 
 import type { SqlValue } from "./sqlite.ts";
 
-export type StorageClass = "text" | "real" | "integer";
+export const storageClass = z.enum(["integer", "real", "text", "blob"]);
+
+export type StorageClass = z.infer<typeof storageClass>;
 
 type Codec = {
   storageClass: StorageClass;
