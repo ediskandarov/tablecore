@@ -2,11 +2,11 @@ import { Database } from "bun:sqlite";
 
 export type SqlValue = string | number | bigint | Uint8Array | null;
 
-export type Row = Record<string, SqlValue>;
+export type SqlRow = Record<string, SqlValue>;
 
 export type Sqlite = {
   run(sql: string, params?: readonly SqlValue[]): { lastInsertRowid: number };
-  all(sql: string, params?: readonly SqlValue[]): Row[];
+  all(sql: string, params?: readonly SqlValue[]): SqlRow[];
   transaction<T>(work: () => T): T;
   close(): void;
 };
@@ -18,7 +18,7 @@ export const openSqlite = (path: string): Sqlite => {
       const { lastInsertRowid } = db.prepare(sql).run(...params);
       return { lastInsertRowid: Number(lastInsertRowid) };
     },
-    all: (sql, params = []) => db.prepare<Row, SqlValue[]>(sql).all(...params),
+    all: (sql, params = []) => db.prepare<SqlRow, SqlValue[]>(sql).all(...params),
     transaction: (work) => db.transaction(work)(),
     close: () => db.close(),
   };

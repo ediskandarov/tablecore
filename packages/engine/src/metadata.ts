@@ -1,7 +1,7 @@
 import { type FieldType, fieldType } from "@tablecore/schema";
 
 import { UnknownIdError } from "./errors.ts";
-import { quote, type Row, type Sqlite } from "./sqlite.ts";
+import { quote, type Sqlite, type SqlRow } from "./sqlite.ts";
 
 const tables = quote("_tables");
 const fields = quote("_fields");
@@ -56,7 +56,7 @@ const fieldsOf = (db: Sqlite, tableId: number): FieldMetadata[] =>
       fieldType: fieldType.parse(row["field_type"]),
     }));
 
-const toTable = (db: Sqlite, row: Row): TableMetadata => {
+const toTable = (db: Sqlite, row: SqlRow): TableMetadata => {
   const id = Number(row["id"]);
   return { id, name: String(row["name"]), label: String(row["label"]), fields: fieldsOf(db, id) };
 };
