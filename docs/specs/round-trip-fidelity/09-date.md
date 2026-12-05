@@ -1,6 +1,6 @@
 # Date round-trip
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 1: Round-trip fidelity](../round-trip-fidelity.md)
 
 ## What to build
@@ -13,6 +13,6 @@ Add `fieldValue.date` to `@tablecore/schema` and its storage in the engine, foll
 
 ## Acceptance criteria
 
-- [ ] The spec's round-trip property test passes for `date` with the spec's edge-case generators for this type.
-- [ ] Rejected writes leave the Record unchanged; `checkInvariants()` is empty after every Operation.
-- [ ] `bun run verify` passes.
+- [x] The spec's round-trip property test passes for `date` with the spec's edge-case generators for this type.
+- [x] Rejected writes leave the Record unchanged; `checkInvariants()` is empty after every Operation.
+- [x] `bun run verify` passes.

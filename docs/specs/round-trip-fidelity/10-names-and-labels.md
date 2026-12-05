@@ -1,6 +1,6 @@
 # Name and Label validation
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 1: Round-trip fidelity](../round-trip-fidelity.md)
 
 ## What to build
@@ -13,7 +13,7 @@ Full Name and Label rules from [Operations](../operations.md) and ADR 0009 for `
 
 ## Acceptance criteria
 
-- [ ] Property tests: generated valid Names and Labels round-trip through `doc.schema()` exactly; generated invalid ones are rejected with a `ZodError` naming the path.
-- [ ] A duplicate Table Name, or a duplicate Field Name within one `createTable`, is rejected and `doc.schema()` is unchanged.
-- [ ] `checkInvariants()` is empty after every Operation.
-- [ ] `bun run verify` passes.
+- [x] Property tests: generated valid Names and Labels round-trip through `doc.schema()` exactly; generated invalid ones are rejected with a `ZodError` naming the path.
+- [x] A duplicate Table Name, or a duplicate Field Name within one `createTable`, is rejected and `doc.schema()` is unchanged.
+- [x] `checkInvariants()` is empty after every Operation.
+- [x] `bun run verify` passes.

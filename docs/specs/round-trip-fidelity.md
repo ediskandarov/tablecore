@@ -1,6 +1,6 @@
 # Guarantee 1: Round-trip fidelity
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
