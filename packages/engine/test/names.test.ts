@@ -1,0 +1,271 @@
+import { describe, expect, test } from "bun:test";
+
+import { openDocument } from "@tablecore/engine";
+import fc from "fast-check";
+import { ZodError } from "zod";
+
+import { notesTable, textWithLoneSurrogate } from "./support.ts";
+
+const nameHead = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz");
+const nameTail = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_");
+
+const validName = fc.oneof(
+  fc
+    .tuple(nameHead, fc.string({ unit: nameTail, maxLength: 63 }))
+    .map(([head, tail]) => head + tail)
+    .filter((name) => name !== "id" && !name.startsWith("sqlite_")),
+  fc.constantFrom("select", "table", "order", "group", "sqlite", "ids", "id_", "x".repeat(64)),
+);
+
+const isControl = (text: string) => /\p{Cc}/u.test(text);
+const isControlCode = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f);
+
+const validLabel = fc.oneof(
+  fc
+    .string({ unit: "binary", minLength: 1, maxLength: 255 })
+    .filter((text) => text.trim() !== "" && !isControl(text)),
+  fc.constantFrom(" Notes ", "Cafe\u0301", "\u00a0x\u3000", "a\u200db", "\u{1f600}".repeat(255)),
+);
+
+const notString = fc.oneof(
+  fc.constant(undefined),
+  fc.anything().filter((value) => typeof value !== "string"),
+);
+
+const invalidName = fc.oneof(
+  fc.constantFrom(
+    "",
+    "id",
+    "sqlite_",
+    "_x",
+    "1x",
+    "Notes",
+    "no-tes",
+    "no tes",
+    "é",
+    "x".repeat(65),
+  ),
+  validName.map((name) => `sqlite_${name}`),
+  fc.tuple(validName, fc.nat(), fc.constantFrom(...'AZ-. $é\u0000"')).map(([name, at, char]) => {
+    const index = at % (name.length + 1);
+    return name.slice(0, index) + char + name.slice(index);
+  }),
+  fc.tuple(validName, nameTail).map(([name, char]) => name + char.repeat(65 - name.length)),
+  notString,
+);
+
+const invalidLabel = fc.oneof(
+  fc.constantFrom(
+    "",
+    " ",
+    "\t",
+    "\u3000\u00a0",
+    "a\u0000b",
+    "a\nb",
+    "\u007f",
+    "\u0085",
+    "\u{1f600}".repeat(256),
+  ),
+  fc.string({ unit: fc.constantFrom(" ", "\u00a0", "\u2028", "\u3000", "\ufeff") }),
+  fc
+    .tuple(validLabel, fc.nat(), fc.integer({ min: 0, max: 0x9f }).filter(isControlCode))
+    .map(([label, at, code]) => {
+      const index = at % (label.length + 1);
+      return label.slice(0, index) + String.fromCharCode(code) + label.slice(index);
+    }),
+  fc
+    .tuple(validLabel, fc.constantFrom("x", "\u{1f600}"))
+    .map(([label, char]) => label + char.repeat(256 - [...label].length)),
+  textWithLoneSurrogate.filter((text) => text.trim() !== ""),
+  notString,
+);
+
+const field = (name: string, label: string) => ({ name, label, fieldType: "text" as const });
+
+const issuePaths = (attempt: () => unknown) => {
+  try {
+    attempt();
+  } catch (error) {
+    if (error instanceof ZodError) {
+      const paths = error.issues.map(({ path }) => [JSON.stringify(path), path] as const);
+      return [...new Map(paths).values()];
+    }
+    throw error;
+  }
+  throw new Error("expected a ZodError");
+};
+
+describe("Names and Labels", () => {
+  test("valid Names and Labels round-trip through schema() exactly", () => {
+    fc.assert(
+      fc.property(
+        validName,
+        validLabel,
+        fc.uniqueArray(fc.tuple(validName, validLabel), { selector: ([name]) => name }),
+        (name, label, fields) => {
+          const doc = openDocument(":memory:");
+          try {
+            const op = {
+              type: "createTable",
+              name,
+              label,
+              fields: fields.map(([n, l]) => field(n, l)),
+            };
+            const { result } = doc.apply(op);
+
+            const { tables } = doc.schema();
+
+            expect(tables.map(({ id, name, label }) => ({ id, name, label }))).toEqual([
+              { id: result.tableId, name, label },
+            ]);
+            expect(tables.flatMap(({ fields }) => fields.map(({ id }) => id))).toEqual(
+              result.fieldIds,
+            );
+            expect(
+              tables.flatMap(({ fields }) =>
+                fields.map(({ name, label, fieldType }) => ({ name, label, fieldType })),
+              ),
+            ).toEqual(op.fields);
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+
+  test("an invalid Name or Label is rejected naming its path, and the Document is unchanged", () => {
+    const positions = fc.constantFrom(
+      { path: ["name"], invalid: invalidName },
+      { path: ["label"], invalid: invalidLabel },
+      { path: ["fields", 1, "name"], invalid: invalidName },
+      { path: ["fields", 1, "label"], invalid: invalidLabel },
+    );
+    fc.assert(
+      fc.property(
+        positions.chain(({ path, invalid }) => fc.tuple(fc.constant(path), invalid)),
+        ([path, bad]) => {
+          const doc = openDocument(":memory:");
+          try {
+            doc.apply(notesTable);
+            const before = doc.schema();
+            const op = {
+              type: "createTable",
+              name: "other",
+              label: "Other",
+              fields: [field("a", "A"), field("b", "B")],
+            };
+            const [key, index, fieldKey] = path;
+            const attempt =
+              fieldKey === undefined
+                ? { ...op, [String(key)]: bad }
+                : {
+                    ...op,
+                    fields: op.fields.map((f, i) => (i === index ? { ...f, [fieldKey]: bad } : f)),
+                  };
+
+            expect(issuePaths(() => doc.apply(attempt))).toEqual([[...path]]);
+            expect(doc.schema()).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+
+  test("a Name already used by another Table is rejected, and the Document is unchanged", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(validName, { minLength: 1, maxLength: 5 }),
+        fc.nat(),
+        validLabel,
+        (names, pick, label) => {
+          const doc = openDocument(":memory:");
+          try {
+            for (const name of names) doc.apply({ type: "createTable", name, label, fields: [] });
+            const before = doc.schema();
+            const taken = names[pick % names.length];
+
+            expect(
+              issuePaths(() =>
+                doc.apply({ type: "createTable", name: taken, label: "Again", fields: [] }),
+              ),
+            ).toEqual([["name"]]);
+            expect(doc.schema()).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+
+  test("a Field Name repeated within one createTable is rejected at the repeat", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(validName, { minLength: 1, maxLength: 8 }),
+        fc.nat(),
+        fc.nat(),
+        (names, from, to) => {
+          const doc = openDocument(":memory:");
+          try {
+            doc.apply(notesTable);
+            const before = doc.schema();
+            const at = to % (names.length + 1);
+            const repeated = names[from % names.length] ?? "";
+            const fieldNames = names.toSpliced(at, 0, repeated);
+            const repeatAt = fieldNames.indexOf(repeated, fieldNames.indexOf(repeated) + 1);
+
+            expect(
+              issuePaths(() =>
+                doc.apply({
+                  type: "createTable",
+                  name: "other",
+                  label: "Other",
+                  fields: fieldNames.map((name) => field(name, "Same")),
+                }),
+              ),
+            ).toEqual([["fields", repeatAt, "name"]]);
+            expect(doc.schema()).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+
+  test("Labels need not be unique, and Tables may share Field Names", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(validName, { minLength: 2, maxLength: 5 }),
+        validLabel,
+        validName,
+        (names, label, fieldName) => {
+          const doc = openDocument(":memory:");
+          try {
+            for (const name of names) {
+              doc.apply({ type: "createTable", name, label, fields: [field(fieldName, label)] });
+            }
+
+            expect(
+              doc.schema().tables.map((table) => ({
+                name: table.name,
+                label: table.label,
+                fields: table.fields.map((f) => [f.name, f.label]),
+              })),
+            ).toEqual(names.map((name) => ({ name, label, fields: [[fieldName, label]] })));
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+});
