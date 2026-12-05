@@ -13,4 +13,5 @@ type Codec = {
 
 export const codecs = {
   text: { storageClass: "text", encode: fieldValue.text, decode: (stored) => stored },
+  date: { storageClass: "text", encode: fieldValue.date, decode: (stored) => stored },
 } satisfies Record<FieldType, Codec>;
