@@ -1,5 +1,5 @@
 export { fieldType, fieldValue, type FieldType, type Value } from "./fieldValue.ts";
-export { label, name } from "./names.ts";
+export { label, name, nameTaken } from "./names.ts";
 export {
   createRecord,
   createTable,

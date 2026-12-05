@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
-import { label, name } from "./names.ts";
+import { label, name, nameTaken } from "./names.ts";
 
 export const id = z.int().positive();
 
@@ -11,12 +11,7 @@ const uniqueNames = (fields: { name: string }[], ctx: z.RefinementCtx) => {
   const seen = new Set<string>();
   for (const [index, { name }] of fields.entries()) {
     if (seen.has(name)) {
-      ctx.addIssue({
-        code: "custom",
-        path: [index, "name"],
-        message: "This Name is already used by another Field of the Table",
-        input: name,
-      });
+      ctx.addIssue(nameTaken([index, "name"], name, "Field of the Table"));
     }
     seen.add(name);
   }

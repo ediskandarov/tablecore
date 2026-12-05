@@ -1,4 +1,4 @@
-import { schemaOperation } from "@tablecore/schema";
+import { nameTaken, schemaOperation } from "@tablecore/schema";
 import { ZodError } from "zod";
 
 import { checkStorageClasses, type Violation } from "./invariants.ts";
@@ -29,14 +29,7 @@ export const openDocument = (path: string): Document => {
     apply: (input) => {
       const op = schemaOperation.parse(input);
       if (isTableNameTaken(db, op.name)) {
-        throw new ZodError([
-          {
-            code: "custom",
-            path: ["name"],
-            message: "This Name is already used by another Table",
-            input: op.name,
-          },
-        ]);
+        throw new ZodError([nameTaken(["name"], op.name, "Table")]);
       }
       return db.transaction(() => {
         const tableId = insertTable(db, op.name, op.label);

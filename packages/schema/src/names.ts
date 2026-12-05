@@ -17,3 +17,15 @@ export const label = z
   .refine((value) => value.trim() !== "", "A Label must not be empty or whitespace-only")
   .refine((value) => [...value].length <= 255, "A Label is at most 255 characters")
   .refine((value) => !/\p{Cc}/u.test(value), "A Label must not contain control characters");
+
+export const nameTaken = (
+  path: PropertyKey[],
+  input: string,
+  owner: "Table" | "Field of the Table",
+) =>
+  ({
+    code: "custom",
+    path,
+    message: `This Name is already used by another ${owner}`,
+    input,
+  }) satisfies z.core.$ZodIssueCustom;
