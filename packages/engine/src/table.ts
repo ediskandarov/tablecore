@@ -1,4 +1,4 @@
-import { createRecord, fieldValue, updateRecord } from "@tablecore/schema";
+import { createRecord, fieldValue, updateRecord, type Value } from "@tablecore/schema";
 import { z } from "zod";
 
 import { codecs } from "./codecs.ts";
@@ -16,7 +16,7 @@ type RecordOperationType = keyof RecordResult;
 export type Table = {
   apply<T extends RecordOperationType>(op: { type: T }): { result: RecordResult[T] };
   apply(op: unknown): { result: RecordResult[RecordOperationType] };
-  read(recordId: number): Record<string, unknown> & { id: number };
+  read(recordId: number): { id: number; [name: string]: Value | number };
   recordSchema(): z.ZodObject;
 };
 

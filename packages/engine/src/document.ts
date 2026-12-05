@@ -1,6 +1,7 @@
 import { schemaOperation } from "@tablecore/schema";
 import { ZodError } from "zod";
 
+import { checkStorageClasses, type Violation } from "./invariants.ts";
 import {
   createMetadata,
   insertField,
@@ -16,6 +17,7 @@ export type Document = {
   apply(op: unknown): { result: { tableId: number; fieldIds: number[] } };
   table(tableId: number): Table;
   schema(): { tables: TableMetadata[] };
+  checkInvariants(): Violation[];
   close(): void;
 };
 
@@ -49,6 +51,7 @@ export const openDocument = (path: string): Document => {
     },
     table: (tableId) => openTable(db, tableId),
     schema: () => ({ tables: listTables(db) }),
+    checkInvariants: () => checkStorageClasses(db),
     close: () => db.close(),
   };
 };
