@@ -1,0 +1,18 @@
+[install]
+minimumReleaseAge = 1209600
+
+[lint]
+typeAware = true
+
+[lint.rules]
+"@typescript-eslint/no-explicit-any" = "error"
+"@typescript-eslint/no-non-null-assertion" = "error"
+"@typescript-eslint/switch-exhaustiveness-check" = "error"
+"@typescript-eslint/no-unnecessary-condition" = "warn"
+"import/no-cycle" = "error"
+"eqeqeq" = "error"
+
+[fmt]
+printWidth = 100
+sortImports = true
+sortPackageJson = true
