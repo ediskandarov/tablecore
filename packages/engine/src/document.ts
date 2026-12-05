@@ -42,7 +42,7 @@ export const openDocument = (path: string): Document => {
         const tableId = insertTable(db, op.name, op.label);
         const fieldIds = op.fields.map((field) => insertField(db, tableId, field));
         const columns = [
-          '"id" INTEGER PRIMARY KEY AUTOINCREMENT',
+          `${quote("id")} INTEGER PRIMARY KEY AUTOINCREMENT`,
           ...op.fields.map((f) => quote(f.name)),
         ];
         db.run(`CREATE TABLE ${quote(op.name)} (${columns.join(", ")})`);

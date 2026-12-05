@@ -49,7 +49,9 @@ export const openTable = (db: Sqlite, tableId: number): Table => {
 
   const selectRecord = (table: TableMetadata, recordId: number) => {
     const columns = ["id", ...table.fields.map((f) => f.name)].map(quote).join(", ");
-    const [row] = db.all(`SELECT ${columns} FROM ${quote(table.name)} WHERE "id" = ?`, [recordId]);
+    const [row] = db.all(`SELECT ${columns} FROM ${quote(table.name)} WHERE ${quote("id")} = ?`, [
+      recordId,
+    ]);
     if (row === undefined) throw new UnknownIdError("record", recordId);
     return row;
   };
@@ -78,7 +80,7 @@ export const openTable = (db: Sqlite, tableId: number): Table => {
             const assignments = columns
               .map((column, index) => `${column} = ${placeholders[index]}`)
               .join(", ");
-            db.run(`UPDATE ${quote(table.name)} SET ${assignments} WHERE "id" = ?`, [
+            db.run(`UPDATE ${quote(table.name)} SET ${assignments} WHERE ${quote("id")} = ?`, [
               ...params,
               op.recordId,
             ]);
