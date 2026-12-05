@@ -17,4 +17,4 @@ export const fieldValue = {
     .refine((value) => !value.startsWith("0000-"), "Date year must be 0001–9999"),
 } satisfies Record<FieldType, z.ZodType>;
 
-export type Value = z.output<(typeof fieldValue)[FieldType]> | null;
+export type Value = z.output<(typeof fieldValue)[FieldType]>;

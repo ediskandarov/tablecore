@@ -16,7 +16,7 @@ type RecordOperationType = keyof RecordResult;
 export type Table = {
   apply<T extends RecordOperationType>(op: { type: T }): { result: RecordResult[T] };
   apply(op: unknown): { result: RecordResult[RecordOperationType] };
-  read(recordId: number): { id: number; [name: string]: Value | number };
+  read(recordId: number): { id: number; [name: string]: Value | null };
   recordSchema(): z.ZodObject;
 };
 
