@@ -20,6 +20,11 @@ export const codecs = {
     decode: (stored) => stored,
     placeholder: "CAST(? AS REAL)",
   },
+  checkbox: {
+    storageClass: "integer",
+    encode: fieldValue.checkbox.transform((checked) => (checked ? 1 : 0)),
+    decode: (stored) => stored === 1,
+  },
 } satisfies Record<FieldType, Codec>;
 
 export const placeholderOf = (fieldType: FieldType) => {
