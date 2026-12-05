@@ -13,4 +13,9 @@ type Codec = {
 
 export const codecs = {
   text: { storageClass: "text", encode: fieldValue.text, decode: (stored) => stored },
+  checkbox: {
+    storageClass: "integer",
+    encode: fieldValue.checkbox.transform((checked) => (checked ? 1 : 0)),
+    decode: (stored) => stored === 1,
+  },
 } satisfies Record<FieldType, Codec>;
