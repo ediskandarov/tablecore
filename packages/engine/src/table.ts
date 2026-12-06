@@ -1,4 +1,5 @@
 import {
+  type ApplyOptions,
   createRecord,
   type CreateRecordInput,
   type CreateRecordResult,
@@ -31,10 +32,11 @@ import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export type Table<F extends FieldShapes = FieldShapes> = {
-  apply(op: CreateRecordInput<F>): Applied<CreateRecordResult>;
-  apply(op: UpdateRecordInput<F>): Applied<UpdateRecordResult>;
+  apply(op: CreateRecordInput<F>, options?: ApplyOptions): Applied<CreateRecordResult>;
+  apply(op: UpdateRecordInput<F>, options?: ApplyOptions): Applied<UpdateRecordResult>;
   apply<const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]]>(
     op: RecordBatchInput<F, Ops>,
+    options?: ApplyOptions,
   ): Applied<RecordBatchResult<Ops>>;
   read(recordId: RecordId): RecordOf<F>;
   recordSchema(): RecordSchema<F>;
@@ -100,18 +102,19 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     }
   };
 
-  function apply(op: CreateRecordInput<F>): Applied<CreateRecordResult>;
-  function apply(op: UpdateRecordInput<F>): Applied<UpdateRecordResult>;
+  function apply(op: CreateRecordInput<F>, options?: ApplyOptions): Applied<CreateRecordResult>;
+  function apply(op: UpdateRecordInput<F>, options?: ApplyOptions): Applied<UpdateRecordResult>;
   function apply<
     const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]],
-  >(op: RecordBatchInput<F, Ops>): Applied<RecordBatchResult<Ops>>;
-  function apply(input: unknown) {
-    return journaled(db, () => {
+  >(op: RecordBatchInput<F, Ops>, options?: ApplyOptions): Applied<RecordBatchResult<Ops>>;
+  function apply(input: unknown, options?: ApplyOptions) {
+    const { seq, result } = journaled(db, options, () => {
       const table = current();
       return changedOneOrBatch(
         applyOneOrBatch(input, recordOperationOf(table), (op) => runRecordOperation(table, op)),
       );
     });
+    return { seq, result };
   }
 
   return {

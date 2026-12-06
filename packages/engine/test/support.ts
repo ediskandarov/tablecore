@@ -67,7 +67,7 @@ export const corruptDocument = <const F extends readonly FieldInput[]>(
     }
   });
 
-export const untyped = (target: { apply(op: unknown): unknown }) => target;
+export const untyped = (target: { apply(op: unknown, options?: unknown): unknown }) => target;
 
 export const untypedPrune = (target: { prune(options: unknown): void }) => target;
 

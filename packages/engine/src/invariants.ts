@@ -11,7 +11,14 @@ import {
 import { z } from "zod";
 
 import { codecs, storageClass } from "./codecs.ts";
-import { softDeletesOutsideJournal } from "./journal.ts";
+import {
+  currentRevision,
+  type Entry,
+  listEntries,
+  revisionAfter,
+  seqCounter,
+  softDeletesOutsideJournal,
+} from "./journal.ts";
 import {
   type DeletedColumnName,
   deletedColumnName,
@@ -75,16 +82,31 @@ const softDeleteViolation = z.strictObject({
   seq,
 });
 
+const seqViolation = z.strictObject({
+  invariant: z.literal("seq"),
+  problem: z.enum(["undoesLater", "counterBehind"]),
+  seq,
+});
+
+const revisionViolation = z.strictObject({
+  invariant: z.literal("revision"),
+  seq: seq.nullable(),
+  expected: z.int(),
+  found: z.int(),
+});
+
 export const violation = z.discriminatedUnion("invariant", [
   storageClassViolation,
   physicalSchemaViolation,
   recordConformanceViolation,
   softDeleteViolation,
+  seqViolation,
+  revisionViolation,
 ]);
 
 export type Violation = z.output<typeof violation>;
 
-const engineTables = new Set(["_tables", "_fields", "_journal"]);
+const engineTables = new Set(["_tables", "_fields", "_journal", "_document"]);
 
 const isEngineTable = (name: string) => engineTables.has(name) || name.startsWith("sqlite_");
 
@@ -210,6 +232,40 @@ const checkStorageClasses = (db: Sqlite, table: SqlTable, columns: SqlColumn[]):
       : [];
   });
 
+const checkSeq = (counter: number, { seq, undoes }: Entry): Violation[] => {
+  const undoesLater: Violation[] =
+    undoes !== null && undoes >= seq ? [{ invariant: "seq", problem: "undoesLater", seq }] : [];
+  const counterBehind: Violation[] =
+    seq > counter ? [{ invariant: "seq", problem: "counterBehind", seq }] : [];
+  return [...undoesLater, ...counterBehind];
+};
+
+const checkRevisionStep = (
+  { seq, revision, inverse }: Entry,
+  before: number | undefined,
+): Violation[] => {
+  if (before === undefined) return [];
+  const expected = revisionAfter(before, inverse);
+  return expected === revision ? [] : [{ invariant: "revision", seq, expected, found: revision }];
+};
+
+const checkDocumentRevision = (last: Entry | undefined, found: number): Violation[] =>
+  last === undefined || last.revision === found
+    ? []
+    : [{ invariant: "revision", seq: null, expected: last.revision, found }];
+
+const checkJournal = (db: Sqlite): Violation[] => {
+  const entries = listEntries(db);
+  const counter = seqCounter(db);
+  return [
+    ...entries.flatMap((entry) => checkSeq(counter, entry)),
+    ...entries.flatMap((entry, index) =>
+      checkRevisionStep(entry, entry.seq === 1 ? 0 : entries[index - 1]?.revision),
+    ),
+    ...checkDocumentRevision(entries.at(-1), currentRevision(db)),
+  ];
+};
+
 export const checkInvariants = (db: Sqlite): Violation[] => {
   const tables = expectedLayout(db);
   const present = sqlTables(db);
@@ -229,5 +285,6 @@ export const checkInvariants = (db: Sqlite): Violation[] => {
       invariant: "softDelete",
       ...softDelete,
     })),
+    ...checkJournal(db),
   ];
 };

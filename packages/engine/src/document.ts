@@ -1,6 +1,7 @@
 import type {
   AddFieldInput,
   AddFieldResult,
+  ApplyOptions,
   CreateTableInput,
   CreateTableResult,
   DeleteFieldInput,
@@ -27,10 +28,11 @@ import { pruneOptions, undo as undoOperation } from "@tablecore/schema";
 import { hasType } from "./batch.ts";
 import { checkInvariants, type Violation } from "./invariants.ts";
 import {
-  type Applied,
   createJournal,
+  currentRevision,
   journaled,
   pruneJournal,
+  type Revised,
   softDeletesOutsideJournal,
 } from "./journal.ts";
 import { createMetadata, listTables, removeSoftDeletes } from "./metadata.ts";
@@ -42,16 +44,18 @@ import { undo } from "./undo.ts";
 export type Document = {
   apply<const F extends readonly FieldInput[]>(
     op: CreateTableInput<F>,
-  ): Applied<CreateTableResult<F>>;
-  apply(op: AddFieldInput): Applied<AddFieldResult>;
-  apply(op: RenameTableInput): Applied<RenameTableResult>;
-  apply(op: RenameFieldInput): Applied<RenameFieldResult>;
-  apply(op: DeleteTableInput): Applied<DeleteTableResult>;
-  apply(op: DeleteFieldInput): Applied<DeleteFieldResult>;
+    options?: ApplyOptions,
+  ): Revised<CreateTableResult<F>>;
+  apply(op: AddFieldInput, options?: ApplyOptions): Revised<AddFieldResult>;
+  apply(op: RenameTableInput, options?: ApplyOptions): Revised<RenameTableResult>;
+  apply(op: RenameFieldInput, options?: ApplyOptions): Revised<RenameFieldResult>;
+  apply(op: DeleteTableInput, options?: ApplyOptions): Revised<DeleteTableResult>;
+  apply(op: DeleteFieldInput, options?: ApplyOptions): Revised<DeleteFieldResult>;
   apply<const Ops extends readonly [SchemaOperationInput, ...SchemaOperationInput[]]>(
     op: SchemaBatchInput<Ops>,
-  ): Applied<SchemaBatchResult<Ops>>;
-  apply(op: UndoInput): Applied<UndoResult>;
+    options?: ApplyOptions,
+  ): Revised<SchemaBatchResult<Ops>>;
+  apply(op: UndoInput, options?: ApplyOptions): Revised<UndoResult>;
   table<F extends FieldShapes>(tableId: TableId<F>): Table<F>;
   schema(): DocumentSchema;
   prune(options: PruneOptions): void;
@@ -66,26 +70,28 @@ export const openDocument = (path: string): Document => {
 
   function apply<const F extends readonly FieldInput[]>(
     op: CreateTableInput<F>,
-  ): Applied<CreateTableResult<F>>;
-  function apply(op: AddFieldInput): Applied<AddFieldResult>;
-  function apply(op: RenameTableInput): Applied<RenameTableResult>;
-  function apply(op: RenameFieldInput): Applied<RenameFieldResult>;
-  function apply(op: DeleteTableInput): Applied<DeleteTableResult>;
-  function apply(op: DeleteFieldInput): Applied<DeleteFieldResult>;
+    options?: ApplyOptions,
+  ): Revised<CreateTableResult<F>>;
+  function apply(op: AddFieldInput, options?: ApplyOptions): Revised<AddFieldResult>;
+  function apply(op: RenameTableInput, options?: ApplyOptions): Revised<RenameTableResult>;
+  function apply(op: RenameFieldInput, options?: ApplyOptions): Revised<RenameFieldResult>;
+  function apply(op: DeleteTableInput, options?: ApplyOptions): Revised<DeleteTableResult>;
+  function apply(op: DeleteFieldInput, options?: ApplyOptions): Revised<DeleteFieldResult>;
   function apply<const Ops extends readonly [SchemaOperationInput, ...SchemaOperationInput[]]>(
     op: SchemaBatchInput<Ops>,
-  ): Applied<SchemaBatchResult<Ops>>;
-  function apply(op: UndoInput): Applied<UndoResult>;
-  function apply(input: unknown) {
+    options?: ApplyOptions,
+  ): Revised<SchemaBatchResult<Ops>>;
+  function apply(op: UndoInput, options?: ApplyOptions): Revised<UndoResult>;
+  function apply(input: unknown, options?: ApplyOptions) {
     return hasType(input, "undo")
-      ? journaled(db, (undoSeq) => undo(db, undoSeq, undoOperation.parse(input).seq))
-      : applySchemaOperation(db, input);
+      ? journaled(db, options, (undoSeq) => undo(db, undoSeq, undoOperation.parse(input).seq))
+      : applySchemaOperation(db, input, options);
   }
 
   return {
     apply,
     table: (tableId) => openTable(db, tableId),
-    schema: () => ({ tables: listTables(db) }),
+    schema: () => ({ revision: currentRevision(db), tables: listTables(db) }),
     prune: (options) => {
       const { keepLast } = pruneOptions.parse(options);
       db.transaction(() => {

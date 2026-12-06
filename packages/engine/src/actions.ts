@@ -34,6 +34,10 @@ export type Action = z.output<typeof action>;
 
 export type ActionOf<T extends Action["type"]> = Extract<Action, { type: T }>;
 
+const recordActions = new Set<Action["type"]>(["writeValues", "deleteRecord", "insertRecord"]);
+
+export const isSchemaAction = ({ type }: Action) => !recordActions.has(type);
+
 export const touched = {
   table: (tableId: TableId, name?: Name): Touch[] => [
     { kind: "table", tableId },
