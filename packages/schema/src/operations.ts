@@ -54,6 +54,41 @@ export const addFieldResult = z.strictObject({ fieldId });
 
 export type AddFieldResult = z.output<typeof addFieldResult>;
 
+const nameOrLabel = (op: { name?: unknown; label?: unknown }) =>
+  op.name !== undefined || op.label !== undefined;
+
+const needsNameOrLabel = "A rename needs a name or a label";
+
+export const renameTable = z
+  .strictObject({
+    type: z.literal("renameTable"),
+    tableId,
+    name: name.optional(),
+    label: label.optional(),
+  })
+  .refine(nameOrLabel, needsNameOrLabel);
+
+export type RenameTableInput = Omit<z.input<typeof renameTable>, "tableId"> & {
+  readonly tableId: TableId;
+};
+
+export const renameField = z
+  .strictObject({
+    type: z.literal("renameField"),
+    fieldId,
+    name: name.optional(),
+    label: label.optional(),
+  })
+  .refine(nameOrLabel, needsNameOrLabel);
+
+export type RenameFieldInput = Omit<z.input<typeof renameField>, "fieldId"> & {
+  readonly fieldId: FieldId;
+};
+
+export const renameResult = z.strictObject({});
+
+export type RenameResult = z.output<typeof renameResult>;
+
 export const deleteTable = z.strictObject({ type: z.literal("deleteTable"), tableId });
 
 export type DeleteTableInput = Omit<z.input<typeof deleteTable>, "tableId"> & {
@@ -77,6 +112,8 @@ export type DeleteFieldResult = z.output<typeof deleteFieldResult>;
 export const schemaOperation = z.discriminatedUnion("type", [
   createTable,
   addField,
+  renameTable,
+  renameField,
   deleteTable,
   deleteField,
 ]);

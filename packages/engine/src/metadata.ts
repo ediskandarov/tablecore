@@ -48,6 +48,20 @@ export const insertField = (db: Sqlite, tableId: number, field: FieldInput) =>
     field.fieldType,
   ]).lastInsertRowid;
 
+export const updateTable = (db: Sqlite, tableId: TableId, table: { name: Name; label: string }) =>
+  db.run(`UPDATE ${tables} SET name = ?, label = ? WHERE id = ?`, [
+    table.name,
+    table.label,
+    tableId,
+  ]);
+
+export const updateField = (db: Sqlite, fieldId: FieldId, field: { name: Name; label: string }) =>
+  db.run(`UPDATE ${fields} SET name = ?, label = ? WHERE id = ?`, [
+    field.name,
+    field.label,
+    fieldId,
+  ]);
+
 const live = 0;
 const deleted = 1;
 

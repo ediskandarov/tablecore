@@ -377,4 +377,211 @@ describe("Names and Labels", () => {
       ),
     );
   });
+
+  test("renameTable needs a name or a label, and the Document is unchanged", () => {
+    withNotes((_, doc) => {
+      const before = doc.schema();
+      const tableId = before.tables[0]?.id;
+
+      expect(issuePaths(() => untyped(doc).apply({ type: "renameTable", tableId }))).toEqual([[]]);
+      expect(doc.schema()).toEqual(before);
+    });
+  });
+
+  test("renameTable accepts every valid Name and Label and schema() lists them exactly", () => {
+    fc.assert(
+      fc.property(fc.option(validName), fc.option(validLabel), (name, label) => {
+        fc.pre(name !== null || label !== null);
+        withNotes((_, doc) => {
+          const [notes] = doc.schema().tables;
+          if (notes === undefined) throw new Error("the notes Table is described");
+
+          doc.apply({
+            type: "renameTable",
+            tableId: notes.id,
+            ...(name === null ? {} : { name }),
+            ...(label === null ? {} : { label }),
+          });
+
+          expect(doc.schema().tables).toEqual<unknown>([
+            { ...notes, name: name ?? notes.name, label: label ?? notes.label },
+          ]);
+          expect(doc.checkInvariants()).toEqual([]);
+        });
+      }),
+    );
+  });
+
+  test("renameTable rejects an invalid Name or Label naming its path, and the Document is unchanged", () => {
+    const present = (value: unknown) => value !== undefined;
+    const positions = fc.constantFrom(
+      { key: "name", invalid: invalidName.filter(present) },
+      { key: "label", invalid: invalidLabel.filter(present) },
+    );
+    fc.assert(
+      fc.property(
+        positions.chain(({ key, invalid }) => fc.tuple(fc.constant(key), invalid)),
+        ([key, bad]) => {
+          withNotes((_, doc) => {
+            const before = doc.schema();
+            const op = { type: "renameTable", tableId: before.tables[0]?.id };
+
+            expect(issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([[key]]);
+            expect(doc.schema()).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          });
+        },
+      ),
+    );
+  });
+
+  test("renameTable rejects a Name used by another Table and accepts its own", () => {
+    fc.assert(
+      fc.property(fc.uniqueArray(validName, { minLength: 2, maxLength: 4 }), (names) => {
+        const doc = openDocument(":memory:");
+        try {
+          const ids = names.map(
+            (name) =>
+              doc.apply({ type: "createTable", name, label: "Same", fields: [] }).result.tableId,
+          );
+          const [first, second] = ids;
+          const [own, taken] = names;
+          if (first === undefined || second === undefined) throw new Error("two Tables exist");
+          if (own === undefined || taken === undefined) throw new Error("two Names exist");
+          const before = doc.schema();
+
+          expect(
+            issuePaths(() => doc.apply({ type: "renameTable", tableId: first, name: taken })),
+          ).toEqual([["name"]]);
+          expect(doc.schema()).toEqual(before);
+
+          doc.apply({ type: "renameTable", tableId: first, name: own, label: "Own" });
+
+          expect(doc.schema().tables[0]).toEqual<unknown>({
+            id: first,
+            name: own,
+            label: "Own",
+            fields: [],
+          });
+          expect(doc.checkInvariants()).toEqual([]);
+        } finally {
+          doc.close();
+        }
+      }),
+    );
+  });
+
+  test("renameField needs a name or a label, and the Document is unchanged", () => {
+    withNotes((_, doc) => {
+      const before = doc.schema();
+      const fieldId = before.tables[0]?.fields[0]?.id;
+
+      expect(issuePaths(() => untyped(doc).apply({ type: "renameField", fieldId }))).toEqual([[]]);
+      expect(doc.schema()).toEqual(before);
+    });
+  });
+
+  test("renameField accepts every valid Name and Label and schema() lists them exactly", () => {
+    fc.assert(
+      fc.property(fc.option(validName), fc.option(validLabel), (name, label) => {
+        fc.pre((name !== null || label !== null) && name !== "body");
+        withNotes((_, doc) => {
+          const [notes] = doc.schema().tables;
+          const [title, ...others] = notes?.fields ?? [];
+          if (notes === undefined || title === undefined) {
+            throw new Error("the notes Table and its title Field are described");
+          }
+
+          doc.apply({
+            type: "renameField",
+            fieldId: title.id,
+            ...(name === null ? {} : { name }),
+            ...(label === null ? {} : { label }),
+          });
+
+          expect(doc.schema().tables[0]?.fields).toEqual<unknown>([
+            { ...title, name: name ?? title.name, label: label ?? title.label },
+            ...others,
+          ]);
+          expect(doc.checkInvariants()).toEqual([]);
+        });
+      }),
+    );
+  });
+
+  test("renameField rejects an invalid Name or Label naming its path, and the Document is unchanged", () => {
+    const present = (value: unknown) => value !== undefined;
+    const positions = fc.constantFrom(
+      { key: "name", invalid: invalidName.filter(present) },
+      { key: "label", invalid: invalidLabel.filter(present) },
+    );
+    fc.assert(
+      fc.property(
+        positions.chain(({ key, invalid }) => fc.tuple(fc.constant(key), invalid)),
+        ([key, bad]) => {
+          withNotes((_, doc) => {
+            const before = doc.schema();
+            const op = { type: "renameField", fieldId: before.tables[0]?.fields[0]?.id };
+
+            expect(issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([[key]]);
+            expect(doc.schema()).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          });
+        },
+      ),
+    );
+  });
+
+  test("renameField rejects a Name used by another Field of the Table, not of another Table, and accepts its own", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(validName, { minLength: 2, maxLength: 5 }),
+        fc.nat(),
+        (names, pick) => {
+          const doc = openDocument(":memory:");
+          try {
+            const fields = names.map((name) => field(name, "Same"));
+            const { result: mine } = doc.apply({
+              type: "createTable",
+              name: "a",
+              label: "A",
+              fields,
+            });
+            const { result: other } = doc.apply({
+              type: "createTable",
+              name: "b",
+              label: "B",
+              fields: [field("x", "X")],
+            });
+            const [renamed, ...rest] = mine.fieldIds;
+            const [own, ...others] = names;
+            const taken = others[pick % others.length];
+            const [foreign] = other.fieldIds;
+            if (renamed === undefined || foreign === undefined) throw new Error("Fields exist");
+            if (own === undefined || taken === undefined) throw new Error("two Names exist");
+            const before = doc.schema();
+
+            expect(
+              issuePaths(() => doc.apply({ type: "renameField", fieldId: renamed, name: taken })),
+            ).toEqual([["name"]]);
+            expect(doc.schema()).toEqual(before);
+
+            doc.apply({ type: "renameField", fieldId: renamed, name: own, label: "Own" });
+            doc.apply({ type: "renameField", fieldId: foreign, name: taken });
+
+            expect(doc.schema().tables.map(({ fields }) => fields)).toEqual<unknown>([
+              [
+                { id: renamed, name: own, label: "Own", fieldType: "text" },
+                ...rest.map((id, i) => ({ id, name: others[i], label: "Same", fieldType: "text" })),
+              ],
+              [{ id: foreign, name: taken, label: "X", fieldType: "text" }],
+            ]);
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
 });

@@ -13,6 +13,10 @@ import {
   deleteTableResult,
   type FieldInput,
   nameTaken,
+  type RenameFieldInput,
+  type RenameResult,
+  renameResult,
+  type RenameTableInput,
   type SchemaOperation,
   schemaOperation,
 } from "@tablecore/schema";
@@ -28,6 +32,8 @@ import {
   isTableNameTaken,
   markFieldDeleted,
   markTableDeleted,
+  updateField,
+  updateTable,
 } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
@@ -59,6 +65,30 @@ const addField = (db: Sqlite, op: Operation<"addField">) => {
   return addFieldResult.parse({ fieldId });
 };
 
+const renameTable = (db: Sqlite, op: Operation<"renameTable">) => {
+  const table = findTable(db, op.tableId);
+  const name = op.name ?? table.name;
+  if (name !== table.name) {
+    if (isTableNameTaken(db, name)) throw new ZodError([nameTaken(["name"], name, "Table")]);
+    db.run(`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(name)}`);
+  }
+  updateTable(db, table.id, { name, label: op.label ?? table.label });
+  return renameResult.parse({});
+};
+
+const renameField = (db: Sqlite, op: Operation<"renameField">) => {
+  const { table, field } = findField(db, op.fieldId);
+  const name = op.name ?? field.name;
+  if (name !== field.name) {
+    if (table.fields.some((other) => other.name === name)) {
+      throw new ZodError([nameTaken(["name"], name, "Field of the Table")]);
+    }
+    db.run(`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(name)}`);
+  }
+  updateField(db, field.id, { name, label: op.label ?? field.label });
+  return renameResult.parse({});
+};
+
 const deleteTable = (db: Sqlite, op: Operation<"deleteTable">) => {
   const table = findTable(db, op.tableId);
   markTableDeleted(db, table.id);
@@ -81,6 +111,10 @@ const run = (db: Sqlite, op: SchemaOperation) => {
       return createTable(db, op);
     case "addField":
       return addField(db, op);
+    case "renameTable":
+      return renameTable(db, op);
+    case "renameField":
+      return renameField(db, op);
     case "deleteTable":
       return deleteTable(db, op);
     case "deleteField":
@@ -93,6 +127,8 @@ export const schemaApply = (db: Sqlite) => {
     op: CreateTableInput<F>,
   ): Applied<CreateTableResult<F>>;
   function apply(op: AddFieldInput): Applied<AddFieldResult>;
+  function apply(op: RenameTableInput): Applied<RenameResult>;
+  function apply(op: RenameFieldInput): Applied<RenameResult>;
   function apply(op: DeleteTableInput): Applied<DeleteTableResult>;
   function apply(op: DeleteFieldInput): Applied<DeleteFieldResult>;
   function apply(input: unknown): Applied<ReturnType<typeof run>> {

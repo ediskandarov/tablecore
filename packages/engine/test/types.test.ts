@@ -119,6 +119,36 @@ describe("end-to-end types", () => {
     });
   });
 
+  test("renameTable and renameField take branded ids and an optional Name and Label", () => {
+    withNotes((_, doc) => {
+      const [described] = doc.schema().tables;
+      const title = described?.fields[0];
+      if (described === undefined || title === undefined) {
+        throw new Error("the notes Table and its title Field are described");
+      }
+
+      expectTypeOf(
+        doc.apply({ type: "renameTable", tableId: described.id, label: "Memos" }),
+      ).toEqualTypeOf<{ result: Record<string, never> }>();
+      expectTypeOf(
+        doc.apply({ type: "renameField", fieldId: title.id, name: "headline" }),
+      ).toEqualTypeOf<{ result: Record<string, never> }>();
+
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a TableId
+        doc.apply({ type: "renameTable", tableId: 1, name: "memos" });
+        // @ts-expect-error a plain number is not a FieldId
+        doc.apply({ type: "renameField", fieldId: 1, name: "headline" });
+        // @ts-expect-error a FieldId is not a TableId
+        doc.apply({ type: "renameTable", tableId: title.id, name: "memos" });
+        // @ts-expect-error renameField takes a fieldId, not a tableId
+        doc.apply({ type: "renameField", tableId: described.id, name: "headline" });
+        // @ts-expect-error a rename does not change the Field type
+        doc.apply({ type: "renameField", fieldId: title.id, fieldType: "number" });
+      });
+    });
+  });
+
   test("deleteTable and deleteField take branded ids and return an empty result", () => {
     withNotes((_, doc) => {
       const [described] = doc.schema().tables;
