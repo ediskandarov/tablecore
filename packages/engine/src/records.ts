@@ -1,24 +1,39 @@
 import {
+  type EngineColumn,
+  engineColumn,
+  engineColumns,
   type FieldId,
   type FieldMetadata,
   type RecordId,
   recordId,
   type Seq,
   type TableMetadata,
+  type Timestamp,
+  timestamp,
   type Version,
   version,
 } from "@tablecore/schema";
 
-import { type StoredValue, storedValue, type StoredValues } from "./actions.ts";
+import {
+  type RecordTimes,
+  recordTimes,
+  type StoredValue,
+  storedValue,
+  type StoredValues,
+} from "./actions.ts";
 import { placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
 import { deleteLinks, isColumnField, isLinkField, readLinks, writeLinks } from "./links.ts";
 import { fieldColumnsOf, linkFieldsOf } from "./metadata.ts";
-import { joinSql, quote, sql, type Sqlite } from "./sqlite.ts";
+import { joinSql, quote, type Sql, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
 
-export const idColumn = quote("id");
+export const idColumn = quote(engineColumn.id);
 
-export const versionColumn = quote("version");
+export const versionColumn = quote(engineColumn.version);
+
+export const updatedAtColumn = quote(engineColumn.updatedAt);
+
+export const engineColumnsSql = engineColumns.map(quote);
 
 export const versionAt = (seq: Seq): Version => version.parse(seq);
 
@@ -31,7 +46,7 @@ export const findVersion = (
     sql`SELECT ${versionColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
-  return row === undefined ? undefined : version.parse(row["version"]);
+  return row === undefined ? undefined : version.parse(row[engineColumn.version]);
 };
 
 export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Version => {
@@ -41,7 +56,9 @@ export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId):
 };
 
 export const recordIdsOf = (db: Sqlite, table: TableMetadata) =>
-  db.all(sql`SELECT ${idColumn} FROM ${quote(table.name)}`).map((row) => recordId.parse(row["id"]));
+  db
+    .all(sql`SELECT ${idColumn} FROM ${quote(table.name)}`)
+    .map((row) => recordId.parse(row[engineColumn.id]));
 
 export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq) =>
   db
@@ -50,20 +67,30 @@ export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq
       [after],
     )
     .map((row) => ({
-      recordId: recordId.parse(row["id"]),
-      version: version.parse(row["version"]),
+      recordId: recordId.parse(row[engineColumn.id]),
+      version: version.parse(row[engineColumn.version]),
     }));
 
-export const setVersion = (
+export const updatedAtOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Timestamp => {
+  const [row] = db.all(
+    sql`SELECT ${updatedAtColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    [recordId],
+  );
+  if (row === undefined) throw new UnknownIdError("record", recordId);
+  return timestamp.parse(row[engineColumn.updatedAt]);
+};
+
+export const markWritten = (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
   newVersion: Version,
+  updatedAt: Timestamp,
 ) =>
-  db.run(sql`UPDATE ${quote(table.name)} SET ${versionColumn} = ? WHERE ${idColumn} = ?`, [
-    newVersion,
-    recordId,
-  ]);
+  db.run(
+    sql`UPDATE ${quote(table.name)} SET ${versionColumn} = ?, ${updatedAtColumn} = ? WHERE ${idColumn} = ?`,
+    [newVersion, updatedAt, recordId],
+  );
 
 const fieldOf = (table: TableMetadata, fieldId: FieldId): FieldMetadata => {
   const field = table.fields.find(({ id }) => id === fieldId);
@@ -150,20 +177,52 @@ export const replaceValues = (
   return old;
 };
 
+type EngineValues = { id: RecordId | null; version: Version } & RecordTimes;
+
+type ColumnWrite = { column: Sql; placeholder: Sql; value: SqlValue };
+
+const insertInto = (
+  db: Sqlite,
+  table: TableMetadata,
+  { id, version: written, createdAt, updatedAt }: EngineValues,
+  columns: readonly ColumnWrite[],
+) => {
+  const engineValues: Record<EngineColumn, SqlValue> = {
+    [engineColumn.id]: id,
+    [engineColumn.version]: written,
+    [engineColumn.createdAt]: createdAt,
+    [engineColumn.updatedAt]: updatedAt,
+  };
+  const names = [...engineColumnsSql, ...columns.map(({ column }) => column)];
+  const placeholders = [
+    ...engineColumns.map(() => sql`?`),
+    ...columns.map(({ placeholder }) => placeholder),
+  ];
+  return recordId.parse(
+    db.run(
+      sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
+      [...engineColumns.map((name) => engineValues[name]), ...columns.map(({ value }) => value)],
+    ).lastInsertRowid,
+  );
+};
+
 export const insertRecord = (
   db: Sqlite,
   table: TableMetadata,
   newVersion: Version,
+  at: Timestamp,
   values: StoredValues,
 ) => {
   const { columns, links } = splitWritten(writtenOf(table, values));
-  const names = [versionColumn, ...columns.map(({ field }) => quote(field.name))];
-  const placeholders = [sql`?`, ...columns.map(({ field }) => placeholderOf(field.fieldType))];
-  const created = recordId.parse(
-    db.run(
-      sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
-      [newVersion, ...columns.map(({ value }) => value)],
-    ).lastInsertRowid,
+  const created = insertInto(
+    db,
+    table,
+    { id: null, version: newVersion, createdAt: at, updatedAt: at },
+    columns.map(({ field, value }) => ({
+      column: quote(field.name),
+      placeholder: placeholderOf(field.fieldType),
+      value,
+    })),
   );
   for (const { field, value } of links) writeLinks(db, field.id, created, value);
   return created;
@@ -172,7 +231,7 @@ export const insertRecord = (
 export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
   const columns = fieldColumnsOf(db, table);
   const [row] = db.all(
-    sql`SELECT ${joinSql([versionColumn, ...columns.map(({ column }) => quote(column))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    sql`SELECT ${joinSql([...engineColumnsSql, ...columns.map(({ column }) => quote(column))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
@@ -183,7 +242,11 @@ export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) 
   for (const [fieldId] of links) deleteLinks(db, fieldId, recordId);
   db.run(sql`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
   return {
-    version: version.parse(row["version"]),
+    version: version.parse(row[engineColumn.version]),
+    ...recordTimes.parse({
+      createdAt: row[engineColumn.createdAt],
+      updatedAt: row[engineColumn.updatedAt],
+    }),
     values: [
       ...columns.map(({ field, column }): StoredValues[number] => [
         field.id,
@@ -199,6 +262,7 @@ export const insertRow = (
   table: TableMetadata,
   recordId: RecordId,
   restoredVersion: Version,
+  times: RecordTimes,
   values: StoredValues,
 ) => {
   const columns = fieldColumnsOf(db, table);
@@ -207,15 +271,15 @@ export const insertRow = (
     const found = columns.find(({ field }) => field.id === fieldId);
     return found === undefined ? [] : [{ ...found, value: columnValue(value) }];
   });
-  const names = [idColumn, versionColumn, ...written.map(({ column }) => quote(column))];
-  const placeholders = [
-    sql`?`,
-    sql`?`,
-    ...written.map(({ field }) => placeholderOf(field.fieldType)),
-  ];
-  db.run(
-    sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
-    [recordId, restoredVersion, ...written.map(({ value }) => value)],
+  insertInto(
+    db,
+    table,
+    { id: recordId, version: restoredVersion, ...times },
+    written.map(({ column, field, value }) => ({
+      column: quote(column),
+      placeholder: placeholderOf(field.fieldType),
+      value,
+    })),
   );
   for (const [fieldId, value] of values) {
     if (linkFields.some(({ id }) => id === fieldId)) {

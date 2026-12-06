@@ -12,6 +12,8 @@ import {
   type Seq,
   type TableId,
   tableId,
+  type Timestamp,
+  timestamp,
   type Version,
 } from "@tablecore/schema";
 
@@ -50,6 +52,8 @@ describe("end-to-end types", () => {
       expectTypeOf(table.read(created.result.recordId)).toEqualTypeOf<{
         id: RecordId;
         version: Version;
+        created_at: Timestamp;
+        updated_at: Timestamp;
         title: string | null;
         estimate: number | null;
         done: boolean | null;
@@ -88,6 +92,8 @@ describe("end-to-end types", () => {
       expectTypeOf(tasks.read(created.result.recordId)).toEqualTypeOf<{
         id: RecordId;
         version: Version;
+        created_at: Timestamp;
+        updated_at: Timestamp;
         notes: RecordId[];
       }>();
       expectTypeOf(tasks.recordSchema().shape.notes.parse(null)).toEqualTypeOf<RecordId[]>();
@@ -356,6 +362,41 @@ describe("end-to-end types", () => {
         table.apply({ type: "createRecord", expectedVersion: version, values: {} });
         // @ts-expect-error a write never takes version in values
         table.apply({ type: "createRecord", values: { version } });
+      });
+    });
+  });
+
+  test("a Record reads created_at and updated_at as Timestamps, which no write takes", () => {
+    withNotes((table) => {
+      const created = table.apply({ type: "createRecord", values: {} });
+      const { recordId, version } = created.result;
+      const { created_at, updated_at } = table.read(recordId);
+      const update = { type: "updateRecord", recordId, expectedVersion: version } as const;
+
+      expectTypeOf(created_at).toEqualTypeOf<Timestamp>();
+      expectTypeOf(updated_at).toEqualTypeOf<Timestamp>();
+      expectTypeOf(
+        table.recordSchema().shape.created_at.parse(created_at),
+      ).toEqualTypeOf<Timestamp>();
+      expectTypeOf(
+        table.recordSchema().shape.updated_at.parse(updated_at),
+      ).toEqualTypeOf<Timestamp>();
+      expectTypeOf(timestamp.parse(created_at)).toEqualTypeOf<Timestamp>();
+
+      compileOnly(() => {
+        // @ts-expect-error a plain string is not a Timestamp
+        const plain: Timestamp = "2026-01-01T00:00:00.000Z";
+        expectTypeOf(plain).toEqualTypeOf<Timestamp>();
+        // @ts-expect-error a write never takes created_at in values
+        table.apply({ type: "createRecord", values: { created_at } });
+        // @ts-expect-error a write never takes updated_at in values
+        table.apply({ ...update, values: { updated_at } });
+        // @ts-expect-error createRecord takes no created_at next to its values
+        table.apply({ type: "createRecord", values: {}, created_at });
+        // @ts-expect-error updateRecord takes no updated_at next to its values
+        table.apply({ ...update, values: {}, updated_at });
+        // @ts-expect-error the clock reads milliseconds, not a Timestamp
+        openDocument(":memory:", { clock: () => created_at });
       });
     });
   });

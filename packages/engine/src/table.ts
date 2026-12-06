@@ -1,6 +1,7 @@
 import {
   type Applied,
   type ApplyOptions,
+  type Clock,
   createRecord,
   type CreateRecordInput,
   type CreateRecordResult,
@@ -18,6 +19,7 @@ import {
   type Seq,
   type TableId,
   type TableMetadata,
+  type Timestamp,
   updateRecord,
   type UpdateRecordInput,
   type UpdateRecordResult,
@@ -36,8 +38,9 @@ import { findTable, liveTable } from "./metadata.ts";
 import {
   idColumn,
   insertRecord,
+  markWritten,
   replaceValues,
-  setVersion,
+  updatedAtOf,
   versionAt,
   versionOf,
 } from "./records.ts";
@@ -107,12 +110,17 @@ const linkValuesOf = (db: Sqlite, table: TableMetadata, record: RecordId) =>
 const fieldShapesOf = <F extends FieldShapes>(table: TableMetadata) =>
   table.fields as FieldShapes as F;
 
-export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>): Table<F> => {
+export const openTable = <F extends FieldShapes>(
+  db: Sqlite,
+  clock: Clock,
+  tableId: TableId<F>,
+): Table<F> => {
   const current = () => findTable(db, tableId);
   current();
 
   const runRecordOperation = (
     seq: Seq,
+    at: Timestamp,
     table: TableMetadata,
     versionsBefore: Map<RecordId, Version>,
     createdInBatch: Set<RecordId>,
@@ -123,7 +131,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     switch (op.type) {
       case "createRecord": {
         requireLiveTargets(db, table, values, createdInBatch);
-        const recordId = insertRecord(db, table, written, values);
+        const recordId = insertRecord(db, table, written, at, values);
         createdInBatch.add(recordId);
         return {
           result: createRecordResult.parse({ recordId, version: written }),
@@ -146,8 +154,9 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
         }
         requireLiveTargets(db, table, values, createdInBatch);
         versionsBefore.set(op.recordId, before);
+        const updatedAt = updatedAtOf(db, table, op.recordId);
         const old = replaceValues(db, table, op.recordId, values);
-        setVersion(db, table, op.recordId, written);
+        markWritten(db, table, op.recordId, written, at);
         return {
           result: updateRecordResult.parse({ version: written }),
           change: {
@@ -157,6 +166,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
               recordId: op.recordId,
               expectedVersion: written,
               version,
+              updatedAt,
               values: old,
             },
           },
@@ -171,13 +181,13 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]],
   >(op: RecordBatchInput<F, Ops>, options?: ApplyOptions): Applied<RecordBatchResult<Ops>>;
   function apply(input: unknown, options?: ApplyOptions) {
-    const { seq, result } = journaled(db, options, (appended) => {
+    const { seq, result } = journaled(db, clock, options, (appended, at) => {
       const table = current();
       const versionsBefore = new Map<RecordId, Version>();
       const createdInBatch = new Set<RecordId>();
       return changedOneOrBatch(
         applyOneOrBatch(input, recordOperationOf(table), (op) =>
-          runRecordOperation(appended, table, versionsBefore, createdInBatch, op),
+          runRecordOperation(appended, at, table, versionsBefore, createdInBatch, op),
         ),
       );
     });

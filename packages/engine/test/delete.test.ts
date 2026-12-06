@@ -5,7 +5,7 @@ import { fieldId, type FieldMetadata, tableId, type TableMetadata } from "@table
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { notesTable, untyped, wellFormedText, withNotes } from "./support.ts";
+import { notesTable, stamped, untyped, wellFormedText, withNotes } from "./support.ts";
 
 const expectUnknownId = (attempt: () => unknown, kind: UnknownIdError["kind"], id: number) => {
   try {
@@ -42,10 +42,17 @@ describe("deleteField", () => {
       expect(doc.schema().tables).toEqual([
         { ...described, fields: described.fields.filter((f) => f.id !== body.id) },
       ]);
-      expect(notes.recordSchema().keyof().options).toEqual<unknown>(["title", "id", "version"]);
+      expect(notes.recordSchema().keyof().options).toEqual<unknown>([
+        "title",
+        "id",
+        "version",
+        "created_at",
+        "updated_at",
+      ]);
       expect(notes.read(result.recordId)).toEqual<unknown>({
         id: result.recordId,
         version: result.version,
+        ...stamped,
         title: "t",
       });
       expect(doc.checkInvariants()).toEqual([]);
@@ -77,6 +84,7 @@ describe("deleteField", () => {
             records.map(({ recordId, version }) => ({
               id: recordId,
               version,
+              ...stamped,
               title: "t",
               body: null,
             })),
@@ -157,7 +165,7 @@ describe("deleteField", () => {
     );
   });
 
-  test("deleting a Table's last Field leaves Records with only an id and a version", () => {
+  test("deleting a Table's last Field leaves Records with only their engine Columns", () => {
     withNotes((notes, doc) => {
       for (const field of describedNotes(doc).fields) {
         doc.apply({ type: "deleteField", fieldId: field.id });
@@ -168,6 +176,7 @@ describe("deleteField", () => {
       expect(notes.read(result.recordId)).toEqual<unknown>({
         id: result.recordId,
         version: result.version,
+        ...stamped,
       });
       expect(doc.checkInvariants()).toEqual([]);
     });

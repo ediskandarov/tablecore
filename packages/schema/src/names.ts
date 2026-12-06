@@ -1,6 +1,18 @@
 import { z } from "zod";
 
-export const engineColumns = ["id", "version"] as const;
+export const engineColumn = {
+  id: "id",
+  version: "version",
+  createdAt: "created_at",
+  updatedAt: "updated_at",
+} as const;
+
+export const engineColumns = [
+  engineColumn.id,
+  engineColumn.version,
+  engineColumn.createdAt,
+  engineColumn.updatedAt,
+] as const;
 
 export type EngineColumn = (typeof engineColumns)[number];
 

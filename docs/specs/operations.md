@@ -89,7 +89,8 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table     | tuple of results      |
 | `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                          |                       |
 
-- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; both are distinct from validation errors.
+- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; a clock reading that is not an integer of epoch milliseconds in years 0001–9999 fails the Operation, batch or undo with a `ClockError` carrying the reading; all three are distinct from validation errors.
+- A **Timestamp** is a branded string, ISO 8601 UTC with milliseconds, `YYYY-MM-DDTHH:mm:ss.sssZ`, in years 0001–9999; it sorts as text in time order.
 - Changing a Field's type is not an Operation yet.
 - A **Link Field** has `fieldType: "link"` and a `targetTableId`, the id of a live Table, which only a Link Field has and which never changes. `createTable` may hold a Link Field only to a Table that already exists; a Link of a Table to itself is added with `addField`. A missing target is rejected with an `UnknownIdError` at `["targetTableId"]`, or `["fields", i, "targetTableId"]` in `createTable`.
 - A **Link Value** is an array of `recordId`s of the target Table, written and read in the same order. `createRecord` writes the list and `updateRecord` replaces it whole. Duplicates are rejected with a `ZodError` at the duplicate; `null` clears the list, and a Link with no Records reads as `[]`. A `recordId` that is not a live Record of the target Table is rejected with an `UnknownIdError` at `["values", <Field Name>, <index>]`. Writing a Link changes the Version of the Record that holds it, and nothing else.
@@ -119,6 +120,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 - Every soft-deleted Table or Field was soft-deleted by an entry still in the Journal.
 - `seq` strictly increases.
 - Across the Journal, the Revision grows by exactly 1 on each schema Operation and stays the same on each Record Operation; the Document's Revision equals the last entry's, or is not below it when the Journal is empty.
+- Journal times never decrease along `seq`, and the Document's last time is not below the last entry's. For every Record of a live or soft-deleted Table, `created_at` ≤ `updated_at` ≤ the Document's last time, and while the entry whose `seq` is the Record's Version is in the Journal, `updated_at` equals that entry's time.
 
 ### Implemented by
 

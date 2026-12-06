@@ -8,6 +8,7 @@ import {
   recordId,
   type TableId,
   tableId,
+  timestamp,
   type Touch,
   version,
 } from "@tablecore/schema";
@@ -20,6 +21,10 @@ export type StoredValue = z.output<typeof storedValue>;
 export const storedValues = z.array(z.tuple([fieldId, storedValue]));
 
 export type StoredValues = z.output<typeof storedValues>;
+
+export const recordTimes = z.strictObject({ createdAt: timestamp, updatedAt: timestamp });
+
+export type RecordTimes = z.output<typeof recordTimes>;
 
 export const action = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("deleteTable"), tableId }),
@@ -34,6 +39,7 @@ export const action = z.discriminatedUnion("type", [
     recordId,
     expectedVersion: version,
     version,
+    updatedAt: timestamp,
     values: storedValues,
   }),
   z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId, expectedVersion: version }),
@@ -42,6 +48,7 @@ export const action = z.discriminatedUnion("type", [
     tableId,
     recordId,
     version,
+    ...recordTimes.shape,
     values: storedValues,
   }),
 ]);

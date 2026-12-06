@@ -37,3 +37,14 @@ export class ConflictError extends Error {
     this.conflict = parsed;
   }
 }
+
+const describeReading = (reading: unknown) =>
+  typeof reading === "number" ? String(reading) : `a ${typeof reading}`;
+
+export class ClockError extends Error {
+  override name = "ClockError";
+
+  constructor(readonly reading: unknown) {
+    super(`The clock read ${describeReading(reading)}, not milliseconds in years 0001–9999`);
+  }
+}

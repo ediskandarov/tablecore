@@ -4,7 +4,7 @@ import { ConflictError, type Document, openDocument, type Table } from "@tableco
 import type { RecordId, Seq, TableId, ValuesOf } from "@tablecore/schema";
 import fc from "fast-check";
 
-import { rejectionOf } from "./support.ts";
+import { rejectionOf, stamped, testClock } from "./support.ts";
 
 type Holder = "task" | "project";
 
@@ -19,7 +19,7 @@ type Setup = {
 const linkFieldOf: Record<Holder, string> = { task: "projects", project: "parents" };
 
 const withTasks = (projectCount: number, run: (setup: Setup) => void) => {
-  const doc = openDocument(":memory:");
+  const doc = openDocument(":memory:", { clock: testClock });
   try {
     const projectsId = doc.apply({
       type: "createTable",
@@ -136,6 +136,7 @@ describe("undo of Link writes", () => {
           expect(table.read(recordId)).toEqual({
             id: recordId,
             version: created.result.version,
+            ...stamped,
             title: "t",
             [field]: linksOf(projects, first),
           });
@@ -146,6 +147,7 @@ describe("undo of Link writes", () => {
           expect(table.read(recordId)).toEqual({
             id: recordId,
             version: updated.result.version,
+            ...stamped,
             title: "t",
             [field]: linksOf(projects, second),
           });
@@ -178,6 +180,7 @@ describe("undo of Link writes", () => {
           expect(table.read(recordId)).toEqual({
             id: recordId,
             version: created.result.version,
+            ...stamped,
             title: null,
             [field]: linksOf(projects, picks),
           });

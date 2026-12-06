@@ -4,7 +4,14 @@ import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { acceptedNumber, nonNumber, rejectedNumber, untyped, withTable } from "./support.ts";
+import {
+  acceptedNumber,
+  nonNumber,
+  rejectedNumber,
+  stamped,
+  untyped,
+  withTable,
+} from "./support.ts";
 
 const pricesTable = {
   type: "createTable",
@@ -21,6 +28,7 @@ describe("number", () => {
       expect(table.read(result.recordId)).toEqual({
         id: result.recordId,
         version: result.version,
+        ...stamped,
         amount: 1.5,
       });
     });

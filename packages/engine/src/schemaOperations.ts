@@ -3,6 +3,9 @@ import {
   createTableResult,
   deleteFieldResult,
   deleteTableResult,
+  type EngineColumn,
+  engineColumn,
+  engineColumns,
   type FieldId,
   type FieldInput,
   type Name,
@@ -38,8 +41,7 @@ import {
   updateField,
   updateTable,
 } from "./metadata.ts";
-import { idColumn, versionColumn } from "./records.ts";
-import { joinSql, quote, sql, type Sqlite } from "./sqlite.ts";
+import { joinSql, quote, type Sql, sql, type Sqlite } from "./sqlite.ts";
 
 type SchemaOperationOf<T extends SchemaOperation["type"]> = Extract<SchemaOperation, { type: T }>;
 
@@ -71,6 +73,13 @@ const requireLiveTarget = (db: Sqlite, field: FieldInput, path: PropertyKey[]) =
   }
 };
 
+const engineColumnTypes: Record<EngineColumn, Sql> = {
+  [engineColumn.id]: sql`INTEGER PRIMARY KEY AUTOINCREMENT`,
+  [engineColumn.version]: sql`INTEGER`,
+  [engineColumn.createdAt]: sql`TEXT`,
+  [engineColumn.updatedAt]: sql`TEXT`,
+};
+
 const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   if (isTableNameTaken(db, op.name)) throw nameTakenError(op.name, "Table");
   for (const [index, field] of op.fields.entries()) {
@@ -79,8 +88,7 @@ const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   const tableId = insertTable(db, op);
   const fieldIds = op.fields.map((field) => insertField(db, tableId, field));
   const columns = [
-    sql`${idColumn} INTEGER PRIMARY KEY AUTOINCREMENT`,
-    sql`${versionColumn} INTEGER`,
+    ...engineColumns.map((name) => sql`${quote(name)} ${engineColumnTypes[name]}`),
     ...op.fields.filter(isColumnField).map((f) => quote(f.name)),
   ];
   db.run(sql`CREATE TABLE ${quote(op.name)} (${joinSql(columns)})`);

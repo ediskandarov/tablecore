@@ -8,6 +8,7 @@ import type {
   DeleteFieldResult,
   DeleteTableInput,
   DeleteTableResult,
+  DocumentOptions,
   DocumentSchema,
   FieldInput,
   FieldShapes,
@@ -24,7 +25,12 @@ import type {
   UndoInput,
   UndoResult,
 } from "@tablecore/schema";
-import { pruneOptions, schemaOperation, undo as undoOperation } from "@tablecore/schema";
+import {
+  documentOptions,
+  pruneOptions,
+  schemaOperation,
+  undo as undoOperation,
+} from "@tablecore/schema";
 
 import { applyOneOrBatch, hasType } from "./batch.ts";
 import { checkInvariants, type Violation } from "./invariants.ts";
@@ -64,7 +70,8 @@ export type Document = {
   close(): void;
 };
 
-export const openDocument = (path: string): Document => {
+export const openDocument = (path: string, options?: DocumentOptions): Document => {
+  const { clock } = documentOptions.parse(options ?? {});
   const db = openSqlite(path);
   createMetadata(db);
   createJournal(db);
@@ -85,8 +92,10 @@ export const openDocument = (path: string): Document => {
   function apply(op: UndoInput, options?: ApplyOptions): Revised<UndoResult>;
   function apply(input: unknown, options?: ApplyOptions) {
     return hasType(input, "undo")
-      ? journaled(db, options, (undoSeq) => undo(db, undoSeq, undoOperation.parse(input).seq))
-      : journaled(db, options, (seq) =>
+      ? journaled(db, clock, options, (undoSeq) =>
+          undo(db, undoSeq, undoOperation.parse(input).seq),
+        )
+      : journaled(db, clock, options, (seq) =>
           changedOneOrBatch(
             applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, seq, op)),
           ),
@@ -95,7 +104,7 @@ export const openDocument = (path: string): Document => {
 
   return {
     apply,
-    table: (tableId) => openTable(db, tableId),
+    table: (tableId) => openTable(db, clock, tableId),
     schema: () => ({ revision: currentRevision(db), tables: listTables(db) }),
     prune: (options) => {
       const { keepLast } = pruneOptions.parse(options);
