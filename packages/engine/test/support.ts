@@ -263,3 +263,165 @@ export const notATimestamp = fc.oneof(
     "2026-01-01T00:00:00.000z",
   ),
 );
+
+const webUrl = fc.webUrl({
+  withQueryParameters: true,
+  withFragments: true,
+  authoritySettings: { withIPv4: true, withPort: true },
+});
+
+export const urlLimit = 2048;
+
+const longUrl = (length: number) =>
+  `https://example.com/${"a".repeat(length - "https://example.com/".length)}`;
+
+export const pinnedUrls = {
+  accepted: [
+    "http://example.com",
+    "https://example.com",
+    "https://example.com/path/to?query=1&b=2#part",
+    "http://localhost",
+    "http://localhost:3000/admin",
+    "http://192.168.0.1/router",
+    "http://[::1]:8080/",
+    "https://bücher.de/",
+    "https://пример.рф/путь",
+    "HTTPS://EXAMPLE.COM",
+    longUrl(urlLimit),
+  ],
+  rejected: [
+    "",
+    " ",
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    "mailto:someone@example.com",
+    "ftp://example.com/file",
+    "file:///etc/passwd",
+    "data:text/html,<p>hi</p>",
+    "ws://example.com",
+    "acme.io",
+    "//acme.io/path",
+    "http:acme.io",
+    "https:/acme.io",
+    "http://",
+    "https://user:secret@example.com",
+    "https://bank.example@evil.example/login",
+    "https://:secret@example.com",
+    " https://example.com",
+    "https://example.com\n",
+    "https://exa\tmple.com",
+    "https://example.com/\ud800",
+    longUrl(urlLimit + 1),
+    42,
+    true,
+    ["https://example.com"],
+    { href: "https://example.com" },
+  ] as unknown[],
+};
+
+export const acceptedUrl = fc.oneof(webUrl, fc.constantFrom(...pinnedUrls.accepted));
+
+const withoutScheme = (url: string) => url.replace(/^https?:\/\//i, "");
+
+export const notAUrl = fc.oneof(
+  fc.constantFrom(...pinnedUrls.rejected),
+  webUrl.map(withoutScheme),
+  fc
+    .tuple(fc.constantFrom("ftp", "ws", "wss", "file", "gopher", "irc"), webUrl)
+    .map(([scheme, url]) => `${scheme}://${withoutScheme(url)}`),
+  fc
+    .tuple(webUrl, fc.constantFrom("user@", "user:secret@", ":secret@", "a.example.com@"))
+    .map(([url, credentials]) => url.replace("://", `://${credentials}`)),
+  fc
+    .tuple(webUrl, fc.constantFrom(" ", "\t", "\n", "\r", "\u00a0", "\u3000"))
+    .map(([url, space]) => `${space}${url}${space}`),
+  fc
+    .tuple(webUrl, fc.integer({ min: 0xd800, max: 0xdfff }))
+    .map(([url, unit]) => `${url}/${String.fromCharCode(unit)}`),
+  fc
+    .tuple(webUrl, fc.integer({ min: 1, max: 1000 }))
+    .map(([url, extra]) => `${url}#${"x".repeat(urlLimit + extra)}`),
+  fc.string().filter((text) => !/^\s*https?:/i.test(text)),
+  nonString,
+);
+
+const letters = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+const alphanumerics = [...letters, ..."0123456789"];
+
+const localPart = fc
+  .tuple(
+    fc.string({ unit: fc.constantFrom(...alphanumerics, "_", "'", "+", "-", "."), maxLength: 20 }),
+    fc.constantFrom(...alphanumerics, "_", "+", "-"),
+  )
+  .map(([head, last]) => head + last)
+  .filter((local) => !local.startsWith(".") && !local.includes(".."));
+
+const domainLabel = fc
+  .tuple(
+    fc.constantFrom(...alphanumerics),
+    fc.string({ unit: fc.constantFrom(...alphanumerics, "-"), maxLength: 15 }),
+  )
+  .map(([head, tail]) => head + tail);
+
+const topLevelDomain = fc.string({ unit: fc.constantFrom(...letters), minLength: 2, maxLength: 8 });
+
+export const pinnedEmails = {
+  accepted: [
+    "someone@example.com",
+    "first.last@example.co.uk",
+    "first+tag@example.com",
+    "o'brien@example.ie",
+    "under_score-dash@sub.example-domain.org",
+    "UPPER@EXAMPLE.COM",
+    "1234@example.museum",
+  ],
+  rejected: [
+    "",
+    " ",
+    "someone",
+    "someone@",
+    "@example.com",
+    "someone@example",
+    "someone@localhost",
+    "someone@example.c",
+    "someone@example.com.",
+    "some one@example.com",
+    " someone@example.com",
+    "someone@example.com\n",
+    ".someone@example.com",
+    "some..one@example.com",
+    "someone.@example.com",
+    "a@b@example.com",
+    '"quoted"@example.com',
+    "someone@[192.168.0.1]",
+    "someone@-example.com",
+    "jörg@example.com",
+    "someone@bücher.de",
+    "mailto:someone@example.com",
+    "someone@example.com\ud800",
+    42,
+    true,
+    ["someone@example.com"],
+  ] as unknown[],
+};
+
+export const acceptedEmail = fc.oneof(
+  fc
+    .tuple(localPart, fc.array(domainLabel, { minLength: 1, maxLength: 3 }), topLevelDomain)
+    .map(([local, labels, tld]) => `${local}@${[...labels, tld].join(".")}`),
+  fc.constantFrom(...pinnedEmails.accepted),
+);
+
+export const notAnEmail = fc.oneof(
+  fc.constantFrom(...pinnedEmails.rejected),
+  acceptedEmail.map((email) => email.replace("@", "")),
+  acceptedEmail.map((email) => `${email}@${email}`),
+  fc
+    .tuple(acceptedEmail, fc.constantFrom(" ", "\t", "\n", " "))
+    .map(([email, space]) => `${space}${email}`),
+  fc
+    .tuple(acceptedEmail, fc.integer({ min: 0xd800, max: 0xdfff }))
+    .map(([email, unit]) => `${String.fromCharCode(unit)}${email}`),
+  fc.string().filter((text) => !text.includes("@")),
+  nonString,
+);
