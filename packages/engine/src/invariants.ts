@@ -11,6 +11,7 @@ import {
 import { z } from "zod";
 
 import { codecs, storageClass } from "./codecs.ts";
+import { softDeletesOutsideJournal } from "./journal.ts";
 import {
   type DeletedColumnName,
   deletedColumnName,
@@ -19,7 +20,6 @@ import {
   deletedTableName,
   listDeletedTables,
   listTables,
-  softDeletesOutsideJournal,
 } from "./metadata.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite } from "./sqlite.ts";

@@ -2,6 +2,7 @@ import { type Seq, seq, type Touch, touch } from "@tablecore/schema";
 import { z } from "zod";
 
 import { type Action, action, sameTouch } from "./actions.ts";
+import { listSoftDeletes } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 export const journal = quote("_journal");
@@ -85,3 +86,8 @@ export const pruneJournal = (db: Sqlite, keepLast: number) =>
     `DELETE FROM ${journal} WHERE seq NOT IN (SELECT seq FROM ${journal} ORDER BY seq DESC LIMIT ?)`,
     [keepLast],
   );
+
+export const softDeletesOutsideJournal = (db: Sqlite) => {
+  const kept = new Set(db.all(`SELECT seq FROM ${journal}`).map((row) => seq.parse(row["seq"])));
+  return listSoftDeletes(db).filter((softDelete) => !kept.has(softDelete.seq));
+};

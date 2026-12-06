@@ -26,8 +26,14 @@ import { pruneOptions, undo as undoOperation } from "@tablecore/schema";
 
 import { hasType } from "./batch.ts";
 import { checkInvariants, type Violation } from "./invariants.ts";
-import { type Applied, createJournal, journaled, pruneJournal } from "./journal.ts";
-import { createMetadata, listTables, removeSoftDeletesOutsideJournal } from "./metadata.ts";
+import {
+  type Applied,
+  createJournal,
+  journaled,
+  pruneJournal,
+  softDeletesOutsideJournal,
+} from "./journal.ts";
+import { createMetadata, listTables, removeSoftDeletes } from "./metadata.ts";
 import { applySchemaOperation } from "./schemaOperations.ts";
 import { openSqlite } from "./sqlite.ts";
 import { openTable, type Table } from "./table.ts";
@@ -84,7 +90,7 @@ export const openDocument = (path: string): Document => {
       const { keepLast } = pruneOptions.parse(options);
       db.transaction(() => {
         pruneJournal(db, keepLast);
-        removeSoftDeletesOutsideJournal(db);
+        removeSoftDeletes(db, softDeletesOutsideJournal(db));
       });
     },
     checkInvariants: () => checkInvariants(db),

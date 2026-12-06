@@ -15,7 +15,6 @@ import {
 import { z } from "zod";
 
 import { UnknownIdError } from "./errors.ts";
-import { journal } from "./journal.ts";
 import { quote, type Sqlite, type SqlRow } from "./sqlite.ts";
 
 const tables = quote("_tables");
@@ -188,14 +187,16 @@ export const fieldColumnsOf = (db: Sqlite, table: TableMetadata): FieldColumn[] 
 
 const softDelete = z.object({ tableId, fieldId: fieldId.nullable(), seq });
 
-export const softDeletesOutsideJournal = (db: Sqlite) =>
+export type SoftDelete = z.output<typeof softDelete>;
+
+export const listSoftDeletes = (db: Sqlite) =>
   db
     .all(
       `SELECT id AS tableId, NULL AS fieldId, deleted_seq AS seq FROM ${tables}
-        WHERE deleted_seq IS NOT NULL AND deleted_seq NOT IN (SELECT seq FROM ${journal})
+        WHERE deleted_seq IS NOT NULL
       UNION ALL
       SELECT table_id AS tableId, id AS fieldId, deleted_seq AS seq FROM ${fields}
-        WHERE deleted_seq IS NOT NULL AND deleted_seq NOT IN (SELECT seq FROM ${journal})
+        WHERE deleted_seq IS NOT NULL
       ORDER BY tableId, fieldId`,
     )
     .map((row) => softDelete.parse(row));
@@ -203,8 +204,8 @@ export const softDeletesOutsideJournal = (db: Sqlite) =>
 const physicalTableName = (db: Sqlite, table: TableId) =>
   liveTable(db, table)?.name ?? deletedTableName(table);
 
-export const removeSoftDeletesOutsideJournal = (db: Sqlite) => {
-  for (const { tableId, fieldId } of softDeletesOutsideJournal(db)) {
+export const removeSoftDeletes = (db: Sqlite, softDeletes: readonly SoftDelete[]) => {
+  for (const { tableId, fieldId } of softDeletes) {
     if (fieldId === null) {
       db.run(`DROP TABLE ${quote(deletedTableName(tableId))}`);
       db.run(`DELETE FROM ${fields} WHERE table_id = ?`, [tableId]);
