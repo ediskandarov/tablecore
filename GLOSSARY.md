@@ -78,11 +78,15 @@ An **Operation** that reverses one earlier entry of the **Journal**; it is appen
 _Avoid_: rollback, revert
 
 **Conflict**:
-The reason an **Undo** is refused: a later **Operation** changed the same **Field** of the same **Record**, changed the same **Table** or Field, or took a **Name** the Undo would restore. A Table or Field covers what is inside it, so an Undo that removes one also conflicts with a later change to its Records, Fields or Values. A later Operation undone together with its Undo does not count.
+The reason a write or an **Undo** is refused: the schema has a newer **Revision** than the client expected, the **Record** has a newer **Version** than the write was based on, or what the Undo would restore has changed since.
 
 **Prune**:
 To drop all but the latest entries of the **Journal**; entries dropped can no longer be undone, and **Tables** and **Fields** they deleted are removed for good.
 _Avoid_: truncate, compact
+
+**Version**:
+The mark of a **Record**'s last change; a write to a Record states the Version it was based on and is refused if the Record has changed since. An **Undo** gives the Record back its earlier Version.
+_Avoid_: revision (that is the schema's), etag
 
 **Revision**:
 The version of a **Document**'s schema; it grows with every schema **Operation** and never decreases.
