@@ -1,7 +1,6 @@
 import {
   engineColumns,
   fieldId,
-  type FieldMetadata,
   isEngineColumn,
   type Name,
   recordId,
@@ -25,14 +24,26 @@ import {
   softDeletesOutsideJournal,
 } from "./journal.ts";
 import {
+  type ColumnField,
+  isColumnField,
+  linkColumns,
+  type LinkOwner,
+  linkTableName,
+  linkTablePrefix,
+  storedLinks,
+} from "./links.ts";
+import {
   type DeletedColumnName,
   deletedColumnName,
   deletedFieldsOf,
   type DeletedTableName,
   deletedTableName,
   listDeletedTables,
+  listLinkFields,
   listTables,
+  liveTable,
 } from "./metadata.ts";
+import { recordIdsOf } from "./records.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, sql, type Sqlite } from "./sqlite.ts";
 import { type VersionCheck, versionCheckOf } from "./versions.ts";
@@ -119,9 +130,42 @@ const revisionViolation = z.discriminatedUnion("problem", [
   }),
 ]);
 
+const linkInvariant = z.literal("link");
+
+const linkViolation = z.discriminatedUnion("problem", [
+  z.strictObject({
+    invariant: linkInvariant,
+    problem: z.literal("missingTable"),
+    fieldId,
+    table: z.string(),
+  }),
+  z.strictObject({ invariant: linkInvariant, problem: z.literal("extraTable"), table: z.string() }),
+  z.strictObject({
+    invariant: linkInvariant,
+    problem: z.enum(["missingColumn", "extraColumn"]),
+    fieldId,
+    table: z.string(),
+    column: z.string(),
+  }),
+  z.strictObject({
+    invariant: linkInvariant,
+    problem: z.literal("missingRecord"),
+    fieldId,
+    recordId: z.number(),
+  }),
+  z.strictObject({
+    invariant: linkInvariant,
+    problem: z.enum(["missingTarget", "duplicate"]),
+    fieldId,
+    recordId: z.number(),
+    targetId: z.number(),
+  }),
+]);
+
 export const violation = z.discriminatedUnion("invariant", [
   storageClassViolation,
   physicalSchemaViolation,
+  linkViolation,
   recordConformanceViolation,
   softDeleteViolation,
   versionViolation,
@@ -135,11 +179,15 @@ const engineTables = new Set(["_tables", "_fields", "_journal", "_document"]);
 
 const isEngineTable = (name: string) => engineTables.has(name) || name.startsWith("sqlite_");
 
-const sqlTables = (db: Sqlite) =>
+const isLinkTable = (name: string) => name.startsWith(linkTablePrefix);
+
+const allSqlTables = (db: Sqlite) =>
   db
     .all(sql`SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name`)
     .map((row) => z.string().parse(row["name"]))
     .filter((name) => !isEngineTable(name));
+
+const sqlTables = (db: Sqlite) => allSqlTables(db).filter((name) => !isLinkTable(name));
 
 const sqlColumn = z.object({ name: z.string(), type: z.string() });
 
@@ -163,7 +211,7 @@ const missingAndExtra = (expected: readonly string[], present: readonly string[]
 
 type SqlColumnName = Name | DeletedColumnName;
 
-type SqlColumn = { name: SqlColumnName; field: FieldMetadata };
+type SqlColumn = { name: SqlColumnName; field: ColumnField };
 
 type SqlTable = { tableId: TableId; columns: SqlColumn[] } & (
   | { kind: "live"; name: Name; metadata: TableMetadata }
@@ -172,8 +220,10 @@ type SqlTable = { tableId: TableId; columns: SqlColumn[] } & (
 
 const expectedLayout = (db: Sqlite): SqlTable[] => {
   const columnsOf = (table: TableMetadata): SqlColumn[] => [
-    ...table.fields.map((field) => ({ name: field.name, field })),
-    ...deletedFieldsOf(db, table.id).map((field) => ({ name: deletedColumnName(field.id), field })),
+    ...table.fields.filter(isColumnField).map((field) => ({ name: field.name, field })),
+    ...deletedFieldsOf(db, table.id)
+      .filter(isColumnField)
+      .map((field) => ({ name: deletedColumnName(field.id), field })),
   ];
   return [
     ...listTables(db).map((table): SqlTable => ({
@@ -229,7 +279,7 @@ const checkTable = (db: Sqlite, table: SqlTable, checkVersions: VersionCheck): V
 
 const checkRecords = (db: Sqlite, table: SqlTable, columns: readonly string[]): Violation[] => {
   if (table.kind === "deleted") return [];
-  const { fields } = table.metadata;
+  const fields = table.metadata.fields.filter(isColumnField);
   if (!rowColumnNamesOf(fields).every((name) => columns.includes(name))) return [];
   const decoder = storedRowDecoderOf(fields);
   return db
@@ -299,6 +349,80 @@ const checkJournal = (db: Sqlite): Violation[] => {
   ];
 };
 
+const checkLinkRows = (db: Sqlite, owner: LinkOwner): Violation[] => {
+  const { field } = owner;
+  const links = storedLinks(db, field.id);
+  const holder = liveTable(db, owner.tableId);
+  const target = liveTable(db, field.targetTableId);
+  const holders = new Set(holder === undefined ? [] : recordIdsOf(db, holder));
+  const targets = new Set(target === undefined ? [] : recordIdsOf(db, target));
+  const seen = new Set<string>();
+  const missingRecords = new Set<number>();
+  return links.flatMap(({ recordId, targetId }): Violation[] => {
+    const key = `${recordId}:${targetId}`;
+    const duplicate = seen.has(key);
+    seen.add(key);
+    const missingRecord = !holders.has(recordId) && !missingRecords.has(recordId);
+    if (missingRecord) missingRecords.add(recordId);
+    return [
+      ...(missingRecord
+        ? [{ invariant: "link", problem: "missingRecord", fieldId: field.id, recordId } as const]
+        : []),
+      ...(targets.has(targetId)
+        ? []
+        : [
+            {
+              invariant: "link",
+              problem: "missingTarget",
+              fieldId: field.id,
+              recordId,
+              targetId,
+            } as const,
+          ]),
+      ...(duplicate
+        ? [
+            {
+              invariant: "link",
+              problem: "duplicate",
+              fieldId: field.id,
+              recordId,
+              targetId,
+            } as const,
+          ]
+        : []),
+    ];
+  });
+};
+
+const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
+  const owners = listLinkFields(db);
+  const expected = new Set<string>(owners.map(({ field }) => linkTableName(field.id)));
+  return [
+    ...present
+      .filter((table) => isLinkTable(table) && !expected.has(table))
+      .map((table): Violation => ({ invariant: "link", problem: "extraTable", table })),
+    ...owners.flatMap(({ live, ...owner }): Violation[] => {
+      const fieldId = owner.field.id;
+      const table = linkTableName(fieldId);
+      if (!present.includes(table)) {
+        return [{ invariant: "link", problem: "missingTable", fieldId, table }];
+      }
+      const columns = sqlColumnsOf(db, table).map(({ name }) => name);
+      const differences = missingAndExtra(linkColumns, columns);
+      return [
+        ...differences.map(({ kind, name }): Violation => ({
+          invariant: "link",
+          problem: `${kind}Column`,
+          fieldId,
+          table,
+          column: name,
+        })),
+        ...(live && differences.length === 0 ? checkLinkRows(db, owner) : []),
+      ];
+    }),
+  ];
+};
+
 export const checkInvariants = (db: Sqlite): Violation[] => {
   const tables = expectedLayout(db);
   const present = sqlTables(db);
@@ -315,6 +439,7 @@ export const checkInvariants = (db: Sqlite): Violation[] => {
     ...tables
       .filter((table) => present.includes(table.name))
       .flatMap((table) => checkTable(db, table, checkVersions)),
+    ...checkLinks(db, allSqlTables(db)),
     ...softDeletesOutsideJournal(db).map((softDelete): Violation => ({
       invariant: "softDelete",
       ...softDelete,

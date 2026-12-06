@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { type FieldType, fieldValue } from "./fieldValue.ts";
+import { type FieldType, recordValue } from "./fieldValue.ts";
 import { type RecordId, recordId, type tableId } from "./ids.ts";
 import { type Version, version } from "./version.ts";
 
@@ -15,7 +15,7 @@ export type TableId<F extends FieldShapes = FieldShapes> = z.output<typeof table
 };
 
 type ValuesShape<F extends FieldShapes> = {
-  [S in F[number] as S["name"]]: z.ZodNullable<(typeof fieldValue)[S["fieldType"]]>;
+  [S in F[number] as S["name"]]: (typeof recordValue)[S["fieldType"]];
 };
 
 export type ValuesSchema<F extends FieldShapes = FieldShapes> = z.ZodObject<
@@ -25,7 +25,7 @@ export type ValuesSchema<F extends FieldShapes = FieldShapes> = z.ZodObject<
 
 export const valuesSchemaOf = <const F extends FieldShapes>(fields: F) =>
   z.strictObject(
-    Object.fromEntries(fields.map((f) => [f.name, fieldValue[f.fieldType].nullable()])),
+    Object.fromEntries(fields.map((f) => [f.name, recordValue[f.fieldType]])),
   ) as ValuesSchema<F>;
 
 export const recordSchemaOf = <const F extends FieldShapes>(fields: F) =>

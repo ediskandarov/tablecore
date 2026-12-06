@@ -1,11 +1,20 @@
 import { z } from "zod";
 
-import { fieldType } from "./fieldValue.ts";
+import { columnFieldType } from "./fieldValue.ts";
 import { fieldId, tableId } from "./ids.ts";
 import { label, name } from "./names.ts";
 import { revision } from "./revision.ts";
 
-export const fieldMetadata = z.strictObject({ id: fieldId, name, label, fieldType });
+export const fieldMetadata = z.discriminatedUnion("fieldType", [
+  z.strictObject({ id: fieldId, name, label, fieldType: columnFieldType }),
+  z.strictObject({
+    id: fieldId,
+    name,
+    label,
+    fieldType: z.literal("link"),
+    targetTableId: tableId,
+  }),
+]);
 
 export type FieldMetadata = z.output<typeof fieldMetadata>;
 
