@@ -15,8 +15,8 @@ The proof of the whole Guarantee: the `fc.commands` model gains undo of Link wri
 
 ## Acceptance criteria
 
-- [ ] The model predicts every Link Value read back and every refusal of the spec, including Conflicts on undo and the `deleteTable` rejection.
-- [ ] `checkInvariants()` is empty after every command.
-- [ ] The model test stays within its timeout.
+- [x] The model predicts every Link Value read back and every refusal of the spec, including Conflicts on undo and the `deleteTable` rejection.
+- [x] `checkInvariants()` is empty after every command.
+- [x] The model test stays within its timeout.
 - [ ] Guarantee 8's spec and tickets are marked `done`.
-- [ ] `bun run verify` passes.
+- [x] `bun run verify` passes.
