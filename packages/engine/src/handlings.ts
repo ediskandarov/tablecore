@@ -12,8 +12,14 @@ import {
 } from "./actions.ts";
 import type { Entry } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
-import { goneTargetConflict, linkHolderConflict } from "./linkConflicts.ts";
-import { findTable } from "./metadata.ts";
+import {
+  goneTargetConflict,
+  linkedTableConflict,
+  linkHolderConflict,
+  restoredFieldConflict,
+  restoredTableConflict,
+} from "./linkConflicts.ts";
+import { findDeletedField, findDeletedTable, findTable } from "./metadata.ts";
 import {
   deleteRow,
   findVersion,
@@ -93,7 +99,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId }) => touched.table(tableId),
     covers: true,
     requirements: none,
-    conflict: (undoing, { tableId }) => containerConflict(undoing, tableId),
+    conflict: (undoing, { tableId }) =>
+      linkedTableConflict(undoing, tableId) ?? containerConflict(undoing, tableId),
     run: (db, undoSeq, { tableId }) => deleteTable(db, undoSeq, tableId).change.inverse,
   },
   restoreTable: {
@@ -101,7 +108,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId, name }) => touched.table(tableId, name),
     covers: false,
     requirements: none,
-    conflict: noConflict,
+    conflict: (undoing, { tableId }) =>
+      restoredTableConflict(undoing, findDeletedTable(undoing.db, tableId)),
     run: (db, _, { tableId }) => restoreTable(db, tableId).change.inverse,
   },
   renameTable: {
@@ -125,7 +133,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId, fieldId, name }) => touched.field(tableId, fieldId, name),
     covers: false,
     requirements: itsTable,
-    conflict: noConflict,
+    conflict: (undoing, { tableId, fieldId }) =>
+      restoredFieldConflict(undoing, findDeletedField(undoing.db, tableId, fieldId)),
     run: (db, _, { tableId, fieldId }) => restoreField(db, tableId, fieldId).change.inverse,
   },
   renameField: {
