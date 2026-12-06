@@ -1,7 +1,6 @@
 # Guarantee 4: Schema conformance
 
-Status: ready-for-agent
-Blocked by: [Guarantee 2: Metadata and physical schema consistency](metadata-physical-consistency.md)
+Status: done
 
 ## Problem Statement
 
@@ -25,7 +24,7 @@ A Host application changes the schema while Records already exist: it adds, rena
 ## Implementation Decisions
 
 - **Every Record**: `checkInvariants()` reports a `recordConformance` violation for each row of a live Table that does not decode or does not pass that Table's `recordSchema()`. Its shape is `{ invariant: "recordConformance", tableId, recordId, issues }`. No listing operation is added.
-- **Live only**: Records of soft-deleted Tables and Values in soft-deleted Columns are outside the check. Physical tables and Columns that Metadata does not describe are Guarantee 2's invariant.
+- **Live only**: Records of soft-deleted Tables and Values in soft-deleted Columns are outside the check. Physical tables and Columns that Metadata does not describe are Guarantee 2's invariant. A live Table missing a Column that Metadata describes cannot be read; Guarantee 2's `physicalSchema` reports it and its rows are not checked.
 - **Current Metadata**: a Table handle reads Metadata on every call to `apply`, `read` and `recordSchema()`; Guarantee 2 implements this, this guarantee proves it. A write against a renamed Field fails validation; protecting a stale client from writing into a Field that took another's Name is `expectedRevision` in Guarantee 6.
 - **Types are a snapshot**: `Table<F>` records the Fields when the handle was typed; the compiler cannot follow a later schema change. Zod at runtime is the truth. After changing the schema, a host takes a handle again from a fresh `TableId`, or from `schema()` with Fields typed by Name only.
 - **One derivation**: `recordSchemaOf(fields)` and `valuesSchemaOf(fields)` in `@tablecore/schema` are the only places a Record schema is built from Metadata.

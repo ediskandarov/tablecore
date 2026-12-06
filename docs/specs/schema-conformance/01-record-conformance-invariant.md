@@ -1,6 +1,6 @@
 # recordConformance invariant and detection tests
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 4: Schema conformance](../schema-conformance.md)
 
 ## What to build
@@ -13,7 +13,7 @@ None (can start immediately).
 
 ## Acceptance criteria
 
-- [ ] A checkbox Column holding `2` and a date Column holding `"nope"` are each reported, with `tableId`, `recordId` and the Zod issues.
-- [ ] Rows of soft-deleted Tables and Values in soft-deleted Columns are not checked.
-- [ ] `checkInvariants()` stays empty after every Operation in the existing tests.
-- [ ] `bun run verify` passes.
+- [x] A checkbox Column holding `2` and a date Column holding `"nope"` are each reported, with `tableId`, `recordId` and the Zod issues.
+- [x] Rows of soft-deleted Tables and Values in soft-deleted Columns are not checked.
+- [x] `checkInvariants()` stays empty after every Operation in the existing tests.
+- [x] `bun run verify` passes.

@@ -1,6 +1,6 @@
 # Client and engine agree
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 4: Schema conformance](../schema-conformance.md)
 
 ## What to build
@@ -13,5 +13,5 @@ None (can start immediately).
 
 ## Acceptance criteria
 
-- [ ] Both schemas agree on accept or reject for generated valid and invalid Records, including unknown Field Names and `id`.
-- [ ] `bun run verify` passes.
+- [x] Both schemas agree on accept or reject for generated valid and invalid Records, including unknown Field Names and `id`.
+- [x] `bun run verify` passes.
