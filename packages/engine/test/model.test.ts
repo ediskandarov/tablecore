@@ -304,11 +304,11 @@ const pick = <T>(items: T[], target: number | null) =>
 const noValue = (field: FieldSpec): Value | null => (field.fieldType === "link" ? [] : null);
 
 type LinkFieldModel = FieldModel & { fieldType: "link" };
-type LinkOwner = { table: TableModel; field: LinkFieldModel };
+type Holding = { table: TableModel; field: LinkFieldModel };
 
 const isLinkModel = (field: FieldModel): field is LinkFieldModel => field.fieldType === "link";
 
-const liveLinkFields = (model: Model): LinkOwner[] =>
+const liveLinkFields = (model: Model): Holding[] =>
   model.tables
     .flatMap((table) => table.fields.filter(isLinkModel).map((field) => ({ table, field })))
     .toSorted((a, b) => a.field.id - b.field.id);
@@ -549,9 +549,9 @@ class DeleteTable implements Step<Model> {
     const { id, table } = lookupTable(model, targets, this.target);
     const op = { type: "deleteTable", tableId: id };
     if (table === undefined) return { op, outcome: unknown };
-    const linking = linkFieldsInto(model, table.id);
-    if (linking.length > 0) {
-      const naming = linking.map(({ table, field }) => `${table.name}.${field.name}`);
+    const holdings = linkFieldsInto(model, table.id);
+    if (holdings.length > 0) {
+      const naming = holdings.map(({ table, field }) => `${table.name}.${field.name}`);
       return { op, outcome: { by: "zod", paths: [["tableId"]], naming } };
     }
     return {
@@ -1329,19 +1329,24 @@ const linksOf = (record: RecordModel, field: FieldModel) => {
   return Array.isArray(value) ? value : [];
 };
 
-const holderConflict = (model: Model, later: Entry[], tableId: TableId, recordId: RecordId) => {
+const holdingRecordConflict = (
+  model: Model,
+  later: Entry[],
+  tableId: TableId,
+  recordId: RecordId,
+) => {
   for (const { table, field } of liveLinkFields(model)) {
     if (field.targetTableId !== tableId) continue;
-    const holder = table.records
+    const holdingRecord = table.records
       .filter((record) => linksOf(record, field).includes(recordId))
       .toSorted(byId)[0];
-    if (holder === undefined) continue;
+    if (holdingRecord === undefined) continue;
     const seq = blame(
       later,
       (inverse) =>
-        wroteLink(table.id, holder.id, field.id)(inverse) || madeLive(table, field)(inverse),
+        wroteLink(table.id, holdingRecord.id, field.id)(inverse) || madeLive(table, field)(inverse),
     );
-    return conflict(seq, [recordTouch(table.id, holder.id)]);
+    return conflict(seq, [recordTouch(table.id, holdingRecord.id)]);
   }
   return undefined;
 };
@@ -1371,14 +1376,15 @@ const restoredGoneConflict = (
   if (later.some(({ inverse }) => inverse.some(removedRecord(tableId, recordId)))) {
     return goneRecordConflict(later, tableId, recordId);
   }
-  const holders = holding.records
+  const holdingRecords = holding.records
     .filter((record) => linksOf(record, holding.field).includes(recordId))
     .toSorted(byId);
   for (const { seq, inverse } of later) {
-    const holder = holders.find(({ id }) =>
+    const holdingRecord = holdingRecords.find(({ id }) =>
       inverse.some(wroteLink(holding.tableId, id, holding.field.id)),
     );
-    if (holder !== undefined) return conflict(seq, [recordTouch(holding.tableId, holder.id)]);
+    if (holdingRecord !== undefined)
+      return conflict(seq, [recordTouch(holding.tableId, holdingRecord.id)]);
   }
   throw new Error("only a later entry brings back a Link to a Record removed before");
 };
@@ -1419,10 +1425,10 @@ const restoredLinksConflict = (
 };
 
 const linkedTableConflict = (model: Model, later: Entry[], tableId: TableId) => {
-  const linking = linkFieldsInto(model, tableId);
-  if (linking.length === 0) return undefined;
+  const holdings = linkFieldsInto(model, tableId);
+  if (holdings.length === 0) return undefined;
   for (const { seq, inverse } of later) {
-    const enabled = linking.filter(({ table, field }) => inverse.some(madeLive(table, field)));
+    const enabled = holdings.filter(({ table, field }) => inverse.some(madeLive(table, field)));
     if (enabled.length > 0) {
       return conflict(
         seq,
@@ -1455,7 +1461,7 @@ const linkConflict = (model: Model, later: Entry[], inverse: Inverse): Rejection
     case "insertRecord":
       return goneTargetConflict(model, later, inverse.tableId, inverse.values);
     case "deleteRecord":
-      return holderConflict(model, later, inverse.tableId, inverse.recordId);
+      return holdingRecordConflict(model, later, inverse.tableId, inverse.recordId);
     case "renameTable":
     case "deleteField":
     case "renameField":

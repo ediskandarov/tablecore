@@ -14,9 +14,9 @@ import type { Entry } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
 import {
   goneTargetConflict,
+  holdingRecordConflict,
   linkedTableConflict,
-  linkHolderConflict,
-  restoredFieldConflict,
+  restoredLinksConflict,
   restoredTableConflict,
 } from "./linkConflicts.ts";
 import { findDeletedField, findDeletedTable, findTable } from "./metadata.ts";
@@ -134,7 +134,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     covers: false,
     requirements: itsTable,
     conflict: (undoing, { tableId, fieldId }) =>
-      restoredFieldConflict(undoing, tableId, findDeletedField(undoing.db, tableId, fieldId)),
+      restoredLinksConflict(undoing, tableId, [findDeletedField(undoing.db, tableId, fieldId)]),
     run: (db, _, { tableId, fieldId }) => restoreField(db, tableId, fieldId).change.inverse,
   },
   renameField: {
@@ -173,7 +173,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     requirements: itsTable,
     conflict: (undoing, action) =>
       recordConflict(undoing, action, action.expectedVersion) ??
-      linkHolderConflict(undoing, action),
+      holdingRecordConflict(undoing, action),
     run: (db, _, { tableId, recordId }) => ({
       type: "insertRecord",
       tableId,

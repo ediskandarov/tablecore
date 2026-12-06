@@ -3,6 +3,7 @@ import {
   fieldId,
   isEngineColumn,
   type Name,
+  type RecordId,
   recordId,
   type Revision,
   revision,
@@ -25,9 +26,9 @@ import {
 } from "./journal.ts";
 import {
   type ColumnField,
+  type Holding,
   isColumnField,
   linkColumns,
-  type LinkOwner,
   linkTableName,
   linkTablePrefix,
   storedLinks,
@@ -157,16 +158,18 @@ const linkViolation = z.discriminatedUnion("problem", [
     invariant: linkInvariant,
     problem: z.literal("missingRecord"),
     fieldId,
-    recordId: z.number(),
+    recordId,
   }),
   z.strictObject({
     invariant: linkInvariant,
     problem: z.enum(["missingTarget", "duplicate"]),
     fieldId,
-    recordId: z.number(),
-    targetId: z.number(),
+    recordId,
+    targetId: recordId,
   }),
 ]);
+
+type LinkViolation = z.output<typeof linkViolation>;
 
 export const violation = z.discriminatedUnion("invariant", [
   storageClassViolation,
@@ -355,24 +358,29 @@ const checkJournal = (db: Sqlite): Violation[] => {
   ];
 };
 
-const checkLinkRows = (db: Sqlite, owner: LinkOwner): Violation[] => {
-  const { field } = owner;
-  const links = storedLinks(db, field.id);
-  const holder = liveTable(db, owner.tableId);
-  const target = liveTable(db, field.targetTableId);
-  const holders = new Set(holder === undefined ? [] : recordIdsOf(db, holder));
-  const targets = new Set(target === undefined ? [] : recordIdsOf(db, target));
+const checkLinkRows = (db: Sqlite, holding: Holding, target: TableMetadata): Violation[] => {
+  const fieldId = holding.field.id;
+  const holdingTable = liveTable(db, holding.tableId);
+  const holdingRecords = new Set(holdingTable === undefined ? [] : recordIdsOf(db, holdingTable));
+  const targets = new Set(recordIdsOf(db, target));
   const seen = new Set<string>();
-  const missingRecords = new Set<number>();
-  return links.flatMap(({ recordId, targetId }): Violation[] => {
+  const missingRecords = new Set<RecordId>();
+  return storedLinks(db, fieldId).flatMap(({ recordId, targetId }): Violation[] => {
     const key = `${recordId}:${targetId}`;
     const duplicate = seen.has(key);
     seen.add(key);
-    const missingRecord = !holders.has(recordId) && !missingRecords.has(recordId);
+    const missingRecord = !holdingRecords.has(recordId) && !missingRecords.has(recordId);
     if (missingRecord) missingRecords.add(recordId);
     return [
       ...(missingRecord
-        ? [{ invariant: "link", problem: "missingRecord", fieldId: field.id, recordId } as const]
+        ? [
+            {
+              invariant: "link",
+              problem: "missingRecord",
+              fieldId,
+              recordId,
+            } satisfies LinkViolation,
+          ]
         : []),
       ...(targets.has(targetId)
         ? []
@@ -380,43 +388,44 @@ const checkLinkRows = (db: Sqlite, owner: LinkOwner): Violation[] => {
             {
               invariant: "link",
               problem: "missingTarget",
-              fieldId: field.id,
+              fieldId,
               recordId,
               targetId,
-            } as const,
+            } satisfies LinkViolation,
           ]),
       ...(duplicate
         ? [
             {
               invariant: "link",
               problem: "duplicate",
-              fieldId: field.id,
+              fieldId,
               recordId,
               targetId,
-            } as const,
+            } satisfies LinkViolation,
           ]
         : []),
     ];
   });
 };
 
-const checkLiveLink = (db: Sqlite, owner: LinkOwner, readable: boolean): Violation[] => {
-  const { id: fieldId, targetTableId } = owner.field;
-  if (liveTable(db, targetTableId) === undefined) {
+const checkLiveLink = (db: Sqlite, holding: Holding, readable: boolean): Violation[] => {
+  const { id: fieldId, targetTableId } = holding.field;
+  const target = liveTable(db, targetTableId);
+  if (target === undefined) {
     return [{ invariant: "link", problem: "missingTargetTable", fieldId, targetTableId }];
   }
-  return readable ? checkLinkRows(db, owner) : [];
+  return readable ? checkLinkRows(db, holding, target) : [];
 };
 
 const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
-  const owners = listLinkFields(db);
-  const expected = new Set<string>(owners.map(({ field }) => linkTableName(field.id)));
+  const holdings = listLinkFields(db);
+  const expected = new Set<string>(holdings.map(({ field }) => linkTableName(field.id)));
   return [
     ...present
       .filter((table) => isLinkTable(table) && !expected.has(table))
       .map((table): Violation => ({ invariant: "link", problem: "extraTable", table })),
-    ...owners.flatMap(({ live, ...owner }): Violation[] => {
-      const fieldId = owner.field.id;
+    ...holdings.flatMap(({ live, ...holding }): Violation[] => {
+      const fieldId = holding.field.id;
       const table = linkTableName(fieldId);
       if (!present.includes(table)) {
         return [{ invariant: "link", problem: "missingTable", fieldId, table }];
@@ -431,7 +440,7 @@ const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
           table,
           column: name,
         })),
-        ...(live ? checkLiveLink(db, owner, differences.length === 0) : []),
+        ...(live ? checkLiveLink(db, holding, differences.length === 0) : []),
       ];
     }),
   ];

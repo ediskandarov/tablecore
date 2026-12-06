@@ -1,6 +1,7 @@
 import {
   type FieldId,
   type FieldMetadata,
+  type FieldType,
   type RecordId,
   recordId,
   type TableId,
@@ -8,21 +9,30 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
+import type { StoredValues } from "./actions.ts";
 import { quote, sql, type Sqlite } from "./sqlite.ts";
 
-export type LinkField = Extract<FieldMetadata, { fieldType: "link" }>;
+type Typed = { fieldType: FieldType };
+
+type Link<F extends Typed> = Extract<F, { fieldType: "link" }>;
+
+export type LinkField = Link<FieldMetadata>;
 
 export type ColumnField = Exclude<FieldMetadata, LinkField>;
 
-export const isLinkField = (field: FieldMetadata): field is LinkField => field.fieldType === "link";
+export const isLinkField = <F extends Typed>(field: F): field is Link<F> =>
+  field.fieldType === "link";
 
-export const isColumnField = (field: FieldMetadata): field is ColumnField => !isLinkField(field);
+export const isColumnField = <F extends Typed>(field: F): field is Exclude<F, Link<F>> =>
+  !isLinkField(field);
 
-type LinkTableName = `_link_${number}`;
+export type Holding = { tableId: TableId; field: LinkField };
 
 export const linkTablePrefix = "_link_";
 
-export const linkTableName = (field: FieldId): LinkTableName => `_link_${field}`;
+type LinkTableName = `${typeof linkTablePrefix}${number}`;
+
+export const linkTableName = (field: FieldId): LinkTableName => `${linkTablePrefix}${field}`;
 
 export const linkColumns = ["record_id", "target_id", "position"] as const;
 
@@ -68,7 +78,15 @@ export const writeLinks = (
 export const deleteLinks = (db: Sqlite, field: FieldId, record: RecordId) =>
   db.run(sql`DELETE FROM ${linkTable(field)} WHERE record_id = ?`, [record]);
 
-export const missingTargets = (
+export const linkValuesIn = (fields: readonly FieldMetadata[], values: StoredValues) =>
+  values.flatMap(([fieldId, value]) => {
+    const field = fields.find(({ id }) => id === fieldId);
+    return field !== undefined && isLinkField(field) && Array.isArray(value)
+      ? [{ field, value }]
+      : [];
+  });
+
+const missingTargets = (
   db: Sqlite,
   target: TableMetadata | undefined,
   ids: readonly RecordId[],
@@ -80,25 +98,37 @@ export const missingTargets = (
         sql`SELECT ${quote("id")} AS id FROM ${quote(target.name)} WHERE ${quote("id")} IN (SELECT value FROM json_each(?))`,
         [JSON.stringify(ids)],
       )
-      .map((row) => z.number().parse(row["id"])),
+      .map((row) => recordId.parse(row["id"])),
   );
   return new Set(ids.filter((id) => !found.has(id)));
 };
 
-type StoredLink = { recordId: number; targetId: number; position: number };
+export const firstGoneTarget = (
+  db: Sqlite,
+  target: TableMetadata | undefined,
+  ids: readonly RecordId[],
+  alsoGone: (id: RecordId) => boolean = () => false,
+) => {
+  const missing = missingTargets(db, target, ids);
+  const index = ids.findIndex((id) => missing.has(id) || alsoGone(id));
+  const gone = ids[index];
+  return gone === undefined ? undefined : { index, recordId: gone };
+};
 
-export const storedLinks = (db: Sqlite, field: FieldId): StoredLink[] =>
+const storedLink = z.object({
+  recordId,
+  targetId: recordId,
+  position: z.int().nonnegative(),
+});
+
+export const storedLinks = (db: Sqlite, field: FieldId) =>
   db
     .all(
       sql`SELECT record_id AS recordId, target_id AS targetId, position FROM ${linkTable(field)} ORDER BY record_id, position`,
     )
-    .map((row) =>
-      z.object({ recordId: z.number(), targetId: z.number(), position: z.number() }).parse(row),
-    );
+    .map((row) => storedLink.parse(row));
 
-export type LinkOwner = { tableId: TableId; field: LinkField };
-
-export const holdersOf = (db: Sqlite, field: FieldId, target: RecordId): RecordId[] =>
+export const holdingRecordsOf = (db: Sqlite, field: FieldId, target: RecordId): RecordId[] =>
   db
     .all(sql`SELECT record_id FROM ${linkTable(field)} WHERE target_id = ? ORDER BY record_id`, [
       target,

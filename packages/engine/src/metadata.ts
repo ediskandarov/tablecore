@@ -64,7 +64,7 @@ export const insertField = (db: Sqlite, table: TableId, field: FieldInput) =>
         field.name,
         field.label,
         field.fieldType,
-        field.fieldType === "link" ? field.targetTableId : null,
+        isLinkField(field) ? field.targetTableId : null,
       ],
     ).lastInsertRowid,
   );
@@ -116,8 +116,8 @@ export const listLinkFields = (db: Sqlite) =>
 
 export const linkFieldsInto = (db: Sqlite, target: TableId) =>
   listLinkFields(db).filter(
-    ({ tableId: holder, field, live }) =>
-      live && field.targetTableId === target && holder !== target,
+    ({ tableId: holdingTableId, field, live }) =>
+      live && field.targetTableId === target && holdingTableId !== target,
   );
 
 const liveFieldsOf = (db: Sqlite, table: TableId) => fieldsIn(db, table, "live");
@@ -226,10 +226,13 @@ export const linkFieldsOf = (db: Sqlite, table: TableMetadata): LinkField[] => [
   ...deletedFieldsOf(db, table.id).filter(isLinkField),
 ];
 
-const linkFieldIdsIn = (db: Sqlite, condition: Sql, id: TableId | FieldId) =>
+const linkFieldIdsOfTable = (db: Sqlite, table: TableId) =>
   db
-    .all(sql`SELECT id FROM ${fields} WHERE field_type = 'link' AND ${condition}`, [id])
+    .all(sql`SELECT id FROM ${fields} WHERE field_type = 'link' AND table_id = ?`, [table])
     .map((row) => fieldId.parse(row["id"]));
+
+const isLinkFieldId = (db: Sqlite, field: FieldId) =>
+  db.all(sql`SELECT 1 FROM ${fields} WHERE field_type = 'link' AND id = ?`, [field]).length > 0;
 
 const softDelete = z.object({ tableId, fieldId: fieldId.nullable(), seq });
 
@@ -253,12 +256,12 @@ const physicalTableName = (db: Sqlite, table: TableId) =>
 export const removeSoftDeletes = (db: Sqlite, softDeletes: readonly SoftDelete[]) => {
   for (const { tableId, fieldId } of softDeletes) {
     if (fieldId === null) {
-      for (const link of linkFieldIdsIn(db, sql`table_id = ?`, tableId)) dropLinkTable(db, link);
+      for (const link of linkFieldIdsOfTable(db, tableId)) dropLinkTable(db, link);
       db.run(sql`DROP TABLE ${quote(deletedTableName(tableId))}`);
       db.run(sql`DELETE FROM ${fields} WHERE table_id = ?`, [tableId]);
       db.run(sql`DELETE FROM ${tables} WHERE id = ?`, [tableId]);
     } else if (db.all(sql`SELECT 1 FROM ${tables} WHERE id = ?`, [tableId]).length > 0) {
-      if (linkFieldIdsIn(db, sql`id = ?`, fieldId).length > 0) {
+      if (isLinkFieldId(db, fieldId)) {
         dropLinkTable(db, fieldId);
       } else {
         db.run(

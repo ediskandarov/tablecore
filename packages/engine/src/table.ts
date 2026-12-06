@@ -31,7 +31,7 @@ import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { changedOneOrBatch, journaled } from "./journal.ts";
-import { isLinkField, missingTargets, readLinks } from "./links.ts";
+import { firstGoneTarget, isLinkField, linkValuesIn, readLinks } from "./links.ts";
 import { findTable, liveTable } from "./metadata.ts";
 import {
   idColumn,
@@ -85,15 +85,16 @@ const requireLiveTargets = (
   values: StoredValues,
   createdInBatch: ReadonlySet<RecordId>,
 ) => {
-  for (const [fieldId, value] of values) {
-    const field = table.fields.find(({ id }) => id === fieldId);
-    if (field === undefined || !isLinkField(field) || !Array.isArray(value)) continue;
-    const missing = missingTargets(db, liveTable(db, field.targetTableId), value);
+  for (const { field, value } of linkValuesIn(table.fields, values)) {
     const ownTable = field.targetTableId === table.id;
-    const index = value.findIndex((id) => missing.has(id) || (ownTable && createdInBatch.has(id)));
-    const unknown = value[index];
-    if (unknown !== undefined) {
-      throw new UnknownIdError("record", unknown, ["values", field.name, index]);
+    const gone = firstGoneTarget(
+      db,
+      liveTable(db, field.targetTableId),
+      value,
+      (id) => ownTable && createdInBatch.has(id),
+    );
+    if (gone !== undefined) {
+      throw new UnknownIdError("record", gone.recordId, ["values", field.name, gone.index]);
     }
   }
 };
