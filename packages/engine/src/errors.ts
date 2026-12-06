@@ -18,7 +18,13 @@ export class ConflictError extends Error {
   constructor(
     readonly seq: Seq,
     readonly touched: readonly Touch[],
+    readonly reason: "undo" | "version",
+    readonly path: readonly PropertyKey[] = [],
   ) {
-    super(`Undo conflicts with the later entry ${seq}`);
+    super(
+      reason === "undo"
+        ? `Undo conflicts with the later entry ${seq}`
+        : `The Record has changed since: its Version is ${seq}`,
+    );
   }
 }

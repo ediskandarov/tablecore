@@ -15,7 +15,11 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
   });
 
   test("SQLite's own tables, such as the statistics ANALYZE writes, are no violation", () => {
-    expect(corruptedNotes(`INSERT INTO notes (title) VALUES ('a')`, `ANALYZE`)).toEqual([]);
+    const { violations } = corruptDocument(notesTable, [`ANALYZE`], (doc, { tableId }) =>
+      doc.table(tableId).apply({ type: "createRecord", values: { title: "a" } }),
+    );
+
+    expect(violations).toEqual([]);
   });
 
   test("a missing SQL table", () => {
@@ -37,8 +41,14 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
   });
 
   test("a table without id", () => {
-    expect(corruptedNotes(`DROP TABLE notes`, `CREATE TABLE notes (title, body)`)).toEqual([
-      { invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "id" },
+    expect(corruptedNotes(`DROP TABLE notes`, `CREATE TABLE notes (version, title, body)`)).toEqual(
+      [{ invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "id" }],
+    );
+  });
+
+  test("a table without version", () => {
+    expect(corruptedNotes(`ALTER TABLE notes DROP COLUMN version`)).toEqual([
+      { invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "version" },
     ]);
   });
 
@@ -67,9 +77,12 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
   });
 
   test("a Column holding a wrong storage class", () => {
-    const { result, violations } = corruptDocument(notesTable, [
-      `INSERT INTO notes (title, body) VALUES ('a', 1)`,
-    ]);
+    const { result, violations } = corruptDocument(
+      notesTable,
+      [`UPDATE notes SET body = 1`],
+      (doc, { tableId }) =>
+        doc.table(tableId).apply({ type: "createRecord", values: { title: "a" } }),
+    );
 
     expect(violations).toEqual<unknown>([
       {

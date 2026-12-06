@@ -8,9 +8,22 @@ import { corruptDocument, notesTable, rejectionOf, untypedPrune, withNotes } fro
 describe("prune", () => {
   test("keeps the latest entries: a dropped one can no longer be undone, a kept one can", () => {
     withNotes((notes, doc) => {
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
-      const dropped = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
-      const kept = notes.apply({ type: "updateRecord", recordId, values: { body: "c" } });
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
+      const dropped = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "b" },
+      });
+      const kept = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: dropped.seq,
+        values: { body: "c" },
+      });
 
       doc.prune({ keepLast: 1 });
 
@@ -19,7 +32,12 @@ describe("prune", () => {
         id: dropped.seq,
       });
       doc.apply({ type: "undo", seq: kept.seq });
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "b", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: dropped.seq,
+        title: "b",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });

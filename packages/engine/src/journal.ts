@@ -81,6 +81,11 @@ export const entriesBetween = (db: Sqlite, after: Seq, before: Seq): Entry[] =>
     )
     .map((row) => entry.parse(row));
 
+export const listEntries = (db: Sqlite): Entry[] =>
+  db
+    .all(`SELECT seq, undoes, inverse, touches FROM ${journal} ORDER BY seq`)
+    .map((row) => entry.parse(row));
+
 export const pruneJournal = (db: Sqlite, keepLast: number) =>
   db.run(
     `DELETE FROM ${journal} WHERE seq NOT IN (SELECT seq FROM ${journal} ORDER BY seq DESC LIMIT ?)`,

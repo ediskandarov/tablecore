@@ -22,6 +22,7 @@ import {
   type TableId,
   tableId,
   type Touch,
+  updateRecordResult,
 } from "@tablecore/schema";
 import fc from "fast-check";
 import { z, ZodError } from "zod";
@@ -32,7 +33,7 @@ type Value = string | number | boolean;
 type Values = [FieldId, Value | null][];
 type FieldModel = { id: FieldId; name: string; label: string; fieldType: FieldType };
 type Deleted<T> = T & { deletedSeq: number };
-type RecordModel = { id: RecordId; values: Map<FieldId, Value | null> };
+type RecordModel = { id: RecordId; version: number; values: Map<FieldId, Value | null> };
 type TableModel = {
   id: TableId;
   name: string;
@@ -48,9 +49,9 @@ type Inverse =
   | { do: "deleteField"; tableId: TableId; fieldId: FieldId }
   | { do: "restoreField"; tableId: TableId; fieldId: FieldId; name: string }
   | { do: "renameField"; tableId: TableId; fieldId: FieldId; name: string; label: string }
-  | { do: "writeValues"; tableId: TableId; recordId: RecordId; values: Values }
+  | { do: "writeValues"; tableId: TableId; recordId: RecordId; version: number; values: Values }
   | { do: "deleteRecord"; tableId: TableId; recordId: RecordId }
-  | { do: "insertRecord"; tableId: TableId; recordId: RecordId; values: Values };
+  | { do: "insertRecord"; tableId: TableId; recordId: RecordId; version: number; values: Values };
 type Effect = { inverse: Inverse; touches: Touch[] };
 type Entry = { seq: number; undoes?: number; inverse: Inverse[]; touches: Touch[] };
 type Model = {
@@ -73,10 +74,10 @@ type Real = {
 type Rejection =
   | { by: "zod"; paths: PropertyKey[][] }
   | { by: "unknownId"; kind?: "seq" }
-  | { by: "conflict"; seq: number; touched: Touch[] };
-type Placeholder = (placeholderId: () => number) => unknown;
-type Outcome =
-  Rejection | { by: "none"; placeholder: Placeholder; commit: (result: unknown) => Effect };
+  | { by: "conflict"; reason: "undo" | "version"; seq: number; touched: Touch[] };
+type Placeholder = (placeholderId: () => number, seq: number) => unknown;
+type Commit = (result: unknown, seq: number) => Effect;
+type Outcome = Rejection | { by: "none"; placeholder: Placeholder; commit: Commit };
 type Plan = { op: unknown; outcome: Outcome };
 type Step<M> = { plan(model: M, targets: M): Plan; toString(): string };
 type Target = { apply(op: unknown): unknown };
@@ -107,10 +108,11 @@ const unknownId = 999_999;
 
 const zod = (...paths: PropertyKey[][]): Rejection => ({ by: "zod", paths });
 const unknown: Rejection = { by: "unknownId" };
-const accepted = (
-  commit: (result: unknown) => Effect,
-  placeholder: Placeholder = () => ({}),
-): Outcome => ({ by: "none", placeholder, commit });
+const accepted = (commit: Commit, placeholder: Placeholder = () => ({})): Outcome => ({
+  by: "none",
+  placeholder,
+  commit,
+});
 
 const touchKey = (touch: Touch) =>
   JSON.stringify(Object.entries(touch).toSorted(([a], [b]) => a.localeCompare(b)));
@@ -126,9 +128,16 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
   if (rejection.by === "conflict") {
     expect(error).toBeInstanceOf(ConflictError);
     if (!(error instanceof ConflictError)) return;
-    expect({ seq: error.seq, touched: sortedTouches(error.touched) }).toEqual<unknown>({
+    expect({
+      reason: error.reason,
+      seq: error.seq,
+      touched: sortedTouches(error.touched),
+      path: error.path,
+    }).toEqual<unknown>({
+      reason: rejection.reason,
       seq: rejection.seq,
       touched: sortedTouches(rejection.touched),
+      path: prefix,
     });
     return;
   }
@@ -152,10 +161,10 @@ const appliedOf = (applied: unknown) =>
 
 type Applied = { seq: number; effects: Effect[]; undoes?: number } | undefined;
 
-const applyOne = (target: Target, { op, outcome }: Plan): Applied => {
+const applyOne = (target: Target, { op, outcome }: Plan, nextSeq: number): Applied => {
   if (outcome.by === "none") {
     const { seq, result } = appliedOf(target.apply(op));
-    return { seq, effects: [outcome.commit(result)] };
+    return { seq, effects: [outcome.commit(result, nextSeq)] };
   }
   expectRejection(
     rejectionOf(() => target.apply(op)),
@@ -164,7 +173,7 @@ const applyOne = (target: Target, { op, outcome }: Plan): Applied => {
   return undefined;
 };
 
-const applyBatch = <M>(target: Target, model: M, steps: Step<M>[]): Applied => {
+const applyBatch = <M>(target: Target, model: M, steps: Step<M>[], nextSeq: number): Applied => {
   const targets = structuredClone(model);
   const predicted = structuredClone(model);
   const plans: Plan[] = [];
@@ -174,7 +183,7 @@ const applyBatch = <M>(target: Target, model: M, steps: Step<M>[]): Applied => {
   for (const step of steps) {
     const plan = step.plan(predicted, targets);
     if (failed === -1 && plan.outcome.by === "none") {
-      plan.outcome.commit(plan.outcome.placeholder(placeholderId));
+      plan.outcome.commit(plan.outcome.placeholder(placeholderId, nextSeq), nextSeq);
     } else if (failed === -1) failed = plans.length;
     plans.push(plan);
   }
@@ -193,7 +202,7 @@ const applyBatch = <M>(target: Target, model: M, steps: Step<M>[]): Applied => {
   const effects = steps.flatMap((step, index) => {
     const plan = step.plan(model, targets);
     expect(plan.op).toEqual(plans[index]?.op);
-    return plan.outcome.by === "none" ? [plan.outcome.commit(results[index])] : [];
+    return plan.outcome.by === "none" ? [plan.outcome.commit(results[index], nextSeq)] : [];
   });
   return { seq: applied.seq, effects };
 };
@@ -530,6 +539,7 @@ const valueCandidates: Record<FieldType, { valid: ValueCandidate[]; invalid: Val
 };
 
 type ValueChoice = { field: number; valid: boolean; candidate: number };
+type Stated = "current" | "missing" | -2 | -1 | 1 | 2;
 
 const unknownNameOf = (table: TableModel) =>
   ["a", "b", "c"].find((name) => !table.fields.some((field) => field.name === name)) ?? "id";
@@ -556,6 +566,7 @@ const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean
       ...Object.fromEntries(entries.map(({ field, candidate }) => [field.name, candidate.input])),
       ...extra,
     },
+    invalid: paths,
     rejection: paths.length > 0 ? zod(...paths) : undefined,
     written: entries.map(({ field }) => field.id).toSorted((a, b) => a - b),
     write: (record: RecordModel) => {
@@ -579,9 +590,12 @@ class CreateRecord implements Step<TableModel> {
     return {
       op,
       outcome: accepted(
-        (applied) => {
+        (applied, seq) => {
+          const { recordId, version } = createRecordResult.parse(applied);
+          expect<number>(version).toBe(seq);
           const record: RecordModel = {
-            id: createRecordResult.parse(applied).recordId,
+            id: recordId,
+            version: seq,
             values: new Map(table.fields.map(({ id }) => [id, null])),
           };
           write(record);
@@ -591,7 +605,7 @@ class CreateRecord implements Step<TableModel> {
             touches: touches.record(table.id, record.id),
           };
         },
-        (placeholderId) => ({ recordId: placeholderId() }),
+        (placeholderId, seq) => ({ recordId: placeholderId(), version: seq }),
       ),
     };
   }
@@ -601,49 +615,83 @@ class CreateRecord implements Step<TableModel> {
   }
 }
 
+const statedVersion = (stated: Stated, before: number) => {
+  if (stated === "current") return before;
+  if (stated === "missing") return undefined;
+  return before + stated > 0 ? before + stated : before - stated;
+};
+
 class UpdateRecord implements Step<TableModel> {
   constructor(
     readonly target: number | null,
+    readonly stated: Stated,
     readonly choices: ValueChoice[],
     readonly unknownKey: boolean,
   ) {}
 
   plan(table: TableModel, targets: TableModel): Plan {
-    const id = pick(targets.records, this.target)?.id ?? recordId.parse(unknownId);
-    const { values, rejection, written, write } = valuesOf(table, this.choices, this.unknownKey);
-    const op = { type: "updateRecord", recordId: id, values };
+    const before = pick(targets.records, this.target);
+    const id = before?.id ?? recordId.parse(unknownId);
+    const expectedVersion = statedVersion(this.stated, before?.version ?? 1);
+    const { values, invalid, rejection, written, write } = valuesOf(
+      table,
+      this.choices,
+      this.unknownKey,
+    );
+    const op = {
+      type: "updateRecord",
+      recordId: id,
+      ...(expectedVersion === undefined ? {} : { expectedVersion }),
+      values,
+    };
+    if (expectedVersion === undefined) {
+      return { op, outcome: zod(["expectedVersion"], ...invalid) };
+    }
     if (rejection !== undefined) return { op, outcome: rejection };
     const record = table.records.find((record) => record.id === id);
-    if (record === undefined) return { op, outcome: unknown };
+    if (before === undefined || record === undefined) return { op, outcome: unknown };
+    if (expectedVersion !== before.version) {
+      const touched = touches.record(table.id, id);
+      return { op, outcome: { by: "conflict", reason: "version", seq: before.version, touched } };
+    }
     return {
       op,
-      outcome: accepted(() => {
-        const old: Values = written.map((fieldId) => [fieldId, record.values.get(fieldId) ?? null]);
-        write(record);
-        return {
-          inverse: { do: "writeValues", tableId: table.id, recordId: id, values: old },
-          touches: touches.values(table.id, id, old),
-        };
-      }),
+      outcome: accepted(
+        (applied, seq) => {
+          expect(updateRecordResult.parse(applied)).toEqual<unknown>({ version: seq });
+          const old: Values = written.map((fieldId) => [
+            fieldId,
+            record.values.get(fieldId) ?? null,
+          ]);
+          const version = record.version;
+          write(record);
+          record.version = seq;
+          return {
+            inverse: { do: "writeValues", tableId: table.id, recordId: id, version, values: old },
+            touches: touches.values(table.id, id, old),
+          };
+        },
+        (_, seq) => ({ version: seq }),
+      ),
     };
   }
 
   toString() {
-    return `updateRecord(${JSON.stringify([this.target, this.choices, this.unknownKey])})`;
+    return `updateRecord(${JSON.stringify([this.target, this.stated, this.choices, this.unknownKey])})`;
   }
 }
 
 type Mode = {
   name: "apply" | "batch";
-  run<M>(target: Target, model: M, steps: Step<M>[]): Applied;
+  run<M>(target: Target, model: M, steps: Step<M>[], nextSeq: number): Applied;
   requests(ops: unknown[]): unknown[];
 };
 
 const oneByOne: Mode = {
   name: "apply",
-  run: (target, model, [step]) => {
+  run: (target, model, [step], nextSeq) => {
     if (step === undefined) throw new Error("one by one applies exactly one Operation");
-    return applyOne(target, step.plan(model, model));
+    return applyOne(target, step.plan(model, model), nextSeq);
   },
   requests: (ops) => ops,
 };
@@ -664,6 +712,12 @@ const storedValueOf = (record: RecordModel, field: FieldModel) => {
   return value;
 };
 
+const conflict = (
+  seq: number,
+  touched: Touch[],
+  reason: "undo" | "version" = "undo",
+): Rejection => ({ by: "conflict", reason, seq, touched });
+
 const metadataOf = ({ id, name, label, fields }: TableModel) => ({ id, name, label, fields });
 
 const expectConformance = (model: Model, real: Real) => {
@@ -675,9 +729,17 @@ const expectConformance = (model: Model, real: Real) => {
     const engine = handle.recordSchema();
     const client = recordSchemaOf(schema.tables.find(({ id }) => id === table.id)?.fields ?? []);
     for (const record of table.records) {
+      const stale = { type: "updateRecord", recordId: record.id, values: {} };
+      for (const expectedVersion of [record.version + 1, record.version > 1 ? 1 : 2]) {
+        expectRejection(
+          rejectionOf(() => untyped(handle).apply({ ...stale, expectedVersion })),
+          conflict(record.version, touches.record(table.id, record.id), "version"),
+        );
+      }
       const read = handle.read(record.id);
-      expect(read).toEqual({
+      expect(read).toEqual<unknown>({
         id: record.id,
+        version: record.version,
         ...Object.fromEntries(
           table.fields.map((field) => [field.name, storedValueOf(record, field)]),
         ),
@@ -748,7 +810,7 @@ class SchemaOperations extends Command {
   }
 
   protected act(model: Model, real: Real) {
-    return this.mode.run(untyped(real.doc), model, this.steps);
+    return this.mode.run(untyped(real.doc), model, this.steps, model.nextSeq);
   }
 
   toString() {
@@ -768,7 +830,7 @@ class RecordOperations extends Command {
   protected act(model: Model, real: Real) {
     const table = pick(model.tables, this.target);
     if (table !== undefined) {
-      return this.mode.run(untyped(handleOf(real, table.id)), table, this.steps);
+      return this.mode.run(untyped(handleOf(real, table.id)), table, this.steps, model.nextSeq);
     }
     const stale = [...real.handles].find(([id]) => !model.tables.some((table) => table.id === id));
     if (stale === undefined) {
@@ -962,7 +1024,6 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
       return { ...inverse, name, label };
     }
     case "writeValues": {
-      if (inverse.values.length === 0) return inverse;
       const record = liveTable(model, inverse.tableId).records.find(
         ({ id }) => id === inverse.recordId,
       );
@@ -972,12 +1033,14 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
         record.values.get(fieldId) ?? null,
       ]);
       for (const [fieldId, value] of inverse.values) record.values.set(fieldId, value);
-      return { ...inverse, values: old };
+      const { version } = record;
+      record.version = inverse.version;
+      return { ...inverse, version, values: old };
     }
     case "deleteRecord": {
       const table = liveTable(model, inverse.tableId);
-      const record = take(table.records, inverse.recordId);
-      return { ...inverse, do: "insertRecord", values: [...record.values] };
+      const { version, values } = take(table.records, inverse.recordId);
+      return { ...inverse, do: "insertRecord", version, values: [...values] };
     }
     case "insertRecord": {
       const table = liveTable(model, inverse.tableId);
@@ -985,13 +1048,11 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
       for (const { id } of [...table.fields, ...table.deletedFields]) {
         if (!values.has(id)) values.set(id, null);
       }
-      table.records.push({ id: inverse.recordId, values });
+      table.records.push({ id: inverse.recordId, version: inverse.version, values });
       return { do: "deleteRecord", tableId: table.id, recordId: inverse.recordId };
     }
   }
 };
-
-const conflict = (seq: number, touched: Touch[]): Rejection => ({ by: "conflict", seq, touched });
 
 const planUndo = (model: Model, target: number): Rejection | { next: Model; effects: Effect[] } => {
   const entry = model.journal.find(({ seq }) => seq === target);
@@ -1140,11 +1201,20 @@ const valuesArb = fc.tuple(
   mostly(false),
 );
 
+const statedArb = fc.oneof(
+  { arbitrary: fc.constant<Stated>("current"), weight: 8 },
+  { arbitrary: fc.constantFrom<Stated>(-2, -1, 1, 2), weight: 1 },
+  { arbitrary: fc.constant<Stated>("missing"), weight: 1 },
+);
+
 const recordStepArb: fc.Arbitrary<Step<TableModel>> = fc.oneof(
   valuesArb.map(([choices, unknownKey]) => new CreateRecord(choices, unknownKey)),
   fc
-    .tuple(fc.option(fc.nat(), { freq: 8 }), valuesArb)
-    .map(([target, [choices, unknownKey]]) => new UpdateRecord(target, choices, unknownKey)),
+    .tuple(fc.option(fc.nat(), { freq: 8 }), statedArb, valuesArb)
+    .map(
+      ([target, stated, [choices, unknownKey]]) =>
+        new UpdateRecord(target, stated, choices, unknownKey),
+    ),
 );
 
 const batchArb = <T>(step: fc.Arbitrary<T>) => fc.array(step, { minLength: 1, maxLength: 3 });

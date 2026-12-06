@@ -12,10 +12,13 @@ describe("renameTable", () => {
     fc.assert(
       fc.property(fc.array(fc.option(wellFormedText), { maxLength: 5 }), (titles) => {
         withNotes((notes, doc) => {
-          const records = titles.map((title) => ({
-            id: notes.apply({ type: "createRecord", values: { title } }).result.recordId,
-            title,
-          }));
+          const records = titles.map((title) => {
+            const { recordId, version } = notes.apply({
+              type: "createRecord",
+              values: { title },
+            }).result;
+            return { id: recordId, version, title };
+          });
           const [described] = doc.schema().tables;
           if (described === undefined) throw new Error("the notes Table is described");
 
@@ -23,11 +26,12 @@ describe("renameTable", () => {
 
           expect(doc.schema().tables).toEqual<unknown>([{ ...described, name: "memos" }]);
           expect(records.map(({ id }) => notes.read(id))).toEqual(
-            records.map(({ id, title }) => ({ id, title, body: null })),
+            records.map(({ id, version, title }) => ({ id, version, title, body: null })),
           );
           const created = notes.apply({ type: "createRecord", values: { body: "new" } });
           expect(doc.table(described.id).read(created.result.recordId)).toEqual({
             id: created.result.recordId,
+            version: created.result.version,
             title: null,
             body: "new",
           });
@@ -43,10 +47,13 @@ describe("renameField", () => {
     fc.assert(
       fc.property(fc.array(fc.option(wellFormedText), { maxLength: 5 }), (titles) => {
         withNotes((notes, doc) => {
-          const records = titles.map((title) => ({
-            id: notes.apply({ type: "createRecord", values: { title } }).result.recordId,
-            title,
-          }));
+          const records = titles.map((title) => {
+            const { recordId, version } = notes.apply({
+              type: "createRecord",
+              values: { title },
+            }).result;
+            return { id: recordId, version, title };
+          });
           const [described] = doc.schema().tables;
           const title = described?.fields[0];
           if (described === undefined || title === undefined) {
@@ -63,15 +70,21 @@ describe("renameField", () => {
             },
           ]);
           expect(records.map(({ id }) => table.read(id))).toEqual<unknown>(
-            records.map(({ id, title }) => ({ id, headline: title, body: null })),
+            records.map(({ id, version, title }) => ({ id, version, headline: title, body: null })),
           );
           const created = table.apply({ type: "createRecord", values: { headline: "new" } });
           expect(table.read(created.result.recordId)).toEqual({
             id: created.result.recordId,
+            version: created.result.version,
             headline: "new",
             body: null,
           });
-          expect(table.recordSchema().keyof().options).toEqual<unknown>(["headline", "body", "id"]);
+          expect(table.recordSchema().keyof().options).toEqual<unknown>([
+            "headline",
+            "body",
+            "id",
+            "version",
+          ]);
           expect(doc.checkInvariants()).toEqual([]);
         });
       }),

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { UnknownIdError } from "@tablecore/engine";
-import { recordId, tableId } from "@tablecore/schema";
+import { recordId, seq, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
@@ -24,14 +24,16 @@ describe("records", () => {
         withNotes((table, doc) => {
           const { result } = table.apply({ type: "createRecord", values: { title, body } });
 
-          table.apply({
+          const updated = table.apply({
             type: "updateRecord",
             recordId: result.recordId,
+            expectedVersion: result.version,
             values: { title: newTitle },
           });
 
           expect(table.read(result.recordId)).toEqual({
             id: result.recordId,
+            version: updated.seq,
             title: newTitle,
             body,
           });
@@ -41,11 +43,11 @@ describe("records", () => {
     );
   });
 
-  test("read returns id first, then the Fields in their order", () => {
+  test("read returns id and version first, then the Fields in their order", () => {
     withNotes((table) => {
       const { result } = table.apply({ type: "createRecord", values: { body: "b", title: "t" } });
 
-      expect(Object.keys(table.read(result.recordId))).toEqual(["id", "title", "body"]);
+      expect(Object.keys(table.read(result.recordId))).toEqual(["id", "version", "title", "body"]);
     });
   });
 
@@ -58,6 +60,7 @@ describe("records", () => {
         untyped(table).apply({
           type: "updateRecord",
           recordId: result.recordId,
+          expectedVersion: result.version,
           values: { title: "lost", subtitle: "x" },
         }),
       );
@@ -86,6 +89,7 @@ describe("records", () => {
         table.apply({
           type: "updateRecord",
           recordId: recordId.parse(999),
+          expectedVersion: seq.parse(1),
           values: { title: "x" },
         }),
       );

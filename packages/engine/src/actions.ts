@@ -6,6 +6,7 @@ import {
   name,
   type RecordId,
   recordId,
+  seq,
   type TableId,
   tableId,
   type Touch,
@@ -25,9 +26,21 @@ export const action = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("deleteField"), tableId, fieldId }),
   z.strictObject({ type: z.literal("restoreField"), tableId, fieldId, name }),
   z.strictObject({ type: z.literal("renameField"), tableId, fieldId, name, label }),
-  z.strictObject({ type: z.literal("writeValues"), tableId, recordId, values: storedValues }),
+  z.strictObject({
+    type: z.literal("writeValues"),
+    tableId,
+    recordId,
+    version: seq,
+    values: storedValues,
+  }),
   z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId }),
-  z.strictObject({ type: z.literal("insertRecord"), tableId, recordId, values: storedValues }),
+  z.strictObject({
+    type: z.literal("insertRecord"),
+    tableId,
+    recordId,
+    version: seq,
+    values: storedValues,
+  }),
 ]);
 
 export type Action = z.output<typeof action>;

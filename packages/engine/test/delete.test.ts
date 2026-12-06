@@ -42,8 +42,12 @@ describe("deleteField", () => {
       expect(doc.schema().tables).toEqual([
         { ...described, fields: described.fields.filter((f) => f.id !== body.id) },
       ]);
-      expect(notes.recordSchema().keyof().options).toEqual<unknown>(["title", "id"]);
-      expect(notes.read(result.recordId)).toEqual<unknown>({ id: result.recordId, title: "t" });
+      expect(notes.recordSchema().keyof().options).toEqual<unknown>(["title", "id", "version"]);
+      expect(notes.read(result.recordId)).toEqual<unknown>({
+        id: result.recordId,
+        version: result.version,
+        title: "t",
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -70,7 +74,12 @@ describe("deleteField", () => {
           expect(result.fieldId).not.toBe(body.id);
           expect(fieldNamed(describedNotes(doc), "body").id).toBe(result.fieldId);
           expect(records.map(({ recordId }) => notes.read(recordId))).toEqual(
-            records.map(({ recordId }) => ({ id: recordId, title: "t", body: null })),
+            records.map(({ recordId, version }) => ({
+              id: recordId,
+              version,
+              title: "t",
+              body: null,
+            })),
           );
           expect(doc.checkInvariants()).toEqual([]);
         });
@@ -86,7 +95,12 @@ describe("deleteField", () => {
 
       for (const op of [
         { type: "createRecord", values: { body: "x" } },
-        { type: "updateRecord", recordId: result.recordId, values: { body: "x" } },
+        {
+          type: "updateRecord",
+          recordId: result.recordId,
+          expectedVersion: result.version,
+          values: { body: "x" },
+        },
       ]) {
         try {
           untyped(notes).apply(op);
@@ -122,10 +136,16 @@ describe("deleteField", () => {
               fieldType: "number",
             });
             const table = doc.table(described.id);
+            let version = result.version;
 
             for (const { body, update } of writes) {
               if (update) {
-                table.apply({ type: "updateRecord", recordId: result.recordId, values: { body } });
+                version = table.apply({
+                  type: "updateRecord",
+                  recordId: result.recordId,
+                  expectedVersion: version,
+                  values: { body },
+                }).result.version;
               } else {
                 table.apply({ type: "createRecord", values: { body } });
               }
@@ -137,7 +157,7 @@ describe("deleteField", () => {
     );
   });
 
-  test("deleting a Table's last Field leaves Records with only an id", () => {
+  test("deleting a Table's last Field leaves Records with only an id and a version", () => {
     withNotes((notes, doc) => {
       for (const field of describedNotes(doc).fields) {
         doc.apply({ type: "deleteField", fieldId: field.id });
@@ -145,7 +165,10 @@ describe("deleteField", () => {
       const { result } = notes.apply({ type: "createRecord", values: {} });
 
       expect(describedNotes(doc).fields).toEqual([]);
-      expect(notes.read(result.recordId)).toEqual<unknown>({ id: result.recordId });
+      expect(notes.read(result.recordId)).toEqual<unknown>({
+        id: result.recordId,
+        version: result.version,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -220,7 +243,13 @@ describe("deleteTable", () => {
         () => notes.read(result.recordId),
         () => notes.recordSchema(),
         () => notes.apply({ type: "createRecord", values: { title: "u" } }),
-        () => notes.apply({ type: "updateRecord", recordId: result.recordId, values: {} }),
+        () =>
+          notes.apply({
+            type: "updateRecord",
+            recordId: result.recordId,
+            expectedVersion: result.version,
+            values: {},
+          }),
         () => doc.apply({ type: "deleteTable", tableId: described.id }),
         () =>
           doc.apply({

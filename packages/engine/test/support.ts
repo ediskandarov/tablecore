@@ -106,7 +106,7 @@ export const validName = fc.oneof(
   fc
     .tuple(nameHead, fc.string({ unit: nameTail, maxLength: 63 }))
     .map(([head, tail]) => head + tail)
-    .filter((name) => name !== "id" && !name.startsWith("sqlite_")),
+    .filter((name) => !["id", "version"].includes(name) && !name.startsWith("sqlite_")),
   fc.constantFrom("select", "table", "order", "group", "sqlite", "ids", "id_", "x".repeat(64)),
 );
 

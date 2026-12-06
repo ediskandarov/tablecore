@@ -23,6 +23,7 @@ import {
 } from "./metadata.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
+import { type VersionCheck, versionCheckOf } from "./versions.ts";
 
 const storageClassViolation = z.strictObject({
   invariant: z.literal("storageClass"),
@@ -75,14 +76,24 @@ const softDeleteViolation = z.strictObject({
   seq,
 });
 
+const versionViolation = z.strictObject({
+  invariant: z.literal("version"),
+  tableId,
+  recordId,
+  version: seq,
+});
+
 export const violation = z.discriminatedUnion("invariant", [
   storageClassViolation,
   physicalSchemaViolation,
   recordConformanceViolation,
   softDeleteViolation,
+  versionViolation,
 ]);
 
 export type Violation = z.output<typeof violation>;
+
+const engineColumns: readonly string[] = ["id", "version"];
 
 const engineTables = new Set(["_tables", "_fields", "_journal"]);
 
@@ -145,10 +156,10 @@ const expectedLayout = (db: Sqlite): SqlTable[] => {
   ];
 };
 
-const checkTable = (db: Sqlite, table: SqlTable): Violation[] => {
+const checkTable = (db: Sqlite, table: SqlTable, checkVersions: VersionCheck): Violation[] => {
   const sqlColumns = sqlColumnsOf(db, table.name);
   const columns = sqlColumns.map((column) => column.name);
-  const expected = ["id", ...table.columns.map((column) => column.name)];
+  const expected = [...engineColumns, ...table.columns.map((column) => column.name)];
   return [
     ...missingAndExtra(expected, columns).map(({ kind, name }): Violation => ({
       invariant: "physicalSchema",
@@ -157,7 +168,7 @@ const checkTable = (db: Sqlite, table: SqlTable): Violation[] => {
       column: name,
     })),
     ...sqlColumns
-      .filter((column) => column.name !== "id" && column.type !== "")
+      .filter((column) => !engineColumns.includes(column.name) && column.type !== "")
       .map((column): Violation => ({
         invariant: "physicalSchema",
         problem: "declaredType",
@@ -171,6 +182,12 @@ const checkTable = (db: Sqlite, table: SqlTable): Violation[] => {
       table.columns.filter((column) => columns.includes(column.name)),
     ),
     ...checkRecords(db, table, columns),
+    ...(table.kind === "live" && engineColumns.every((name) => columns.includes(name))
+      ? checkVersions(table.metadata).map((wrong): Violation => ({
+          invariant: "version",
+          ...wrong,
+        }))
+      : []),
   ];
 };
 
@@ -213,6 +230,7 @@ const checkStorageClasses = (db: Sqlite, table: SqlTable, columns: SqlColumn[]):
 export const checkInvariants = (db: Sqlite): Violation[] => {
   const tables = expectedLayout(db);
   const present = sqlTables(db);
+  const checkVersions = versionCheckOf(db);
   return [
     ...missingAndExtra(
       tables.map((table) => table.name),
@@ -224,7 +242,7 @@ export const checkInvariants = (db: Sqlite): Violation[] => {
     })),
     ...tables
       .filter((table) => present.includes(table.name))
-      .flatMap((table) => checkTable(db, table)),
+      .flatMap((table) => checkTable(db, table, checkVersions)),
     ...softDeletesOutsideJournal(db).map((softDelete): Violation => ({
       invariant: "softDelete",
       ...softDelete,

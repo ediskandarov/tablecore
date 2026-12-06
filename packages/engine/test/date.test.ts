@@ -32,6 +32,7 @@ describe("date", () => {
 
       expect(table.read(result.recordId)).toEqual({
         id: result.recordId,
+        version: result.version,
         due: "2024-02-29",
         start: null,
       });
@@ -44,7 +45,12 @@ describe("date", () => {
       fc.property(realDay, (day) => {
         withTable(eventsTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: {} });
-          table.apply({ type: "updateRecord", recordId: result.recordId, values: { due: day } });
+          table.apply({
+            type: "updateRecord",
+            recordId: result.recordId,
+            expectedVersion: result.version,
+            values: { due: day },
+          });
 
           expect(table.read(result.recordId)["due"]).toBe(day);
         });
@@ -63,6 +69,7 @@ describe("date", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { due: bad },
             }),
           );
@@ -82,7 +89,12 @@ describe("date", () => {
       fc.property(realDay, (day) => {
         withTable(eventsTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: { due: day } });
-          table.apply({ type: "updateRecord", recordId: result.recordId, values: { due: null } });
+          table.apply({
+            type: "updateRecord",
+            recordId: result.recordId,
+            expectedVersion: result.version,
+            values: { due: null },
+          });
 
           expect(table.read(result.recordId)["due"]).toBeNull();
         });
@@ -106,6 +118,7 @@ describe("date", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { due: input },
             });
           } catch (error) {

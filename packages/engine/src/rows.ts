@@ -10,10 +10,11 @@ import { z } from "zod";
 import { codecs } from "./codecs.ts";
 import { quote, type SqlRow } from "./sqlite.ts";
 
-type RowColumn = { name: Name | "id"; decode: z.ZodType };
+type RowColumn = { name: Name | "id" | "version"; decode: z.ZodType };
 
 const rowColumnsOf = (fields: readonly FieldMetadata[]): RowColumn[] => [
   { name: "id", decode: z.unknown() },
+  { name: "version", decode: z.unknown() },
   ...fields.map(({ name, fieldType }) => ({ name, decode: codecs[fieldType].decode.nullable() })),
 ];
 
@@ -29,6 +30,6 @@ export const storedRowDecoderOf = <F extends FieldShapes>(fields: readonly Field
   );
   const decoder: z.ZodType = storage
     .pipe(recordSchemaOf(fields))
-    .transform(({ id, ...values }) => ({ id, ...values }));
+    .transform(({ id, version, ...values }) => ({ id, version, ...values }));
   return decoder as z.ZodType<RecordOf<F>, SqlRow>;
 };

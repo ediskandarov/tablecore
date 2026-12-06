@@ -26,7 +26,7 @@ export const openSqlite = (path: string): Sqlite => {
   };
 };
 
-type EngineIdentifier = "id" | `_${string}`;
+type EngineIdentifier = "id" | "version" | `_${string}`;
 
 export const quote = (identifier: Name | EngineIdentifier) =>
   `"${identifier.replaceAll('"', '""')}"`;

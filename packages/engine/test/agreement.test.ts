@@ -146,6 +146,7 @@ const candidateOf = (planned: Planned[]): fc.Arbitrary<RecordCandidate> => {
   const valid = fc
     .tuple(
       validRecordId,
+      validRecordId,
       fc.record(
         Object.fromEntries(
           fields.map(({ name, fieldType }) => [
@@ -155,13 +156,19 @@ const candidateOf = (planned: Planned[]): fc.Arbitrary<RecordCandidate> => {
         ),
       ),
     )
-    .map(([id, values]): Record<string, unknown> => ({ id, ...values }));
+    .map(([id, version, values]): Record<string, unknown> => ({ id, version, ...values }));
   const defects: fc.Arbitrary<RecordCandidate>[] = [
     valid.map((record) => ({ record, valid: true, why: "valid" })),
     valid.map(({ id: _, ...record }) => ({ record, valid: false, why: "no id" })),
     fc
       .tuple(valid, notARecordId)
       .map(([record, id]) => ({ record: { ...record, id }, valid: false, why: "bad id" })),
+    valid.map(({ version: _, ...record }) => ({ record, valid: false, why: "no version" })),
+    fc.tuple(valid, notARecordId).map(([record, version]) => ({
+      record: { ...record, version },
+      valid: false,
+      why: "bad version",
+    })),
     fc.tuple(valid, unknownName(planned), anyValue).map(([record, name, value]) => ({
       record: { ...record, [name]: value },
       valid: false,
@@ -260,7 +267,12 @@ describe("client and engine agree", () => {
               const op =
                 last === undefined
                   ? { type: "createRecord", values }
-                  : { type: "updateRecord", recordId: last, values };
+                  : {
+                      type: "updateRecord",
+                      recordId: last,
+                      expectedVersion: table.read(last).version,
+                      values,
+                    };
               let applied: unknown;
               try {
                 applied = untyped(table).apply(op);

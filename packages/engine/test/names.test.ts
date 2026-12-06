@@ -33,6 +33,7 @@ const invalidName = fc.oneof(
   fc.constantFrom(
     "",
     "id",
+    "version",
     "sqlite_",
     "_x",
     "1x",

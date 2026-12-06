@@ -167,6 +167,7 @@ export const createRecord = z.strictObject({ type: z.literal("createRecord"), va
 export const updateRecord = z.strictObject({
   type: z.literal("updateRecord"),
   recordId,
+  expectedVersion: seq,
   values,
 });
 
@@ -177,14 +178,14 @@ export type CreateRecordInput<F extends FieldShapes = FieldShapes> = InputWith<
 
 export type UpdateRecordInput<F extends FieldShapes = FieldShapes> = InputWith<
   typeof updateRecord,
-  { recordId: z.output<typeof recordId>; values: ValuesOf<F> }
+  { recordId: z.output<typeof recordId>; expectedVersion: Seq; values: ValuesOf<F> }
 >;
 
-export const createRecordResult = z.strictObject({ recordId });
+export const createRecordResult = z.strictObject({ recordId, version: seq });
 
 export type CreateRecordResult = z.output<typeof createRecordResult>;
 
-export const updateRecordResult = z.strictObject({});
+export const updateRecordResult = z.strictObject({ version: seq });
 
 export type UpdateRecordResult = z.output<typeof updateRecordResult>;
 

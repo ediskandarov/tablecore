@@ -52,10 +52,13 @@ describe("addField", () => {
         fc.constantFrom(...fieldType.options),
         (titles, type) => {
           withNotes((notes, doc) => {
-            const records = titles.map((title) => ({
-              id: notes.apply({ type: "createRecord", values: { title } }).result.recordId,
-              title,
-            }));
+            const records = titles.map((title) => {
+              const { recordId, version } = notes.apply({
+                type: "createRecord",
+                values: { title },
+              }).result;
+              return { id: recordId, version, title };
+            });
             const [described] = doc.schema().tables;
             if (described === undefined) throw new Error("the notes Table is described");
 
@@ -69,7 +72,13 @@ describe("addField", () => {
 
             const table = doc.table(described.id);
             expect(records.map(({ id }) => table.read(id))).toEqual(
-              records.map(({ id, title }) => ({ id, title, body: null, added: null })),
+              records.map(({ id, version, title }) => ({
+                id,
+                version,
+                title,
+                body: null,
+                added: null,
+              })),
             );
             expect(doc.checkInvariants()).toEqual([]);
           });
@@ -95,20 +104,23 @@ describe("addField", () => {
             fieldType: type,
           });
           const created = table.apply({ type: "createRecord", values: { added: first } });
-          table.apply({
+          const updated = table.apply({
             type: "updateRecord",
             recordId: old.result.recordId,
+            expectedVersion: old.result.version,
             values: { added: second },
           });
 
           expect(table.read(created.result.recordId)).toEqual({
             id: created.result.recordId,
+            version: created.seq,
             title: null,
             body: null,
             added: first,
           });
           expect(table.read(old.result.recordId)).toEqual({
             id: old.result.recordId,
+            version: updated.seq,
             title: "old",
             body: null,
             added: second,
@@ -118,6 +130,7 @@ describe("addField", () => {
             "body",
             "added",
             "id",
+            "version",
           ]);
           expect(doc.checkInvariants()).toEqual([]);
         });

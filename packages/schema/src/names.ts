@@ -1,6 +1,7 @@
 import { z } from "zod";
 
-const reserved = (value: string) => value === "id" || value.startsWith("sqlite_");
+const reserved = (value: string) =>
+  value === "id" || value === "version" || value.startsWith("sqlite_");
 
 export const name = z
   .string()

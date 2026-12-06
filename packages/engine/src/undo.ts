@@ -14,7 +14,7 @@ import {
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { type Change, entriesBetween, type Entry, findEntry } from "./journal.ts";
 import { findTable, isFieldLive, isTableLive } from "./metadata.ts";
-import { deleteRow, insertRow, replaceValues } from "./records.ts";
+import { deleteRow, insertRow, replaceValues, setVersion, versionOf } from "./records.ts";
 import {
   deleteField,
   deleteTable,
@@ -98,10 +98,13 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
       ...values.map(([fieldId]): Requirement => ({ kind: "field", tableId, fieldId })),
     ],
     covers: false,
-    run: (db, _, action) => ({
-      ...action,
-      values: replaceValues(db, findTable(db, action.tableId), action.recordId, action.values),
-    }),
+    run: (db, _, action) => {
+      const table = findTable(db, action.tableId);
+      const version = versionOf(db, table, action.recordId);
+      const values = replaceValues(db, table, action.recordId, action.values);
+      setVersion(db, table, action.recordId, action.version);
+      return { ...action, version, values };
+    },
   },
   deleteRecord: {
     touches: ({ tableId, recordId }) => touched.record(tableId, recordId),
@@ -111,15 +114,15 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
       type: "insertRecord",
       tableId,
       recordId,
-      values: deleteRow(db, findTable(db, tableId), recordId),
+      ...deleteRow(db, findTable(db, tableId), recordId),
     }),
   },
   insertRecord: {
     touches: ({ tableId, recordId }) => touched.record(tableId, recordId),
     requirements: itsTable,
     covers: false,
-    run: (db, _, { tableId, recordId, values }) => {
-      insertRow(db, findTable(db, tableId), recordId, values);
+    run: (db, _, { tableId, recordId, version, values }) => {
+      insertRow(db, findTable(db, tableId), recordId, version, values);
       return { type: "deleteRecord", tableId, recordId };
     },
   },
@@ -139,7 +142,7 @@ const conflictIn = (later: Entry[], inverse: Action[]) => {
   const blockers = inverse.map(blocks);
   for (const entry of later) {
     const overlapping = entry.touches.filter((t) => blockers.some((blocked) => blocked(t)));
-    if (overlapping.length > 0) return new ConflictError(entry.seq, overlapping);
+    if (overlapping.length > 0) return new ConflictError(entry.seq, overlapping, "undo");
   }
   return undefined;
 };
@@ -156,7 +159,7 @@ export const undo = (db: Sqlite, undoSeq: Seq, target: Seq) => {
       if (!isLive(db, requirement)) {
         const removed = later.find(({ touches }) => touches.some((t) => sameTouch(t, requirement)));
         assert(removed !== undefined, "a later entry in effect removed what the undo needs");
-        throw new ConflictError(removed.seq, [requirement]);
+        throw new ConflictError(removed.seq, [requirement], "undo");
       }
     }
     return { inverse: handling.run(db, undoSeq, action), touches: handling.touches(action) };
