@@ -94,7 +94,7 @@ type Real = {
 };
 
 type Rejection =
-  | { by: "zod"; paths: PropertyKey[][] }
+  | { by: "zod"; paths: PropertyKey[][]; naming?: string[] }
   | { by: "unknownId"; kind?: "seq"; path?: PropertyKey[] }
   | { by: "conflict"; seq: number; touched: Touch[] }
   | { by: "revision"; revision: number }
@@ -195,6 +195,8 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
   expect([...new Set(sortedPaths(error.issues.map(({ path }) => path)))]).toEqual(
     sortedPaths(rejection.paths.map((path) => [...prefix, ...path])),
   );
+  const messages = error.issues.map(({ message }) => message).join("\n");
+  for (const named of rejection.naming ?? []) expect(messages).toContain(named);
 };
 
 const batchOf = (operations: unknown[]) => ({ type: "batch", operations });
@@ -301,18 +303,19 @@ const pick = <T>(items: T[], target: number | null) =>
 
 const noValue = (field: FieldSpec): Value | null => (field.fieldType === "link" ? [] : null);
 
-const isLink = (field: FieldSpec) => field.fieldType === "link";
+type LinkFieldModel = FieldModel & { fieldType: "link" };
+type LinkOwner = { table: TableModel; field: LinkFieldModel };
 
-const hasLinks = (model: Readonly<Model>) =>
-  [...model.tables, ...model.deletedTables].some(({ fields, deletedFields }) =>
-    [...fields, ...deletedFields].some(isLink),
-  );
+const isLinkModel = (field: FieldModel): field is LinkFieldModel => field.fieldType === "link";
 
-const targetedByOthers = (model: Model, table: TableModel) =>
-  model.tables.some(
-    (other) =>
-      other !== table &&
-      other.fields.some((field) => field.fieldType === "link" && field.targetTableId === table.id),
+const liveLinkFields = (model: Model): LinkOwner[] =>
+  model.tables
+    .flatMap((table) => table.fields.filter(isLinkModel).map((field) => ({ table, field })))
+    .toSorted((a, b) => a.field.id - b.field.id);
+
+const linkFieldsInto = (model: Model, tableId: TableId) =>
+  liveLinkFields(model).filter(
+    ({ table, field }) => field.targetTableId === tableId && table.id !== tableId,
   );
 
 const linkTargetId = (targets: Model, target: number | null) =>
@@ -544,11 +547,13 @@ class DeleteTable implements Step<Model> {
 
   plan(model: Model, targets: Model): Plan {
     const { id, table } = lookupTable(model, targets, this.target);
-    if (table !== undefined && targetedByOthers(model, table)) {
-      return { op: { type: "deleteTable", tableId: unknownTableId(targets) }, outcome: unknown };
-    }
     const op = { type: "deleteTable", tableId: id };
     if (table === undefined) return { op, outcome: unknown };
+    const linking = linkFieldsInto(model, table.id);
+    if (linking.length > 0) {
+      const naming = linking.map(({ table, field }) => `${table.name}.${field.name}`);
+      return { op, outcome: { by: "zod", paths: [["tableId"]], naming } };
+    }
     return {
       op,
       outcome: accepted(() => {
@@ -1305,6 +1310,139 @@ const versionConflict = (
   return conflict(changer.seq, [recordTouch(tableId, recordId)]);
 };
 
+const blame = (later: Entry[], matches: (inverse: Inverse) => boolean) => {
+  const entry = later.find(({ inverse }) => inverse.some(matches));
+  if (entry === undefined) throw new Error("only a later entry is in the way of a Link on undo");
+  return entry.seq;
+};
+
+const isRecordOf = (inverse: Inverse, tableId: TableId, recordId: RecordId) =>
+  "recordId" in inverse && inverse.tableId === tableId && inverse.recordId === recordId;
+
+const missingIn = (model: Model, tableId: TableId, ids: readonly RecordId[]) => {
+  const target = model.tables.find(({ id }) => id === tableId);
+  return ids.find((id) => !target?.records.some((record) => record.id === id));
+};
+
+const linksOf = (record: RecordModel, field: FieldModel) => {
+  const value = record.values.get(field.id);
+  return Array.isArray(value) ? value : [];
+};
+
+const holderConflict = (model: Model, later: Entry[], tableId: TableId, recordId: RecordId) => {
+  for (const { table, field } of liveLinkFields(model)) {
+    if (field.targetTableId !== tableId) continue;
+    const holder = table.records
+      .filter((record) => linksOf(record, field).includes(recordId))
+      .toSorted(byId)[0];
+    if (holder === undefined) continue;
+    const seq = blame(
+      later,
+      (inverse) =>
+        isRecordOf(inverse, table.id, holder.id) &&
+        ((inverse.do === "writeValues" && inverse.values.some(([id]) => id === field.id)) ||
+          inverse.do === "deleteRecord"),
+    );
+    return conflict(seq, [recordTouch(table.id, holder.id)]);
+  }
+  return undefined;
+};
+
+const goneRecordConflict = (later: Entry[], tableId: TableId, recordId: RecordId) =>
+  conflict(
+    blame(
+      later,
+      (inverse) =>
+        (inverse.do === "insertRecord" && isRecordOf(inverse, tableId, recordId)) ||
+        (inverse.do === "restoreTable" && inverse.tableId === tableId),
+    ),
+    [recordTouch(tableId, recordId)],
+  );
+
+const goneTargetConflict = (model: Model, later: Entry[], tableId: TableId, values: Values) => {
+  const written = new Map(values);
+  for (const field of liveTable(model, tableId).fields.filter(isLinkModel)) {
+    const value = written.get(field.id);
+    if (!Array.isArray(value)) continue;
+    const gone = missingIn(model, field.targetTableId, value);
+    if (gone !== undefined) return goneRecordConflict(later, field.targetTableId, gone);
+  }
+  return undefined;
+};
+
+const restoredLinksConflict = (
+  model: Model,
+  later: Entry[],
+  holders: RecordModel[],
+  fields: FieldModel[],
+) => {
+  for (const field of fields.filter(isLinkModel)) {
+    const tableId = field.targetTableId;
+    if (!model.tables.some(({ id }) => id === tableId)) {
+      const seq = blame(
+        later,
+        (inverse) => inverse.do === "restoreTable" && inverse.tableId === tableId,
+      );
+      return conflict(seq, [{ kind: "table", tableId }]);
+    }
+    const linked = holders.toSorted(byId).flatMap((record) => linksOf(record, field));
+    const gone = missingIn(model, tableId, linked);
+    if (gone !== undefined) return goneRecordConflict(later, tableId, gone);
+  }
+  return undefined;
+};
+
+const linkedTableConflict = (model: Model, later: Entry[], tableId: TableId) => {
+  const linking = linkFieldsInto(model, tableId);
+  if (linking.length === 0) return undefined;
+  for (const { seq, inverse } of later) {
+    const enabled = linking.filter(({ table, field }) =>
+      inverse.some(
+        (other) =>
+          (other.do === "deleteField" && other.fieldId === field.id) ||
+          (other.do === "deleteTable" && other.tableId === table.id),
+      ),
+    );
+    if (enabled.length > 0) {
+      return conflict(
+        seq,
+        enabled.flatMap(({ table, field }) => touches.field(table.id, field.id)),
+      );
+    }
+  }
+  throw new Error("only a later entry makes a Link Field into the Table live");
+};
+
+const linkConflict = (model: Model, later: Entry[], inverse: Inverse): Rejection | undefined => {
+  switch (inverse.do) {
+    case "deleteTable":
+      return linkedTableConflict(model, later, inverse.tableId);
+    case "restoreTable": {
+      const table = model.deletedTables.find(({ id }) => id === inverse.tableId);
+      if (table === undefined) throw new Error(`the model has no deleted Table ${inverse.tableId}`);
+      const fields = table.fields.filter(
+        (field) => !isLinkModel(field) || field.targetTableId !== table.id,
+      );
+      return restoredLinksConflict(model, later, table.records, fields);
+    }
+    case "restoreField": {
+      const table = liveTable(model, inverse.tableId);
+      const field = table.deletedFields.find(({ id }) => id === inverse.fieldId);
+      if (field === undefined) throw new Error(`the model has no deleted Field ${inverse.fieldId}`);
+      return restoredLinksConflict(model, later, table.records, [field]);
+    }
+    case "writeValues":
+    case "insertRecord":
+      return goneTargetConflict(model, later, inverse.tableId, inverse.values);
+    case "deleteRecord":
+      return holderConflict(model, later, inverse.tableId, inverse.recordId);
+    case "renameTable":
+    case "deleteField":
+    case "renameField":
+      return undefined;
+  }
+};
+
 const planUndo = (
   model: Model,
   target: number,
@@ -1332,7 +1470,10 @@ const planUndo = (
       if (remover === undefined) throw new Error("only a later entry removes what undo needs");
       return conflict(remover.seq, [requirement]);
     }
-    const refused = versionConflict(next, target, later, inverse);
+    const refused =
+      inverse.do === "deleteTable"
+        ? (linkConflict(next, later, inverse) ?? versionConflict(next, target, later, inverse))
+        : (versionConflict(next, target, later, inverse) ?? linkConflict(next, later, inverse));
     if (refused !== undefined) return refused;
     effects.push({ inverse: runInverse(next, inverse), touches: touchesOfInverse(inverse) });
   }
@@ -1349,7 +1490,6 @@ class Undo extends Command {
   }
 
   override check(model: Readonly<Model>) {
-    if (hasLinks(model)) return false;
     return this.target === null && !this.latest ? true : model.journal.length > 0;
   }
 
@@ -1516,6 +1656,11 @@ const schemaOperationArb = fc
   .tuple(schemaStepArb, expectsRevisionArb)
   .map(([step, expects]) => new SchemaOperations([step], oneByOne, expects));
 
+const undoArb = (max: number) =>
+  fc
+    .tuple(fc.option(fc.nat({ max }), { freq: 10 }), expectsRevisionArb)
+    .map(([target, expects]) => new Undo(target, false, expects));
+
 const commands = [
   schemaOperationArb,
   schemaOperationArb,
@@ -1526,14 +1671,26 @@ const commands = [
   recordOperationsArb,
   recordBatchArb,
   fc.constant(new Reopen()),
-  ...Array.from({ length: 3 }, () =>
-    fc
-      .tuple(fc.option(fc.nat({ max: 4 }), { freq: 10 }), expectsRevisionArb)
-      .map(([target, expects]) => new Undo(target, false, expects)),
-  ),
+  ...Array.from({ length: 3 }, () => undoArb(4)),
   expectsRevisionArb.map((expects) => new Undo(null, true, expects)),
   fc.constant(new Undo(null, true)),
   fc.nat({ max: 4 }).map((keepLast) => new Prune(keepLast)),
+];
+
+const schemaStepCommand = (step: fc.Arbitrary<Step<Model>>) =>
+  step.map((step) => new SchemaOperations([step], oneByOne));
+
+const linkCommands = [
+  ...Array.from({ length: 3 }, () => recordOperationsArb),
+  recordBatchArb,
+  schemaOperationArb,
+  schemaOperationArb,
+  schemaStepCommand(targetArb.map((target) => new DeleteField(target))),
+  schemaStepCommand(targetArb.map((target) => new DeleteTable(target))),
+  ...Array.from({ length: 4 }, () => undoArb(8)),
+  fc.constant(new Undo(null, true)),
+  fc.nat({ max: 8 }).map((keepLast) => new Prune(keepLast)),
+  fc.constant(new Reopen()),
 ];
 
 const seedRecord = new RecordOperations(
@@ -1552,7 +1709,7 @@ const seedLinks = new RecordOperations(
   [
     new CreateRecord(
       [
-        { field: 0, valid: true, candidate: 4 },
+        { field: 0, valid: true, candidate: 3 },
         { field: 1, valid: true, candidate: 1 },
       ],
       false,
@@ -1606,38 +1763,90 @@ const starts = {
   ],
 } satisfies Record<string, Command[]>;
 
+const validName = (value: string): Tagged => ({ value, valid: true });
+const schemaStep = (step: Step<Model>) => new SchemaOperations([step], oneByOne);
+const recordStep = (table: number, step: Step<Scope>) =>
+  new RecordOperations(table, [step], oneByOne);
+const chosen = (field: number, candidate: number): ValueChoice => ({
+  field,
+  valid: true,
+  candidate,
+});
+
+const linkStarts = {
+  "Tables with Links": starts["Tables with Links"],
+  "a Link write one undo away from a Record undone since": [
+    ...starts["Tables with Links"],
+    recordStep(0, new CreateRecord([], false)),
+    recordStep(1, new UpdateRecord(0, "current", [chosen(0, 4)], false)),
+    recordStep(1, new UpdateRecord(0, "current", [chosen(0, 1)], false)),
+    new Undo(2, false),
+  ],
+  "a deleted Table holding Links to a Record undone since": [
+    ...starts["Tables with Links"],
+    schemaStep(new DeleteTable(1)),
+    new Undo(3, false),
+  ],
+  "a deleted Link Field to a Record undone since": [
+    ...starts["Tables with Links"],
+    schemaStep(new DeleteField(2)),
+    new Undo(3, false),
+  ],
+  "a deleted Link Field whose target Table is deleted since": [
+    ...starts["Tables with Links"],
+    schemaStep(new DeleteField(2)),
+    schemaStep(new DeleteTable(0)),
+  ],
+  "a Link Field into a Table created since": [
+    ...starts["Tables with Links"],
+    schemaStep(new CreateTable(validName("c"), validName("C"), [])),
+    schemaStep(new AddField(1, validName("c"), validName("C"), "link", 2)),
+  ],
+} satisfies Record<string, Command[]>;
+
+const modelRun = (start: Command[], arbs: fc.Arbitrary<Command>[], numRuns?: number) =>
+  fc.assert(
+    fc.property(fc.commands(arbs, { maxCommands: 30, size: "medium" }), (commands) =>
+      withTempFile((path) => {
+        const real: Real = {
+          path,
+          doc: openDocument(path),
+          handles: new Map(),
+          known: new Set(),
+          before: new Map(),
+          current: { schema: { revision: revision.parse(0), tables: [] }, records: {} },
+        };
+        const model: Model = {
+          tables: [],
+          deletedTables: [],
+          journal: [],
+          nextSeq: 1,
+          revision: 0,
+          pruned: { seqs: [], tableIds: [], fieldIds: [] },
+        };
+        try {
+          fc.modelRun(() => ({ model, real }), [...start, ...commands]);
+        } finally {
+          real.doc.close();
+        }
+      }),
+    ),
+    numRuns === undefined ? {} : { numRuns },
+  );
+
+const invariantsHold =
+  "after every command, schema() equals the model, every invariant holds and every known Record conforms";
+
 describe("schema and Record Operations, undo and prune against a model", () => {
   test.each(Object.entries(starts))(
-    "from %s: after every command, schema() equals the model, every invariant holds and every known Record conforms",
-    (_, start) => {
-      fc.assert(
-        fc.property(fc.commands(commands, { maxCommands: 30, size: "medium" }), (commands) =>
-          withTempFile((path) => {
-            const real: Real = {
-              path,
-              doc: openDocument(path),
-              handles: new Map(),
-              known: new Set(),
-              before: new Map(),
-              current: { schema: { revision: revision.parse(0), tables: [] }, records: {} },
-            };
-            const model: Model = {
-              tables: [],
-              deletedTables: [],
-              journal: [],
-              nextSeq: 1,
-              revision: 0,
-              pruned: { seqs: [], tableIds: [], fieldIds: [] },
-            };
-            try {
-              fc.modelRun(() => ({ model, real }), [...start, ...commands]);
-            } finally {
-              real.doc.close();
-            }
-          }),
-        ),
-      );
-    },
+    `from %s: ${invariantsHold}`,
+    (_, start) => modelRun(start, commands),
+    30_000,
+  );
+
+  test.each(Object.entries(linkStarts))(
+    `from %s, mostly Link writes, deletes and undo: ${invariantsHold}`,
+    (_, start) => modelRun(start, linkCommands, 50),
     30_000,
   );
 });
