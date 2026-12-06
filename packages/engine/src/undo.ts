@@ -1,12 +1,13 @@
-import { type Seq, undoResult } from "@tablecore/schema";
+import { type Seq, type TableId, type Touch, undoResult } from "@tablecore/schema";
 
 import {
   type Action,
-  blockedBy,
+  type ActionOf,
+  inside,
+  overlaps,
   type Requirement,
-  requirementsOf,
   sameTouch,
-  touchesOf,
+  touched,
 } from "./actions.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { type Change, entriesBetween, type Entry, findEntry } from "./journal.ts";
@@ -40,44 +41,105 @@ const inEffect = (later: Entry[]) => {
   return later.filter(({ seq }) => !ignored.has(seq));
 };
 
-const conflictIn = (later: Entry[], inverse: Action[]) => {
-  for (const entry of later) {
-    const touched = entry.touches.filter((t) => inverse.some((action) => blockedBy(action)(t)));
-    if (touched.length > 0) return new ConflictError(entry.seq, touched);
-  }
-  return undefined;
+type Handling<T extends Action["type"]> = {
+  touches: (action: ActionOf<T>) => Touch[];
+  requirements: (action: ActionOf<T>) => Requirement[];
+  covers: boolean;
+  run: (db: Sqlite, undoSeq: Seq, action: ActionOf<T>) => Action;
 };
 
-const run = (db: Sqlite, undoSeq: Seq, action: Action): Action => {
-  switch (action.type) {
-    case "deleteTable":
-      return deleteTable(db, undoSeq, action.tableId).change.inverse;
-    case "restoreTable":
-      return restoreTable(db, action.tableId).change.inverse;
-    case "renameTable":
-      return renameTable(db, action).change.inverse;
-    case "deleteField":
-      return deleteField(db, undoSeq, action.fieldId).change.inverse;
-    case "restoreField":
-      return restoreField(db, action.tableId, action.fieldId).change.inverse;
-    case "renameField":
-      return renameField(db, action).change.inverse;
-    case "writeValues":
-      return {
-        ...action,
-        values: replaceValues(db, findTable(db, action.tableId), action.recordId, action.values),
-      };
-    case "deleteRecord": {
-      const table = findTable(db, action.tableId);
-      const values = deleteRow(db, table, action.recordId);
-      return { ...action, type: "insertRecord", values };
-    }
-    case "insertRecord": {
-      const table = findTable(db, action.tableId);
-      insertRow(db, table, action.recordId, action.values);
-      return { type: "deleteRecord", tableId: action.tableId, recordId: action.recordId };
-    }
+const none = (): Requirement[] => [];
+
+const itsTable = ({ tableId }: { tableId: TableId }): Requirement[] => [{ kind: "table", tableId }];
+
+const handlings: { [T in Action["type"]]: Handling<T> } = {
+  deleteTable: {
+    touches: ({ tableId }) => touched.table(tableId),
+    requirements: none,
+    covers: true,
+    run: (db, undoSeq, { tableId }) => deleteTable(db, undoSeq, tableId).change.inverse,
+  },
+  restoreTable: {
+    touches: ({ tableId, name }) => touched.table(tableId, name),
+    requirements: none,
+    covers: false,
+    run: (db, _, { tableId }) => restoreTable(db, tableId).change.inverse,
+  },
+  renameTable: {
+    touches: ({ tableId, name }) => touched.table(tableId, name),
+    requirements: none,
+    covers: false,
+    run: (db, _, action) => renameTable(db, action).change.inverse,
+  },
+  deleteField: {
+    touches: ({ tableId, fieldId }) => touched.field(tableId, fieldId),
+    requirements: itsTable,
+    covers: true,
+    run: (db, undoSeq, { fieldId }) => deleteField(db, undoSeq, fieldId).change.inverse,
+  },
+  restoreField: {
+    touches: ({ tableId, fieldId, name }) => touched.field(tableId, fieldId, name),
+    requirements: itsTable,
+    covers: false,
+    run: (db, _, { tableId, fieldId }) => restoreField(db, tableId, fieldId).change.inverse,
+  },
+  renameField: {
+    touches: ({ tableId, fieldId, name }) => touched.field(tableId, fieldId, name),
+    requirements: itsTable,
+    covers: false,
+    run: (db, _, action) => renameField(db, action).change.inverse,
+  },
+  writeValues: {
+    touches: ({ tableId, recordId, values }) => touched.values(tableId, recordId, values),
+    requirements: ({ tableId, values }) => [
+      { kind: "table", tableId },
+      ...values.map(([fieldId]): Requirement => ({ kind: "field", tableId, fieldId })),
+    ],
+    covers: false,
+    run: (db, _, action) => ({
+      ...action,
+      values: replaceValues(db, findTable(db, action.tableId), action.recordId, action.values),
+    }),
+  },
+  deleteRecord: {
+    touches: ({ tableId, recordId }) => touched.record(tableId, recordId),
+    requirements: itsTable,
+    covers: false,
+    run: (db, _, { tableId, recordId }) => ({
+      type: "insertRecord",
+      tableId,
+      recordId,
+      values: deleteRow(db, findTable(db, tableId), recordId),
+    }),
+  },
+  insertRecord: {
+    touches: ({ tableId, recordId }) => touched.record(tableId, recordId),
+    requirements: itsTable,
+    covers: false,
+    run: (db, _, { tableId, recordId, values }) => {
+      insertRow(db, findTable(db, tableId), recordId, values);
+      return { type: "deleteRecord", tableId, recordId };
+    },
+  },
+};
+
+const handlingOf = <T extends Action["type"]>(action: ActionOf<T>): Handling<T> =>
+  handlings[action.type];
+
+const blocks = (action: Action) => {
+  const handling = handlingOf(action);
+  const needs = handling.touches(action);
+  return (touch: Touch) =>
+    needs.some((need) => overlaps(need, touch) || (handling.covers && inside(need, touch)));
+};
+
+const conflictIn = (later: Entry[], inverse: Action[]) => {
+  const blockers = inverse.map(blocks);
+  for (const entry of later) {
+    const overlapping = entry.touches.filter((t) => blockers.some((blocked) => blocked(t)));
+    if (overlapping.length > 0) return new ConflictError(entry.seq, overlapping);
   }
+  return undefined;
 };
 
 export const undo = (db: Sqlite, undoSeq: Seq, target: Seq) => {
@@ -87,14 +149,15 @@ export const undo = (db: Sqlite, undoSeq: Seq, target: Seq) => {
   const conflict = conflictIn(later, entry.inverse);
   if (conflict !== undefined) throw conflict;
   const changes = entry.inverse.map((action): Change => {
-    for (const requirement of requirementsOf(action)) {
+    const handling = handlingOf(action);
+    for (const requirement of handling.requirements(action)) {
       if (!isLive(db, requirement)) {
         const removed = later.find(({ touches }) => touches.some((t) => sameTouch(t, requirement)));
         if (removed === undefined) throw new Error(`Undo of ${target} needs a removed object`);
         throw new ConflictError(removed.seq, [requirement]);
       }
     }
-    return { inverse: run(db, undoSeq, action), touches: touchesOf(action) };
+    return { inverse: handling.run(db, undoSeq, action), touches: handling.touches(action) };
   });
   return { result: undoResult.parse({}), changes, undoes: target };
 };
