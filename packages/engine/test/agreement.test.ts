@@ -1,0 +1,288 @@
+import { describe, expect, test } from "bun:test";
+
+import { openDocument } from "@tablecore/engine";
+import {
+  createRecordResult,
+  type FieldType,
+  fieldType,
+  type RecordId,
+  recordSchemaOf,
+} from "@tablecore/schema";
+import fc from "fast-check";
+import { z, ZodError } from "zod";
+
+import {
+  acceptedNumber,
+  nonBoolean,
+  nonNumber,
+  nonString,
+  notADate,
+  realDay,
+  rejectedNumber,
+  textWithLoneSurrogate,
+  untyped,
+  validName,
+  wellFormedText,
+} from "./support.ts";
+
+const validValue = {
+  text: wellFormedText,
+  number: acceptedNumber,
+  checkbox: fc.boolean(),
+  date: realDay,
+} satisfies Record<FieldType, fc.Arbitrary<unknown>>;
+
+const invalidValue = {
+  text: fc.oneof(textWithLoneSurrogate, nonString),
+  number: fc.oneof(rejectedNumber, nonNumber),
+  checkbox: nonBoolean,
+  date: notADate,
+} satisfies Record<FieldType, fc.Arbitrary<unknown>>;
+
+const anyValue = fc.oneof(
+  fc.constant(null),
+  ...fieldType.options.map((type) => validValue[type]),
+  ...fieldType.options.map((type) => invalidValue[type]),
+);
+
+type Field = { name: string; fieldType: FieldType };
+
+type Origin =
+  { kind: "created" } | { kind: "added" } | { kind: "renamed"; from: string } | { kind: "deleted" };
+
+type Planned = Field & { origin: Origin };
+
+const plannedFields = fc
+  .uniqueArray(
+    fc.record({
+      name: validName,
+      fieldType: fc.constantFrom(...fieldType.options),
+      kind: fc.constantFrom("created", "added", "renamed", "deleted"),
+      from: validName,
+    }),
+    { selector: ({ name }) => name, maxLength: 8 },
+  )
+  .map((entries) =>
+    entries.map(({ name, fieldType, kind, from }): Planned => ({
+      name,
+      fieldType,
+      origin: kind === "renamed" ? { kind, from } : { kind },
+    })),
+  )
+  .filter((planned) => {
+    const names = [
+      ...planned.map(({ name }) => name),
+      ...planned.flatMap(({ origin }) => (origin.kind === "renamed" ? [origin.from] : [])),
+    ];
+    return new Set(names).size === names.length;
+  });
+
+const liveFields = (planned: Planned[]): Field[] =>
+  planned
+    .filter(({ origin }) => origin.kind !== "deleted")
+    .map(({ name, fieldType }) => ({ name, fieldType }));
+
+const formerNames = (planned: Planned[]) =>
+  planned.flatMap(({ name, origin }) =>
+    origin.kind === "deleted" ? [name] : origin.kind === "renamed" ? [origin.from] : [],
+  );
+
+const unknownName = (planned: Planned[]) => {
+  const live = new Set(liveFields(planned).map(({ name }) => name));
+  const former = formerNames(planned);
+  const fresh = validName.filter((name) => !live.has(name));
+  return former.length === 0 ? fresh : fc.oneof(fc.constantFrom(...former), fresh);
+};
+
+const buildTable = (planned: Planned[]) => {
+  const doc = openDocument(":memory:");
+  const initial = planned.filter(({ origin }) => origin.kind !== "added");
+  const { result } = doc.apply({
+    type: "createTable",
+    name: "things",
+    label: "Things",
+    fields: initial.map(({ name, fieldType, origin }) => ({
+      name: origin.kind === "renamed" ? origin.from : name,
+      label: "Field",
+      fieldType,
+    })),
+  });
+  const table = doc.table(result.tableId);
+  initial.forEach(({ name, origin }, at) => {
+    const fieldId = result.fieldIds[at];
+    if (fieldId === undefined) throw new Error("createTable returns an id per Field");
+    if (origin.kind === "renamed") doc.apply({ type: "renameField", fieldId, name });
+    if (origin.kind === "deleted") doc.apply({ type: "deleteField", fieldId });
+  });
+  for (const { name, fieldType } of planned.filter(({ origin }) => origin.kind === "added")) {
+    doc.apply({ type: "addField", tableId: result.tableId, name, label: "Field", fieldType });
+  }
+  return { doc, table, tableId: result.tableId };
+};
+
+const byName = (fields: readonly Field[]) =>
+  fields
+    .map(({ name, fieldType }) => ({ name, fieldType }))
+    .toSorted((a, b) => a.name.localeCompare(b.name));
+
+const validRecordId = fc.integer({ min: 1, max: Number.MAX_SAFE_INTEGER });
+
+const notARecordId = fc.oneof(
+  fc.constantFrom(0, -0, 1.5, NaN, Infinity, -Infinity, 2 ** 53, "1", null, true, 1n),
+  fc.integer({ max: 0 }),
+  fc.double({ noNaN: true }).filter((value) => !Number.isInteger(value)),
+);
+
+type Candidate = { record: Record<string, unknown>; valid: boolean; why: string };
+
+const candidateOf = (planned: Planned[]): fc.Arbitrary<Candidate> => {
+  const fields = liveFields(planned);
+  const valid = fc
+    .tuple(
+      validRecordId,
+      fc.record(
+        Object.fromEntries(
+          fields.map(({ name, fieldType }) => [
+            name,
+            fc.oneof(fc.constant(null), validValue[fieldType]),
+          ]),
+        ),
+      ),
+    )
+    .map(([id, values]): Record<string, unknown> => ({ id, ...values }));
+  const defects: fc.Arbitrary<Candidate>[] = [
+    valid.map((record) => ({ record, valid: true, why: "valid" })),
+    valid.map(({ id: _, ...record }) => ({ record, valid: false, why: "no id" })),
+    fc
+      .tuple(valid, notARecordId)
+      .map(([record, id]) => ({ record: { ...record, id }, valid: false, why: "bad id" })),
+    fc.tuple(valid, unknownName(planned), anyValue).map(([record, name, value]) => ({
+      record: { ...record, [name]: value },
+      valid: false,
+      why: "unknown Field Name",
+    })),
+  ];
+  if (fields.length > 0) {
+    const field = fc.constantFrom(...fields);
+    defects.push(
+      fc.tuple(valid, field).map(([record, { name }]) => {
+        const { [name]: _, ...rest } = record;
+        return { record: rest, valid: false, why: "missing Field" };
+      }),
+      fc.tuple(valid, field).chain(([record, { name, fieldType }]) =>
+        invalidValue[fieldType].map((value) => ({
+          record: { ...record, [name]: value },
+          valid: false,
+          why: `invalid ${fieldType} Value`,
+        })),
+      ),
+    );
+  }
+  return fc.oneof(...defects);
+};
+
+const accepts = (schema: { safeParse(input: unknown): { success: boolean } }, input: unknown) =>
+  schema.safeParse(input).success;
+
+describe("client and engine agree", () => {
+  test("recordSchemaOf on schema() Fields and table.recordSchema() accept and reject the same Records", () => {
+    fc.assert(
+      fc.property(
+        plannedFields.chain((planned) =>
+          fc.tuple(fc.constant(planned), fc.array(candidateOf(planned), { maxLength: 20 })),
+        ),
+        ([planned, candidates]) => {
+          const { doc, table, tableId } = buildTable(planned);
+          try {
+            const described = doc.schema().tables.find(({ id }) => id === tableId);
+            if (described === undefined) throw new Error("the Table is described");
+            expect(byName(described.fields)).toEqual(byName(liveFields(planned)));
+            const client = recordSchemaOf(described.fields);
+            const engine = table.recordSchema();
+
+            for (const { record, valid, why } of candidates) {
+              expect({ why, client: accepts(client, record) }).toEqual({ why, client: valid });
+              expect({ why, engine: accepts(engine, record) }).toEqual({ why, engine: valid });
+            }
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+
+  test("every Record the engine accepts through apply reads back passing the client's schema", () => {
+    type Write = { values: Record<string, unknown>; valid: boolean };
+
+    const writeOf = (planned: Planned[]): fc.Arbitrary<Write> => {
+      const perField = liveFields(planned).map(({ name, fieldType }) =>
+        fc.oneof(
+          fc.constant([]),
+          fc
+            .oneof(fc.constant(null), validValue[fieldType])
+            .map((value) => [{ name, value, ok: true }]),
+          invalidValue[fieldType].map((value) => [{ name, value, ok: false }]),
+        ),
+      );
+      const unknown = fc.array(
+        fc
+          .tuple(unknownName(planned), anyValue)
+          .map(([name, value]) => ({ name, value, ok: false })),
+        { maxLength: 1 },
+      );
+      return fc.tuple(unknown, ...perField).map(([extra, ...entries]) => {
+        const all = [...entries.flat(), ...extra];
+        return {
+          values: Object.fromEntries(all.map(({ name, value }) => [name, value])),
+          valid: all.every(({ ok }) => ok),
+        };
+      });
+    };
+
+    fc.assert(
+      fc.property(
+        plannedFields.chain((planned) =>
+          fc.tuple(fc.constant(planned), fc.array(writeOf(planned), { maxLength: 10 })),
+        ),
+        ([planned, writes]) => {
+          const { doc, table, tableId } = buildTable(planned);
+          try {
+            const created = z.object({ result: createRecordResult });
+            let last: RecordId | undefined;
+
+            for (const { values, valid } of writes) {
+              const op =
+                last === undefined
+                  ? { type: "createRecord", values }
+                  : { type: "updateRecord", recordId: last, values };
+              let applied: unknown;
+              try {
+                applied = untyped(table).apply(op);
+              } catch (error) {
+                expect(error).toBeInstanceOf(ZodError);
+              }
+              expect({ values, accepted: applied !== undefined }).toEqual({
+                values,
+                accepted: valid,
+              });
+              if (last === undefined && applied !== undefined) {
+                last = created.parse(applied).result.recordId;
+              }
+
+              if (last !== undefined) {
+                const described = doc.schema().tables.find(({ id }) => id === tableId);
+                if (described === undefined) throw new Error("the Table is described");
+                const read = table.read(last);
+                expect(recordSchemaOf(described.fields).safeParse(read).error).toBeUndefined();
+              }
+            }
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+});

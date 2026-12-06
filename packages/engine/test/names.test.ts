@@ -5,18 +5,14 @@ import type { CreateTableInput } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { notesTable, textWithLoneSurrogate, untyped, withNotes } from "./support.ts";
-
-const nameHead = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz");
-const nameTail = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_");
-
-const validName = fc.oneof(
-  fc
-    .tuple(nameHead, fc.string({ unit: nameTail, maxLength: 63 }))
-    .map(([head, tail]) => head + tail)
-    .filter((name) => name !== "id" && !name.startsWith("sqlite_")),
-  fc.constantFrom("select", "table", "order", "group", "sqlite", "ids", "id_", "x".repeat(64)),
-);
+import {
+  nameTail,
+  notesTable,
+  textWithLoneSurrogate,
+  untyped,
+  validName,
+  withNotes,
+} from "./support.ts";
 
 const isControl = (text: string) => /\p{Cc}/u.test(text);
 const isControlCode = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f);

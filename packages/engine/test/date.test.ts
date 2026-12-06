@@ -4,7 +4,7 @@ import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { nonString, untyped, withTable } from "./support.ts";
+import { notADate, realDay, untyped, withTable } from "./support.ts";
 
 const eventsTable = {
   type: "createTable",
@@ -15,85 +15,6 @@ const eventsTable = {
     { name: "start", label: "Start", fieldType: "date" },
   ],
 } as const satisfies CreateTableInput;
-
-const isRealDay = (text: string) => {
-  const date = new Date(`${text}T00:00:00.000Z`);
-  return (
-    !text.startsWith("0000") &&
-    !Number.isNaN(date.getTime()) &&
-    date.toISOString() === `${text}T00:00:00.000Z`
-  );
-};
-
-const pad = (value: number, length: number) => String(value).padStart(length, "0");
-
-const realDay = fc.oneof(
-  fc
-    .date({
-      min: new Date("0001-01-01T00:00:00.000Z"),
-      max: new Date("9999-12-31T23:59:59.999Z"),
-      noInvalidDate: true,
-    })
-    .map((date) => date.toISOString().slice(0, 10)),
-  fc.constantFrom("2024-02-29", "2000-02-29", "0004-02-29", "0001-01-01", "9999-12-31"),
-);
-
-const impossibleDay = fc.oneof(
-  fc
-    .tuple(
-      fc.integer({ min: 0, max: 9999 }),
-      fc.integer({ min: 0, max: 99 }),
-      fc.integer({ min: 0, max: 99 }),
-    )
-    .map(([year, month, day]) => `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}`)
-    .filter((text) => !isRealDay(text)),
-  fc.constantFrom(
-    "2026-02-29",
-    "2026-02-30",
-    "1900-02-29",
-    "2100-02-29",
-    "2026-04-31",
-    "2026-13-01",
-    "2026-00-10",
-    "2026-01-00",
-    "2026-01-32",
-    "0000-01-01",
-    "0000-02-29",
-  ),
-);
-
-const isoDateTime = fc.oneof(
-  fc.date({ noInvalidDate: true }).map((date) => date.toISOString()),
-  fc.constantFrom(
-    "2024-02-29T00:00:00Z",
-    "2024-02-29T00:00:00.000Z",
-    "2024-02-29T00:00:00.000+02:00",
-    "2024-02-29T23:59",
-    "2024-02-29 00:00:00",
-  ),
-);
-
-const otherFormat = fc.oneof(
-  fc.string().filter((text) => !isRealDay(text)),
-  fc.constantFrom(
-    "",
-    "2024-2-9",
-    "24-02-29",
-    "2024/02/29",
-    "29.02.2024",
-    "20240229",
-    "+002024-02-29",
-    "-000001-01-01",
-    "10000-01-01",
-    " 2024-02-29",
-    "2024-02-29 ",
-    "2024-02-29\n",
-    "2024-02-29Z",
-    "２０２４-０２-２９",
-  ),
-);
-
-const notADate = fc.oneof(impossibleDay, isoDateTime, otherFormat, nonString);
 
 const rejection = (write: () => unknown) => {
   try {
