@@ -35,7 +35,7 @@ The kind of a **Field** (text, number, checkbox, date), which fixes the **Values
 _Avoid_: data type
 
 **Link**:
-A **Field** whose **Value** points at **Records** of another **Table**.
+A **Field** whose **Value** is an ordered list of **Records** of one **Table**, its target, which may be the Link's own Table.
 _Avoid_: relation, reference, foreign key
 
 **Name**:

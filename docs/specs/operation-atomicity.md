@@ -52,6 +52,6 @@ Every Operation runs in one SQLite transaction. A batch is an Operation too: pla
 ## Out of Scope
 
 - Mixed batches of schema and Record Operations, and references to ids created earlier in the same batch: a later stage, when an import needs them.
-- Atomic writes across several Tables: with Links.
+- Atomic writes across several Tables: a later Guarantee, after Links (Guarantee 8).
 - Process crashes mid-transaction, SQLite journal settings and durability: SQLite's own atomic commit is relied on.
 - Concurrent writers (last write wins).

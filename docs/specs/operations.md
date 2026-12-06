@@ -118,6 +118,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 5 Reversibility                | `seq` in every result, Journal of inverses and touches, undo, `ConflictError`, `prune`, soft-delete invariant                       |
 | 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Record Version, `expectedVersion`, undo conflicts by Version, Journal invariants               |
 | 7 Identifier safety            | `sql` tag and `Sql` type for every statement, quoting of every identifier, Values only as bound parameters                          |
+| 8 Referential integrity        | `link` Field type with `targetTableId`, Link Values, link tables, refusals that keep Links whole, Link invariant                    |
 
 ## Testing Decisions
 
@@ -127,4 +128,4 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 
 ## Out of Scope
 
-Changing a Field's type, reordering Fields, deleting Records, Links, Field options.
+Changing a Field's type, reordering Fields, deleting Records, Field options.
