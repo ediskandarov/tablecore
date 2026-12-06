@@ -7,7 +7,6 @@ import {
   type RecordBatchInput,
   type RecordBatchResult,
   type RecordId,
-  recordId,
   type RecordOf,
   type RecordOperationInput,
   type RecordSchema,
@@ -18,12 +17,11 @@ import {
   type UpdateRecordInput,
   type UpdateRecordResult,
   updateRecordResult,
-  valuesSchemaOf,
 } from "@tablecore/schema";
 import { z } from "zod";
 
 import { applyOneOrBatch } from "./batch.ts";
-import { codecs, placeholderOf } from "./codecs.ts";
+import { codecs, placeholderOf, storedRecordOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
 import { findTable } from "./metadata.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
@@ -61,6 +59,9 @@ const writtenFields = (table: TableMetadata, values: Record<string, SqlValue | u
   });
 
 const idColumn = quote("id");
+
+export const recordColumnsOf = (table: TableMetadata) =>
+  [idColumn, ...table.fields.map((f) => quote(f.name))].join(", ");
 
 const fieldShapesOf = <F extends FieldShapes>(table: TableMetadata) =>
   table.fields as FieldShapes as F;
@@ -125,21 +126,12 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     apply,
     read: (id) => {
       const table = current();
-      const columns = [idColumn, ...table.fields.map((f) => quote(f.name))].join(", ");
-      const [row] = db.all(`SELECT ${columns} FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [
-        id,
-      ]);
-      if (row === undefined) throw new UnknownIdError("record", id);
-      const decoded = Object.fromEntries(
-        table.fields.map((f) => {
-          const stored = row[f.name] ?? null;
-          return [f.name, stored === null ? null : codecs[f.fieldType].decode.parse(stored)];
-        }),
+      const [row] = db.all(
+        `SELECT ${recordColumnsOf(table)} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+        [id],
       );
-      return {
-        id: recordId.parse(row["id"]),
-        ...valuesSchemaOf(fieldShapesOf<F>(table)).parse(decoded),
-      };
+      if (row === undefined) throw new UnknownIdError("record", id);
+      return storedRecordOf(fieldShapesOf<F>(table)).parse(row);
     },
     recordSchema: () => recordSchemaOf(fieldShapesOf<F>(current())),
   };

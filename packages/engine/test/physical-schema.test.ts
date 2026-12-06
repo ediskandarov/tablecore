@@ -1,44 +1,14 @@
-import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
 
-import { type Document, openDocument, type Violation } from "@tablecore/engine";
+import type { Document, Violation } from "@tablecore/engine";
 import type { CreateTableResult } from "@tablecore/schema";
 
-import { notesTable } from "./support.ts";
-
-const directories: string[] = [];
-
-afterEach(() => {
-  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true });
-});
+import { corruptDocument, notesTable } from "./support.ts";
 
 type Created = CreateTableResult<typeof notesTable.fields>;
 
-const corruptAfter = (setup: (doc: Document, result: Created) => void, ...corruption: string[]) => {
-  const directory = mkdtempSync(join(tmpdir(), "tablecore-"));
-  directories.push(directory);
-  const path = join(directory, "document.sqlite");
-
-  const created = openDocument(path);
-  const { result } = created.apply(notesTable);
-  setup(created, result);
-  expect(created.checkInvariants()).toEqual([]);
-  created.close();
-
-  const raw = new Database(path);
-  for (const sql of corruption) raw.run(sql);
-  raw.close();
-
-  const reopened = openDocument(path);
-  try {
-    return { result, violations: reopened.checkInvariants() };
-  } finally {
-    reopened.close();
-  }
-};
+const corruptAfter = (setup: (doc: Document, result: Created) => void, ...corruption: string[]) =>
+  corruptDocument(notesTable, setup, ...corruption);
 
 const corrupt = (...corruption: string[]) => corruptAfter(() => {}, ...corruption);
 
@@ -113,6 +83,12 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
         fieldId: result.fieldIds[1],
         expected: "text",
         found: ["integer"],
+      },
+      {
+        invariant: "recordConformance",
+        tableId: result.tableId,
+        recordId: 1,
+        issues: [expect.objectContaining({ code: "invalid_type", path: ["body"] })],
       },
     ]);
   });

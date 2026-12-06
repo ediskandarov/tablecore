@@ -2,13 +2,14 @@ import {
   fieldId,
   type FieldMetadata,
   type Name,
+  recordId,
   type TableId,
   tableId,
   type TableMetadata,
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { codecs, storageClass } from "./codecs.ts";
+import { codecs, storageClass, storedRecordOf } from "./codecs.ts";
 import {
   type DeletedColumnName,
   deletedColumnName,
@@ -19,6 +20,7 @@ import {
   listTables,
 } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
+import { recordColumnsOf } from "./table.ts";
 
 const storageClassViolation = z.strictObject({
   invariant: z.literal("storageClass"),
@@ -51,9 +53,17 @@ const physicalSchemaViolation = z.discriminatedUnion("problem", [
   }),
 ]);
 
+const recordConformanceViolation = z.strictObject({
+  invariant: z.literal("recordConformance"),
+  tableId,
+  recordId,
+  issues: z.array(z.custom<z.core.$ZodIssue>()),
+});
+
 export const violation = z.discriminatedUnion("invariant", [
   storageClassViolation,
   physicalSchemaViolation,
+  recordConformanceViolation,
 ]);
 
 export type Violation = z.output<typeof violation>;
@@ -94,7 +104,12 @@ type SqlColumnName = Name | DeletedColumnName;
 
 type SqlColumn = { name: SqlColumnName; field: FieldMetadata };
 
-type SqlTable = { tableId: TableId; name: SqlTableName; columns: SqlColumn[] };
+type SqlTable = {
+  tableId: TableId;
+  name: SqlTableName;
+  columns: SqlColumn[];
+  live: TableMetadata | undefined;
+};
 
 const expectedLayout = (db: Sqlite): SqlTable[] => {
   const columnsOf = (table: TableMetadata): SqlColumn[] => [
@@ -106,11 +121,13 @@ const expectedLayout = (db: Sqlite): SqlTable[] => {
       tableId: table.id,
       name: table.name,
       columns: columnsOf(table),
+      live: table,
     })),
     ...listDeletedTables(db).map((table) => ({
       tableId: table.id,
       name: deletedTableName(table.id),
       columns: columnsOf(table),
+      live: undefined,
     })),
   ];
 };
@@ -140,7 +157,30 @@ const checkTable = (db: Sqlite, table: SqlTable): Violation[] => {
       table,
       table.columns.filter((column) => columns.includes(column.name)),
     ),
+    ...checkRecords(db, table, columns),
   ];
+};
+
+const checkRecords = (db: Sqlite, { live }: SqlTable, columns: readonly string[]): Violation[] => {
+  const readable = (table: TableMetadata) =>
+    ["id", ...table.fields.map((field) => field.name)].every((name) => columns.includes(name));
+  if (live === undefined || !readable(live)) return [];
+  const stored = storedRecordOf(live.fields);
+  return db
+    .all(`SELECT ${recordColumnsOf(live)} FROM ${quote(live.name)} ORDER BY ${quote("id")}`)
+    .flatMap((row): Violation[] => {
+      const parsed = stored.safeParse(row);
+      return parsed.success
+        ? []
+        : [
+            {
+              invariant: "recordConformance",
+              tableId: live.id,
+              recordId: recordId.parse(row["id"]),
+              issues: parsed.error.issues,
+            },
+          ];
+    });
 };
 
 const checkStorageClasses = (db: Sqlite, table: SqlTable, columns: SqlColumn[]): Violation[] =>

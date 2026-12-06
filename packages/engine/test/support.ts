@@ -1,5 +1,11 @@
+import { Database } from "bun:sqlite";
+import { expect } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { type Document, openDocument, type Table } from "@tablecore/engine";
-import type { CreateTableInput, FieldInput } from "@tablecore/schema";
+import type { CreateTableInput, CreateTableResult, FieldInput } from "@tablecore/schema";
 import fc from "fast-check";
 
 export const notesTable = {
@@ -27,6 +33,36 @@ export const withTable = <const F extends readonly FieldInput[]>(
 
 export const withNotes = (run: (table: Table<typeof notesTable.fields>, doc: Document) => void) =>
   withTable(notesTable, run);
+
+export const corruptDocument = <const F extends readonly FieldInput[]>(
+  op: CreateTableInput<F>,
+  setup: (doc: Document, result: CreateTableResult<F>) => void,
+  ...corruption: string[]
+) => {
+  const directory = mkdtempSync(join(tmpdir(), "tablecore-"));
+  try {
+    const path = join(directory, "document.sqlite");
+
+    const created = openDocument(path);
+    const { result } = created.apply(op);
+    setup(created, result);
+    expect(created.checkInvariants()).toEqual([]);
+    created.close();
+
+    const raw = new Database(path);
+    for (const sql of corruption) raw.run(sql);
+    raw.close();
+
+    const reopened = openDocument(path);
+    try {
+      return { result, violations: reopened.checkInvariants() };
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+};
 
 export const untyped = (target: { apply(op: unknown): unknown }) => target;
 
