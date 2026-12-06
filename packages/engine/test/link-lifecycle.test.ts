@@ -314,6 +314,56 @@ describe("undo of deleting a Link Field whose Links came back to a Record remove
   });
 });
 
+describe("undo that would write a Link to a Record removed before it, into a Link Field made live since", () => {
+  test("is refused with the seq of the later entry that made the Link Field live, and changes nothing", () => {
+    fc.assert(
+      fc.property(holderCountArb, fc.boolean(), (holderCount, reversed) => {
+        withLinked(holderCount, (setup) => {
+          const { doc, holders, projectSeqs } = setup;
+          const unwritten = holders.map(({ seq }) => doc.apply({ type: "undo", seq }).seq);
+          const lastProject = projectSeqs.at(-1);
+          if (lastProject === undefined) throw new Error("projects exist");
+          doc.apply({ type: "undo", seq: lastProject });
+          const deletions = holders.map(
+            ({ linkId }) => doc.apply({ type: "deleteField", fieldId: linkId }).seq,
+          );
+          const removedAgain = unwritten.map((seq) => {
+            const broughtBack = doc.apply({ type: "undo", seq }).seq;
+            return doc.apply({ type: "undo", seq: broughtBack }).seq;
+          });
+          const relinked = new Map(
+            (reversed ? deletions.toReversed() : deletions).map((seq) => [
+              seq,
+              doc.apply({ type: "undo", seq }).seq,
+            ]),
+          );
+          expect(doc.checkInvariants()).toEqual([]);
+
+          for (const [index, { tableId, linkId }] of holders.entries()) {
+            const target = removedAgain[index];
+            const blocker = relinked.get(deletions[index] ?? lastProject);
+            if (target === undefined || blocker === undefined) throw new Error("each holder");
+            const before = stateOf(setup);
+
+            const error = rejectionOf(() => doc.apply({ type: "undo", seq: target }));
+
+            expect(error).toBeInstanceOf(ConflictError);
+            if (error instanceof ConflictError) {
+              expect(error.conflict).toEqual({
+                reason: "undo",
+                seq: blocker,
+                touched: [{ kind: "field", tableId, fieldId: linkId }],
+              });
+            }
+            expect(stateOf(setup)).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          }
+        });
+      }),
+    );
+  });
+});
+
 describe("undo of createRecord of a Record that a restored Link Field points at", () => {
   test("is refused with the seq of the undo that made the Link Field live again", () => {
     fc.assert(

@@ -1344,7 +1344,8 @@ const holdingRecordConflict = (
     const seq = blame(
       later,
       (inverse) =>
-        wroteLink(table.id, holdingRecord.id, field.id)(inverse) || madeLive(table, field)(inverse),
+        wroteLink(table.id, holdingRecord.id, field.id)(inverse) ||
+        madeLive(table.id, field)(inverse),
     );
     return conflict(seq, [recordTouch(table.id, holdingRecord.id)]);
   }
@@ -1360,42 +1361,48 @@ const wroteLink = (tableId: TableId, recordId: RecordId, fieldId: FieldId) => (i
   ((inverse.do === "writeValues" && inverse.values.some(([id]) => id === fieldId)) ||
     inverse.do === "deleteRecord");
 
-const madeLive = (table: TableModel, field: FieldModel) => (inverse: Inverse) =>
+const madeLive = (tableId: TableId, field: FieldModel) => (inverse: Inverse) =>
   (inverse.do === "deleteField" && inverse.fieldId === field.id) ||
-  (inverse.do === "deleteTable" && inverse.tableId === table.id);
+  (inverse.do === "deleteTable" && inverse.tableId === tableId);
 
-const goneRecordConflict = (later: Entry[], tableId: TableId, recordId: RecordId) =>
-  conflict(blame(later, removedRecord(tableId, recordId)), [recordTouch(tableId, recordId)]);
-
-const restoredGoneConflict = (
+const goneRecordConflict = (
   later: Entry[],
-  holding: { tableId: TableId; records: RecordModel[]; field: LinkFieldModel },
+  holding: { tableId: TableId; field: LinkFieldModel },
+  holdingRecordIds: readonly RecordId[],
   recordId: RecordId,
 ) => {
   const tableId = holding.field.targetTableId;
-  if (later.some(({ inverse }) => inverse.some(removedRecord(tableId, recordId)))) {
-    return goneRecordConflict(later, tableId, recordId);
+  const remover = later.find(({ inverse }) => inverse.some(removedRecord(tableId, recordId)));
+  if (remover !== undefined) return conflict(remover.seq, [recordTouch(tableId, recordId)]);
+  const enabler = later.find(({ inverse }) =>
+    inverse.some(madeLive(holding.tableId, holding.field)),
+  );
+  if (enabler !== undefined) {
+    return conflict(enabler.seq, touches.field(holding.tableId, holding.field.id));
   }
-  const holdingRecords = holding.records
-    .filter((record) => linksOf(record, holding.field).includes(recordId))
-    .toSorted(byId);
   for (const { seq, inverse } of later) {
-    const holdingRecord = holdingRecords.find(({ id }) =>
+    const holdingRecordId = holdingRecordIds.find((id) =>
       inverse.some(wroteLink(holding.tableId, id, holding.field.id)),
     );
-    if (holdingRecord !== undefined)
-      return conflict(seq, [recordTouch(holding.tableId, holdingRecord.id)]);
+    if (holdingRecordId !== undefined) {
+      return conflict(seq, [recordTouch(holding.tableId, holdingRecordId)]);
+    }
   }
-  throw new Error("only a later entry brings back a Link to a Record removed before");
+  throw new Error("only a later entry is in the way of a Link to a gone Record");
 };
 
-const goneTargetConflict = (model: Model, later: Entry[], tableId: TableId, values: Values) => {
+const goneTargetConflict = (
+  model: Model,
+  later: Entry[],
+  { tableId, recordId }: { tableId: TableId; recordId: RecordId },
+  values: Values,
+) => {
   const written = new Map(values);
   for (const field of liveTable(model, tableId).fields.filter(isLinkModel)) {
     const value = written.get(field.id);
     if (!Array.isArray(value)) continue;
     const gone = missingIn(model, field.targetTableId, value);
-    if (gone !== undefined) return goneRecordConflict(later, field.targetTableId, gone);
+    if (gone !== undefined) return goneRecordConflict(later, { tableId, field }, [recordId], gone);
   }
   return undefined;
 };
@@ -1418,7 +1425,11 @@ const restoredLinksConflict = (
     const linked = records.toSorted(byId).flatMap((record) => linksOf(record, field));
     const gone = missingIn(model, tableId, linked);
     if (gone !== undefined) {
-      return restoredGoneConflict(later, { tableId: holdingTableId, records, field }, gone);
+      const holdingRecordIds = records
+        .filter((record) => linksOf(record, field).includes(gone))
+        .toSorted(byId)
+        .map(({ id }) => id);
+      return goneRecordConflict(later, { tableId: holdingTableId, field }, holdingRecordIds, gone);
     }
   }
   return undefined;
@@ -1428,7 +1439,7 @@ const linkedTableConflict = (model: Model, later: Entry[], tableId: TableId) => 
   const holdings = linkFieldsInto(model, tableId);
   if (holdings.length === 0) return undefined;
   for (const { seq, inverse } of later) {
-    const enabled = holdings.filter(({ table, field }) => inverse.some(madeLive(table, field)));
+    const enabled = holdings.filter(({ table, field }) => inverse.some(madeLive(table.id, field)));
     if (enabled.length > 0) {
       return conflict(
         seq,
@@ -1459,7 +1470,7 @@ const linkConflict = (model: Model, later: Entry[], inverse: Inverse): Rejection
     }
     case "writeValues":
     case "insertRecord":
-      return goneTargetConflict(model, later, inverse.tableId, inverse.values);
+      return goneTargetConflict(model, later, inverse, inverse.values);
     case "deleteRecord":
       return holdingRecordConflict(model, later, inverse.tableId, inverse.recordId);
     case "renameTable":
@@ -1826,6 +1837,21 @@ const linkStarts = {
     schemaStep(new DeleteField(2)),
     new Undo(3, false),
     new Undo(1, false),
+  ],
+  "an undo writing a Link to a Record gone before, into a Link Field made live since": [
+    ...starts["Tables with Links"],
+    new Undo(0, false),
+    new Undo(2, false),
+    new Undo(4, false),
+    schemaStep(new DeleteField(2)),
+    new Undo(3, false),
+    new Undo(1, false),
+    new Undo(0, false),
+    recordStep(0, new CreateRecord([], false)),
+    schemaStep(new DeleteField(0)),
+    new Undo(null, true),
+    new Undo(5, false),
+    new Undo(4, false),
   ],
   "a deleted Link Field whose target Table is deleted since": [
     ...starts["Tables with Links"],
