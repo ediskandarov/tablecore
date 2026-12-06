@@ -10,7 +10,7 @@ import {
 import { z } from "zod";
 
 import { codecs } from "./codecs.ts";
-import { quote, type SqlRow } from "./sqlite.ts";
+import { joinSql, quote, type SqlRow } from "./sqlite.ts";
 
 type RowColumn = { name: Name | EngineColumn; decode: z.ZodType };
 
@@ -23,7 +23,7 @@ export const rowColumnNamesOf = (fields: readonly FieldMetadata[]) =>
   rowColumnsOf(fields).map(({ name }) => name);
 
 export const selectRowColumns = (fields: readonly FieldMetadata[]) =>
-  rowColumnNamesOf(fields).map(quote).join(", ");
+  joinSql(rowColumnNamesOf(fields).map(quote));
 
 export const storedRowDecoderOf = <F extends FieldShapes>(fields: readonly FieldMetadata[]) => {
   const storage: z.ZodType = z.object(

@@ -39,7 +39,7 @@ import {
   versionOf,
 } from "./records.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
-import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
+import { quote, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export type Table<F extends FieldShapes = FieldShapes> = {
   apply(op: CreateRecordInput<F>, options?: ApplyOptions): Applied<CreateRecordResult>;
@@ -155,7 +155,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     read: (id) => {
       const table = current();
       const [row] = db.all(
-        `SELECT ${selectRowColumns(table.fields)} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+        sql`SELECT ${selectRowColumns(table.fields)} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
         [id],
       );
       if (row === undefined) throw new UnknownIdError("record", id);

@@ -2,6 +2,7 @@ import { revision, seq, touch } from "@tablecore/schema";
 import { z } from "zod";
 
 import { action } from "./actions.ts";
+import { sql } from "./sqlite.ts";
 
 const json = <S extends z.ZodType>(schema: S) =>
   z
@@ -19,4 +20,4 @@ export const entry = z.object({
 
 export type Entry = z.output<typeof entry>;
 
-export const entryColumns = Object.keys(entry.shape).join(", ");
+export const entryColumns = sql`seq, undoes, revision, inverse, touches`;

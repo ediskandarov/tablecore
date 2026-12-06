@@ -4,6 +4,7 @@ import { openDocument, type Table } from "@tablecore/engine";
 import {
   type FieldId,
   type Name,
+  name,
   type RecordId,
   recordId,
   type Revision,
@@ -14,6 +15,7 @@ import {
   type Version,
 } from "@tablecore/schema";
 
+import { openSqlite, quote, sql } from "../src/sqlite.ts";
 import { withNotes } from "./support.ts";
 
 const tasksTable = {
@@ -345,5 +347,40 @@ describe("end-to-end types", () => {
         doc.apply(remove, { expectedRevision: current, force: true });
       });
     });
+  });
+});
+
+describe("SQL statements", () => {
+  test("are built only by the sql tag from constant text, quoted identifiers and placeholders", () => {
+    const db = openSqlite(":memory:");
+    try {
+      const notes = name.parse("notes");
+      const title = name.parse("title");
+      db.run(
+        sql`CREATE TABLE ${quote(notes)} (${quote("id")} INTEGER PRIMARY KEY, ${quote(title)})`,
+      );
+      db.run(sql`INSERT INTO ${quote(notes)} (${quote(title)}) VALUES (?)`, [
+        "x'); DROP TABLE notes; --",
+      ]);
+      expectTypeOf(db.all(sql`SELECT ${quote("_tables")} FROM ${quote(notes)}`)).toBeArray();
+
+      const label = "x'); DROP TABLE notes; --";
+      compileOnly(() => {
+        // @ts-expect-error the adapter takes no plain string
+        db.run(`DELETE FROM ${notes}`);
+        // @ts-expect-error the adapter takes no plain string
+        db.all("SELECT 1");
+        // @ts-expect-error a plain string is not an identifier or a fragment
+        db.run(sql`UPDATE ${quote(notes)} SET ${quote(title)} = '${label}'`);
+        // @ts-expect-error a Value is never interpolated
+        db.run(sql`DELETE FROM ${quote(notes)} WHERE ${quote("id")} = ${1}`);
+        // @ts-expect-error only a Name or an Engine name is quoted
+        quote("Not a Name");
+        // @ts-expect-error a quoted identifier is not a Name
+        quote(quote(notes));
+      });
+    } finally {
+      db.close();
+    }
   });
 });
