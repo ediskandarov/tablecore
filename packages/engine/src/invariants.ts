@@ -38,10 +38,10 @@ import {
   deletedFieldsOf,
   type DeletedTableName,
   deletedTableName,
-  findLiveTable,
   listDeletedTables,
   listLinkFields,
   listTables,
+  liveTable,
 } from "./metadata.ts";
 import { recordIdsOf } from "./records.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
@@ -352,8 +352,8 @@ const checkJournal = (db: Sqlite): Violation[] => {
 const checkLinkRows = (db: Sqlite, owner: LinkOwner): Violation[] => {
   const { field } = owner;
   const links = storedLinks(db, field.id);
-  const holder = findLiveTable(db, owner.tableId);
-  const target = findLiveTable(db, field.targetTableId);
+  const holder = liveTable(db, owner.tableId);
+  const target = liveTable(db, field.targetTableId);
   const holders = new Set(holder === undefined ? [] : recordIdsOf(db, holder));
   const targets = new Set(target === undefined ? [] : recordIdsOf(db, target));
   const seen = new Set<string>();

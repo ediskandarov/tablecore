@@ -32,7 +32,7 @@ import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { changedOneOrBatch, journaled } from "./journal.ts";
 import { isLinkField, missingTargets, readLinks } from "./links.ts";
-import { findLiveTable, findTable } from "./metadata.ts";
+import { findTable, liveTable } from "./metadata.ts";
 import {
   idColumn,
   insertRecord,
@@ -83,7 +83,7 @@ const requireLiveTargets = (db: Sqlite, table: TableMetadata, values: StoredValu
   for (const [fieldId, value] of values) {
     const field = table.fields.find(({ id }) => id === fieldId);
     if (field === undefined || !isLinkField(field) || !Array.isArray(value)) continue;
-    const missing = missingTargets(db, findLiveTable(db, field.targetTableId), value);
+    const missing = missingTargets(db, liveTable(db, field.targetTableId), value);
     const index = value.findIndex((id) => missing.has(id));
     const unknown = value[index];
     if (unknown !== undefined) {

@@ -18,7 +18,7 @@ export const isLinkField = (field: FieldMetadata): field is LinkField => field.f
 
 export const isColumnField = (field: FieldMetadata): field is ColumnField => !isLinkField(field);
 
-export type LinkTableName = `_link_${number}`;
+type LinkTableName = `_link_${number}`;
 
 export const linkTablePrefix = "_link_";
 
@@ -85,7 +85,7 @@ export const missingTargets = (
   return new Set(ids.filter((id) => !found.has(id)));
 };
 
-export type StoredLink = { recordId: number; targetId: number; position: number };
+type StoredLink = { recordId: number; targetId: number; position: number };
 
 export const storedLinks = (db: Sqlite, field: FieldId): StoredLink[] =>
   db

@@ -138,11 +138,9 @@ const tableIn = (db: Sqlite, table: TableId, lifecycle: Lifecycle) => {
   return row === undefined ? undefined : tableMetadataOf(db, row);
 };
 
-const liveTable = (db: Sqlite, table: TableId) => tableIn(db, table, "live");
+export const liveTable = (db: Sqlite, table: TableId) => tableIn(db, table, "live");
 
 export const isTableLive = (db: Sqlite, table: TableId) => liveTable(db, table) !== undefined;
-
-export const findLiveTable = liveTable;
 
 export const isFieldLive = (db: Sqlite, field: FieldId) =>
   db.all(sql`SELECT 1 FROM ${fields} WHERE id = ? AND ${lifecycleIs.live}`, [field]).length > 0;
