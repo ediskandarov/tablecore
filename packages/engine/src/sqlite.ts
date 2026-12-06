@@ -6,19 +6,27 @@ export type SqlValue = string | number | bigint | Uint8Array | null;
 
 export type SqlRow = Record<string, SqlValue>;
 
-type EngineIdentifier = EngineColumn | `_${string}`;
+type EngineName = EngineColumn | `_${string}`;
 
 export class Sql {
-  private constructor(readonly text: string) {}
+  readonly #text: string;
+
+  private constructor(text: string) {
+    this.#text = text;
+  }
+
+  get text() {
+    return this.#text;
+  }
 
   static readonly tag = (strings: TemplateStringsArray, ...parts: readonly Sql[]) =>
     new Sql(strings.reduce((text, string, i) => text + (parts[i - 1]?.text ?? "") + string));
 
-  static readonly identifier = (identifier: Name | EngineIdentifier) =>
+  static readonly identifier = (identifier: Name | EngineName) =>
     new Sql(`"${identifier.replaceAll('"', '""')}"`);
 
-  static readonly join = (parts: readonly Sql[], separator = new Sql(", ")) =>
-    new Sql(parts.map((part) => part.text).join(separator.text));
+  static readonly join = (parts: readonly Sql[]) =>
+    new Sql(parts.map((part) => part.text).join(", "));
 }
 
 export const { tag: sql, identifier: quote, join: joinSql } = Sql;

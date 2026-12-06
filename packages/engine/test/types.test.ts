@@ -370,6 +370,10 @@ describe("SQL statements", () => {
         db.run(`DELETE FROM ${notes}`);
         // @ts-expect-error the adapter takes no plain string
         db.all("SELECT 1");
+        // @ts-expect-error a look-alike object is not a statement
+        db.run({ text: "DELETE FROM notes" });
+        // @ts-expect-error a look-alike object is not a fragment
+        db.run(sql`DELETE FROM ${{ text: "notes" }}`);
         // @ts-expect-error a plain string is not an identifier or a fragment
         db.run(sql`UPDATE ${quote(notes)} SET ${quote(title)} = '${label}'`);
         // @ts-expect-error a Value is never interpolated
