@@ -78,6 +78,65 @@ describe("deleteField", () => {
     );
   });
 
+  test("a write naming a deleted Field is rejected with a ZodError for the unknown key", () => {
+    withNotes((notes, doc) => {
+      const { result } = notes.apply({ type: "createRecord", values: { title: "t", body: "b" } });
+      doc.apply({ type: "deleteField", fieldId: fieldNamed(describedNotes(doc), "body").id });
+      const before = notes.read(result.recordId);
+
+      for (const op of [
+        { type: "createRecord", values: { body: "x" } },
+        { type: "updateRecord", recordId: result.recordId, values: { body: "x" } },
+      ]) {
+        try {
+          untyped(notes).apply(op);
+          throw new Error("expected a ZodError");
+        } catch (error) {
+          expect(error).toBeInstanceOf(ZodError);
+          expect(error).toMatchObject({
+            issues: [{ code: "unrecognized_keys", keys: ["body"], path: ["values"] }],
+          });
+        }
+      }
+      expect(notes.read(result.recordId)).toEqual(before);
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("writes after a deleteField never touch the deleted Column", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.record({ body: fc.option(fc.integer()), update: fc.boolean() }), {
+          maxLength: 5,
+        }),
+        (writes) => {
+          withNotes((notes, doc) => {
+            const { result } = notes.apply({ type: "createRecord", values: { body: "b" } });
+            const described = describedNotes(doc);
+            doc.apply({ type: "deleteField", fieldId: fieldNamed(described, "body").id });
+            doc.apply({
+              type: "addField",
+              tableId: described.id,
+              name: "body",
+              label: "Body",
+              fieldType: "number",
+            });
+            const table = doc.table(described.id);
+
+            for (const { body, update } of writes) {
+              if (update) {
+                table.apply({ type: "updateRecord", recordId: result.recordId, values: { body } });
+              } else {
+                table.apply({ type: "createRecord", values: { body } });
+              }
+              expect(doc.checkInvariants()).toEqual([]);
+            }
+          });
+        },
+      ),
+    );
+  });
+
   test("deleting a Table's last Field leaves Records with only an id", () => {
     withNotes((notes, doc) => {
       for (const field of describedNotes(doc).fields) {
