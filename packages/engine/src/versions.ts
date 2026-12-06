@@ -1,4 +1,11 @@
-import { recordId, type Seq, type TableMetadata, type Version, version } from "@tablecore/schema";
+import {
+  engineColumn,
+  recordId,
+  type Seq,
+  type TableMetadata,
+  type Version,
+  version,
+} from "@tablecore/schema";
 
 import { keyOf, type RecordRef } from "./actions.ts";
 import { changedRecord } from "./handlings.ts";
@@ -35,8 +42,8 @@ export const versionCheckOf = (db: Sqlite): VersionCheck => {
     db
       .all(sql`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} ORDER BY ${idColumn}`)
       .flatMap((row): WrongVersion[] => {
-        const id = recordId.safeParse(row["id"]);
-        const found = version.safeParse(row["version"]);
+        const id = recordId.safeParse(row[engineColumn.id]);
+        const found = version.safeParse(row[engineColumn.version]);
         if (!id.success || !found.success) return [];
         const record = { tableId: table.id, recordId: id.data };
         return isRight(record, found.data) ? [] : [{ ...record, version: found.data }];

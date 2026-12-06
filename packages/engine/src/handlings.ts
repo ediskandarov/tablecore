@@ -24,10 +24,10 @@ import {
   deleteRow,
   findVersion,
   insertRow,
+  markWritten,
   recordsChangedAfter,
   replaceValues,
-  setVersion,
-  timesOf,
+  updatedAtOf,
 } from "./records.ts";
 import {
   deleteField,
@@ -158,9 +158,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
       goneTargetConflict(undoing, action, action.values),
     run: (db, _, action) => {
       const table = findTable(db, action.tableId);
-      const { updatedAt } = timesOf(db, table, action.recordId);
+      const updatedAt = updatedAtOf(db, table, action.recordId);
       const values = replaceValues(db, table, action.recordId, action.values);
-      setVersion(db, table, action.recordId, action.version, action.updatedAt);
+      markWritten(db, table, action.recordId, action.version, action.updatedAt);
       return {
         ...action,
         expectedVersion: action.version,

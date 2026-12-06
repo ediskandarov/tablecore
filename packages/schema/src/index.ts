@@ -19,6 +19,7 @@ export {
   type TableMetadata,
 } from "./metadata.ts";
 export {
+  engineColumn,
   engineColumns,
   isEngineColumn,
   label,
@@ -90,6 +91,7 @@ export {
 } from "./operations.ts";
 export { revision, type Revision } from "./revision.ts";
 export {
+  type Clock,
   clockReading,
   documentOptions,
   earliestTimestamp,

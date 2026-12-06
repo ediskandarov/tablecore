@@ -31,7 +31,9 @@ export const timestampAt = (reading: z.output<typeof clockReading>): Timestamp =
 export const earliestTimestamp = timestampAt(earliest);
 
 export const documentOptions = z.strictObject({
-  clock: z.custom<() => number>((value) => typeof value === "function").optional(),
+  clock: z.custom<() => number>((value) => typeof value === "function").default(() => Date.now),
 });
 
 export type DocumentOptions = z.input<typeof documentOptions>;
+
+export type Clock = z.output<typeof documentOptions>["clock"];
