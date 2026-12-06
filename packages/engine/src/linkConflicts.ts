@@ -69,6 +69,37 @@ export const holdingRecordConflict = ({ db, later }: Undoing, record: RecordRef)
   return undefined;
 };
 
+const goneRecordConflict = (
+  later: Entry[],
+  holding: Holding,
+  holdingRecords: readonly RecordRef[],
+  target: RecordRef,
+) => {
+  const remover = later.find(({ inverse }) => inverse.some(removed(target)));
+  if (remover !== undefined) {
+    return new ConflictError({
+      reason: "undo",
+      seq: remover.seq,
+      touched: touched.record(target),
+    });
+  }
+  const enabler = later.find(({ inverse }) => inverse.some(madeLive(holding)));
+  if (enabler !== undefined) {
+    return new ConflictError({
+      reason: "undo",
+      seq: enabler.seq,
+      touched: touched.field(holding.tableId, holding.field.id),
+    });
+  }
+  for (const { seq, inverse } of later) {
+    const broughtBack = holdingRecords.find((record) => inverse.some(wroteLink(holding, record)));
+    if (broughtBack !== undefined) {
+      return new ConflictError({ reason: "undo", seq, touched: touched.record(broughtBack) });
+    }
+  }
+  assert.fail(`a later entry in effect is in the way of a Link to Record ${target.recordId}`);
+};
+
 export const goneTargetConflict = (
   { db, later }: Undoing,
   record: RecordRef,
@@ -80,33 +111,12 @@ export const goneTargetConflict = (
   )) {
     const gone = firstGoneTarget(db, liveTable(db, field.targetTableId), value);
     if (gone === undefined) continue;
-    const target = { tableId: field.targetTableId, recordId: gone.recordId };
-    return new ConflictError({
-      reason: "undo",
-      seq: blamed(later, removed(target)),
-      touched: touched.record(target),
+    return goneRecordConflict(later, { tableId: record.tableId, field }, [record], {
+      tableId: field.targetTableId,
+      recordId: gone.recordId,
     });
   }
   return undefined;
-};
-
-const goneLinkConflict = ({ db, later }: Undoing, holding: Holding, target: RecordRef) => {
-  const remover = later.find(({ inverse }) => inverse.some(removed(target)));
-  if (remover !== undefined) {
-    return new ConflictError({
-      reason: "undo",
-      seq: remover.seq,
-      touched: touched.record(target),
-    });
-  }
-  const holdingRecords = holdingRecordsLinking(db, holding, target);
-  for (const { seq, inverse } of later) {
-    const broughtBack = holdingRecords.find((record) => inverse.some(wroteLink(holding, record)));
-    if (broughtBack !== undefined) {
-      return new ConflictError({ reason: "undo", seq, touched: touched.record(broughtBack) });
-    }
-  }
-  assert.fail(`a later entry in effect brought back a Link to Record ${target.recordId}`);
 };
 
 const restoredTargetConflict = (undoing: Undoing, holding: Holding) => {
@@ -122,9 +132,14 @@ const restoredTargetConflict = (undoing: Undoing, holding: Holding) => {
   }
   const linked = storedLinks(db, holding.field.id).map(({ targetId }) => targetId);
   const gone = firstGoneTarget(db, target, [...new Set(linked)]);
-  return gone === undefined
-    ? undefined
-    : goneLinkConflict(undoing, holding, { tableId, recordId: gone.recordId });
+  if (gone === undefined) return undefined;
+  const goneRecord = { tableId, recordId: gone.recordId };
+  return goneRecordConflict(
+    later,
+    holding,
+    holdingRecordsLinking(db, holding, goneRecord),
+    goneRecord,
+  );
 };
 
 export const restoredLinksConflict = (
