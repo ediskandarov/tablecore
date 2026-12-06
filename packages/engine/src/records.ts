@@ -1,15 +1,12 @@
 import { type FieldMetadata, type RecordId, recordId, type TableMetadata } from "@tablecore/schema";
-import { z } from "zod";
 
-import type { StoredValues } from "./actions.ts";
+import { storedValue, type StoredValues } from "./actions.ts";
 import { placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
 import type { FieldColumn } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 const idColumn = quote("id");
-
-const storedValue = z.union([z.string(), z.number(), z.null()]);
 
 export const assertRecordExists = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
   const [row] = db.all(`SELECT 1 FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);

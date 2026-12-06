@@ -20,7 +20,7 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { type Action, type StoredValues, touched } from "./actions.ts";
+import { type Action, storedValue, type StoredValues, touched } from "./actions.ts";
 import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
@@ -60,9 +60,7 @@ const writtenValues = (
 ): StoredValues =>
   table.fields.flatMap(({ id, name }) => {
     const value = values[name];
-    return value === undefined
-      ? []
-      : [[id, z.union([z.string(), z.number(), z.null()]).parse(value)]];
+    return value === undefined ? [] : [[id, storedValue.parse(value)]];
   });
 
 const idColumn = quote("id");

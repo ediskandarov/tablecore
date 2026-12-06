@@ -12,7 +12,7 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
-const storedValue = z.union([z.string(), z.number(), z.null()]);
+export const storedValue = z.union([z.string(), z.number(), z.null()]);
 
 export const storedValues = z.array(z.tuple([fieldId, storedValue]));
 
