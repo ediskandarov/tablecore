@@ -1,6 +1,6 @@
 # Model-based test of Links with undo, deletes and prune
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 8: Referential integrity](../referential-integrity.md)
 
 ## What to build
@@ -18,5 +18,5 @@ The proof of the whole Guarantee: the `fc.commands` model gains undo of Link wri
 - [x] The model predicts every Link Value read back and every refusal of the spec, including Conflicts on undo and the `deleteTable` rejection.
 - [x] `checkInvariants()` is empty after every command.
 - [x] The model test stays within its timeout.
-- [ ] Guarantee 8's spec and tickets are marked `done`.
+- [x] Guarantee 8's spec and tickets are marked `done`.
 - [x] `bun run verify` passes.

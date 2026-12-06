@@ -1,6 +1,6 @@
 # Deleting Tables and Link Fields
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 8: Referential integrity](../referential-integrity.md)
 
 ## What to build

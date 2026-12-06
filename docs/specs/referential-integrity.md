@@ -1,6 +1,6 @@
 # Guarantee 8: Referential integrity
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
