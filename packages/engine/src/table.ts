@@ -79,12 +79,18 @@ const writtenValues = (
     return value === undefined ? [] : [[id, storedValue.parse(value)]];
   });
 
-const requireLiveTargets = (db: Sqlite, table: TableMetadata, values: StoredValues) => {
+const requireLiveTargets = (
+  db: Sqlite,
+  table: TableMetadata,
+  values: StoredValues,
+  createdInBatch: ReadonlySet<RecordId>,
+) => {
   for (const [fieldId, value] of values) {
     const field = table.fields.find(({ id }) => id === fieldId);
     if (field === undefined || !isLinkField(field) || !Array.isArray(value)) continue;
     const missing = missingTargets(db, liveTable(db, field.targetTableId), value);
-    const index = value.findIndex((id) => missing.has(id));
+    const ownTable = field.targetTableId === table.id;
+    const index = value.findIndex((id) => missing.has(id) || (ownTable && createdInBatch.has(id)));
     const unknown = value[index];
     if (unknown !== undefined) {
       throw new UnknownIdError("record", unknown, ["values", field.name, index]);
@@ -108,14 +114,16 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     seq: Seq,
     table: TableMetadata,
     versionsBefore: Map<RecordId, Version>,
+    createdInBatch: Set<RecordId>,
     op: TableRecordOperation,
   ): Changed<CreateRecordResult | UpdateRecordResult, RecordChange> => {
     const values = writtenValues(table, op.values);
     const written = versionAt(seq);
     switch (op.type) {
       case "createRecord": {
-        requireLiveTargets(db, table, values);
+        requireLiveTargets(db, table, values, createdInBatch);
         const recordId = insertRecord(db, table, written, values);
+        createdInBatch.add(recordId);
         return {
           result: createRecordResult.parse({ recordId, version: written }),
           change: {
@@ -135,7 +143,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
         if (!hadVersionBefore || op.expectedVersion !== before) {
           throw new ConflictError({ reason: "version", recordId: op.recordId, version: before });
         }
-        requireLiveTargets(db, table, values);
+        requireLiveTargets(db, table, values, createdInBatch);
         versionsBefore.set(op.recordId, before);
         const old = replaceValues(db, table, op.recordId, values);
         setVersion(db, table, op.recordId, written);
@@ -165,9 +173,10 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     const { seq, result } = journaled(db, options, (appended) => {
       const table = current();
       const versionsBefore = new Map<RecordId, Version>();
+      const createdInBatch = new Set<RecordId>();
       return changedOneOrBatch(
         applyOneOrBatch(input, recordOperationOf(table), (op) =>
-          runRecordOperation(appended, table, versionsBefore, op),
+          runRecordOperation(appended, table, versionsBefore, createdInBatch, op),
         ),
       );
     });
