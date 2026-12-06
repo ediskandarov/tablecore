@@ -5,7 +5,7 @@ import { fieldId, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { wellFormedText, withNotes } from "./support.ts";
+import { stamped, wellFormedText, withNotes } from "./support.ts";
 
 describe("renameTable", () => {
   test("Values survive a Name rename, and a handle opened before it follows it", () => {
@@ -26,12 +26,19 @@ describe("renameTable", () => {
 
           expect(doc.schema().tables).toEqual<unknown>([{ ...described, name: "memos" }]);
           expect(records.map(({ id }) => notes.read(id))).toEqual(
-            records.map(({ id, version, title }) => ({ id, version, title, body: null })),
+            records.map(({ id, version, title }) => ({
+              id,
+              version,
+              ...stamped,
+              title,
+              body: null,
+            })),
           );
           const created = notes.apply({ type: "createRecord", values: { body: "new" } });
           expect(doc.table(described.id).read(created.result.recordId)).toEqual({
             id: created.result.recordId,
             version: created.result.version,
+            ...stamped,
             title: null,
             body: "new",
           });
@@ -70,12 +77,19 @@ describe("renameField", () => {
             },
           ]);
           expect(records.map(({ id }) => table.read(id))).toEqual<unknown>(
-            records.map(({ id, version, title }) => ({ id, version, headline: title, body: null })),
+            records.map(({ id, version, title }) => ({
+              id,
+              version,
+              ...stamped,
+              headline: title,
+              body: null,
+            })),
           );
           const created = table.apply({ type: "createRecord", values: { headline: "new" } });
           expect(table.read(created.result.recordId)).toEqual({
             id: created.result.recordId,
             version: created.result.version,
+            ...stamped,
             headline: "new",
             body: null,
           });
@@ -84,6 +98,8 @@ describe("renameField", () => {
             "body",
             "id",
             "version",
+            "created_at",
+            "updated_at",
           ]);
           expect(doc.checkInvariants()).toEqual([]);
         });

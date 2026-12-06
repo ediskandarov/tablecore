@@ -9,6 +9,7 @@ import {
   corruptDocument,
   notesTable,
   rejectionOf,
+  stamped,
   untyped,
   versionAt,
   withNotes,
@@ -24,6 +25,7 @@ describe("Record Versions", () => {
       expect(notes.read(created.result.recordId)).toEqual({
         id: created.result.recordId,
         version: versionAt(created.seq),
+        ...stamped,
         title: "a",
         body: null,
       });
@@ -46,6 +48,7 @@ describe("Record Versions", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(updated.seq),
+        ...stamped,
         title: "a",
         body: "b",
       });
@@ -123,6 +126,7 @@ describe("Record Versions", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(batch.seq),
+        ...stamped,
         title: "a",
         body: "b",
       });
@@ -150,7 +154,13 @@ describe("Record Versions", () => {
         conflict: { reason: "version", recordId, version },
         path: ["operations", 1],
       });
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: null, body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: null,
+        body: null,
+      });
     });
   });
 
@@ -250,12 +260,19 @@ describe("Record Versions", () => {
       });
 
       const undone = doc.apply({ type: "undo", seq: batch.seq });
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: null, body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: null,
+        body: null,
+      });
 
       doc.apply({ type: "undo", seq: undone.seq });
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(batch.seq),
+        ...stamped,
         title: "b",
         body: null,
       });

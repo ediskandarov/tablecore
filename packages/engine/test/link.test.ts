@@ -11,7 +11,7 @@ import {
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { corruptDocument, rejectionOf, untyped } from "./support.ts";
+import { corruptDocument, rejectionOf, stamped, testClock, untyped } from "./support.ts";
 
 const projectsTable = {
   type: "createTable",
@@ -23,7 +23,7 @@ const projectsTable = {
 const withProjects = (
   run: (doc: Document, projects: { tableId: TableId<typeof projectsTable.fields> }) => void,
 ) => {
-  const doc = openDocument(":memory:");
+  const doc = openDocument(":memory:", { clock: testClock });
   try {
     run(doc, doc.apply(projectsTable).result);
   } finally {
@@ -105,6 +105,7 @@ describe("Link Values", () => {
           expect(tasks.read(created.recordId)).toEqual({
             id: created.recordId,
             version: updated.version,
+            ...stamped,
             title: null,
             projects: linksOf(projects, second),
           });
@@ -178,6 +179,7 @@ describe("Link Values", () => {
             expect(tasks.read(created.recordId)).toEqual({
               id: created.recordId,
               version: created.version,
+              ...stamped,
               title: null,
               projects: before,
             });
@@ -315,6 +317,7 @@ describe("Link Fields", () => {
       expect(tasks.read(result.recordId)).toEqual({
         id: result.recordId,
         version: result.version,
+        ...stamped,
         projects: links,
       });
       expect(doc.checkInvariants()).toEqual([]);

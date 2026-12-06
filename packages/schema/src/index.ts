@@ -89,6 +89,15 @@ export {
   undoResult,
 } from "./operations.ts";
 export { revision, type Revision } from "./revision.ts";
+export {
+  clockReading,
+  documentOptions,
+  earliestTimestamp,
+  timestamp,
+  timestampAt,
+  type DocumentOptions,
+  type Timestamp,
+} from "./time.ts";
 export { touch, type Touch } from "./touches.ts";
 export { version, type Version } from "./version.ts";
 export {

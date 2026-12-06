@@ -12,7 +12,7 @@ import {
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { notesTable, untyped, versionAt, wellFormedText } from "./support.ts";
+import { notesTable, testClock, untyped, versionAt, wellFormedText } from "./support.ts";
 
 const unknownId = 999;
 
@@ -59,7 +59,7 @@ const expectSameRejection = (batch: unknown, oneByOne: { index: number; error: u
 const withNotesDocument = (
   run: (doc: Document, created: CreateTableResult<typeof notesTable.fields>) => void,
 ) => {
-  const doc = openDocument(":memory:");
+  const doc = openDocument(":memory:", { clock: testClock });
   try {
     const { result } = doc.apply(notesTable);
     run(doc, result);
@@ -365,7 +365,7 @@ const projectCount = 3;
 const taskCount = 2;
 
 const withLinkedTasks = (run: (doc: Document, tasks: Table<TasksFields>) => void) => {
-  const doc = openDocument(":memory:");
+  const doc = openDocument(":memory:", { clock: testClock });
   try {
     const projectsId = doc.apply(projectsTable).result.tableId;
     const projects = doc.table(projectsId);

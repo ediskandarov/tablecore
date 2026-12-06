@@ -1,4 +1,4 @@
-import { revision, seq, touch } from "@tablecore/schema";
+import { revision, seq, timestamp, touch } from "@tablecore/schema";
 import { z } from "zod";
 
 import { action } from "./actions.ts";
@@ -14,10 +14,11 @@ export const entry = z.object({
   seq,
   undoes: seq.nullable(),
   revision,
+  at: timestamp,
   inverse: json(z.array(action)),
   touches: json(z.array(touch)),
 });
 
 export type Entry = z.output<typeof entry>;
 
-export const entryColumns = sql`seq, undoes, revision, inverse, touches`;
+export const entryColumns = sql`seq, undoes, revision, at, inverse, touches`;

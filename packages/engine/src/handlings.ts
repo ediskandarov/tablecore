@@ -27,6 +27,7 @@ import {
   recordsChangedAfter,
   replaceValues,
   setVersion,
+  timesOf,
 } from "./records.ts";
 import {
   deleteField,
@@ -157,12 +158,14 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
       goneTargetConflict(undoing, action, action.values),
     run: (db, _, action) => {
       const table = findTable(db, action.tableId);
+      const { updatedAt } = timesOf(db, table, action.recordId);
       const values = replaceValues(db, table, action.recordId, action.values);
-      setVersion(db, table, action.recordId, action.version);
+      setVersion(db, table, action.recordId, action.version, action.updatedAt);
       return {
         ...action,
         expectedVersion: action.version,
         version: action.expectedVersion,
+        updatedAt,
         values,
       };
     },
@@ -188,8 +191,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     conflict: (undoing, action) =>
       recordConflict(undoing, action, undefined) ??
       goneTargetConflict(undoing, action, action.values),
-    run: (db, _, { tableId, recordId, version, values }) => {
-      insertRow(db, findTable(db, tableId), recordId, version, values);
+    run: (db, _, { tableId, recordId, version, createdAt, updatedAt, values }) => {
+      insertRow(db, findTable(db, tableId), recordId, version, { createdAt, updatedAt }, values);
       return { type: "deleteRecord", tableId, recordId, expectedVersion: version };
     },
   },

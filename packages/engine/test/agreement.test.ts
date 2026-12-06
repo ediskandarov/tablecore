@@ -18,11 +18,13 @@ import {
   nonNumber,
   nonString,
   notADate,
+  notATimestamp,
   realDay,
   rejectedNumber,
   textWithLoneSurrogate,
   untyped,
   validName,
+  validTimestamp,
   wellFormedText,
 } from "./support.ts";
 
@@ -147,6 +149,8 @@ const candidateOf = (planned: Planned[]): fc.Arbitrary<RecordCandidate> => {
     .tuple(
       validRecordId,
       validRecordId,
+      validTimestamp,
+      validTimestamp,
       fc.record(
         Object.fromEntries(
           fields.map(({ name, fieldType }) => [
@@ -156,7 +160,13 @@ const candidateOf = (planned: Planned[]): fc.Arbitrary<RecordCandidate> => {
         ),
       ),
     )
-    .map(([id, version, values]): Record<string, unknown> => ({ id, version, ...values }));
+    .map(([id, version, created_at, updated_at, values]): Record<string, unknown> => ({
+      id,
+      version,
+      created_at,
+      updated_at,
+      ...values,
+    }));
   const defects: fc.Arbitrary<RecordCandidate>[] = [
     valid.map((record) => ({ record, valid: true, why: "valid" })),
     valid.map(({ id: _, ...record }) => ({ record, valid: false, why: "no id" })),
@@ -169,6 +179,14 @@ const candidateOf = (planned: Planned[]): fc.Arbitrary<RecordCandidate> => {
       valid: false,
       why: "bad version",
     })),
+    ...(["created_at", "updated_at"] as const).flatMap((time) => [
+      valid.map(({ [time]: _, ...record }) => ({ record, valid: false, why: `no ${time}` })),
+      fc.tuple(valid, notATimestamp).map(([record, value]) => ({
+        record: { ...record, [time]: value },
+        valid: false,
+        why: `bad ${time}`,
+      })),
+    ]),
     fc.tuple(valid, unknownName(planned), anyValue).map(([record, name, value]) => ({
       record: { ...record, [name]: value },
       valid: false,
