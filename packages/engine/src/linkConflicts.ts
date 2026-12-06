@@ -1,35 +1,32 @@
 import assert from "node:assert/strict";
 
-import {
-  type FieldId,
-  type FieldMetadata,
-  recordId,
-  type TableId,
-  type TableMetadata,
-} from "@tablecore/schema";
+import { type FieldMetadata, type TableId, type TableMetadata } from "@tablecore/schema";
 
 import { type Action, type RecordRef, type StoredValues, touched } from "./actions.ts";
 import type { Entry } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
 import type { Undoing } from "./handlings.ts";
 import {
-  holdersOf,
+  firstGoneTarget,
+  type Holding,
+  holdingRecordsOf,
   isLinkField,
-  type LinkField,
-  type LinkOwner,
-  missingTargets,
+  linkValuesIn,
   storedLinks,
 } from "./links.ts";
 import { linkFieldsInto, listLinkFields, liveTable } from "./metadata.ts";
+import type { Sqlite } from "./sqlite.ts";
 
 const isRecord = (action: Action, { tableId, recordId }: RecordRef) =>
   "recordId" in action && action.tableId === tableId && action.recordId === recordId;
 
-const wroteLink = (holder: RecordRef, fieldId: FieldId) => (action: Action) =>
-  (action.type === "writeValues" &&
-    isRecord(action, holder) &&
-    action.values.some(([id]) => id === fieldId)) ||
-  (action.type === "deleteRecord" && isRecord(action, holder));
+const wroteLink =
+  ({ field }: Holding, holdingRecord: RecordRef) =>
+  (action: Action) =>
+    (action.type === "writeValues" &&
+      isRecord(action, holdingRecord) &&
+      action.values.some(([id]) => id === field.id)) ||
+    (action.type === "deleteRecord" && isRecord(action, holdingRecord));
 
 const removedTable = (tableId: TableId) => (action: Action) =>
   action.type === "restoreTable" && action.tableId === tableId;
@@ -39,7 +36,7 @@ const removed = (target: RecordRef) => (action: Action) =>
   removedTable(target.tableId)(action);
 
 const madeLive =
-  ({ tableId, field }: LinkOwner) =>
+  ({ tableId, field }: Holding) =>
   (action: Action) =>
     (action.type === "deleteField" && action.fieldId === field.id) ||
     (action.type === "deleteTable" && action.tableId === tableId);
@@ -50,16 +47,23 @@ const blamed = (later: Entry[], matches: (action: Action) => boolean) => {
   return entry.seq;
 };
 
-export const linkHolderConflict = ({ db, later }: Undoing, record: RecordRef) => {
-  for (const { tableId, field, live } of listLinkFields(db)) {
-    if (!live || field.targetTableId !== record.tableId) continue;
-    const [holderId] = holdersOf(db, field.id, record.recordId);
-    if (holderId === undefined) continue;
-    const holder = { tableId, recordId: holderId };
+const holdingRecordsLinking = (db: Sqlite, holding: Holding, target: RecordRef) =>
+  holdingRecordsOf(db, holding.field.id, target.recordId).map((recordId): RecordRef => ({
+    tableId: holding.tableId,
+    recordId,
+  }));
+
+export const holdingRecordConflict = ({ db, later }: Undoing, record: RecordRef) => {
+  for (const { live, ...holding } of listLinkFields(db)) {
+    if (!live || holding.field.targetTableId !== record.tableId) continue;
+    const [holdingRecord] = holdingRecordsLinking(db, holding, record);
+    if (holdingRecord === undefined) continue;
+    const wrote = wroteLink(holding, holdingRecord);
+    const madeHoldingLive = madeLive(holding);
     return new ConflictError({
       reason: "undo",
-      seq: blamed(later, wroteLink(holder, field.id)),
-      touched: touched.record(holder),
+      seq: blamed(later, (action) => wrote(action) || madeHoldingLive(action)),
+      touched: touched.record(holdingRecord),
     });
   }
   return undefined;
@@ -70,14 +74,13 @@ export const goneTargetConflict = (
   record: RecordRef,
   values: StoredValues,
 ) => {
-  const fields = liveTable(db, record.tableId)?.fields ?? [];
-  for (const [fieldId, value] of values) {
-    const field = fields.find(({ id }) => id === fieldId);
-    if (field === undefined || !isLinkField(field) || !Array.isArray(value)) continue;
-    const missing = missingTargets(db, liveTable(db, field.targetTableId), value);
-    const gone = value.find((id) => missing.has(id));
+  for (const { field, value } of linkValuesIn(
+    liveTable(db, record.tableId)?.fields ?? [],
+    values,
+  )) {
+    const gone = firstGoneTarget(db, liveTable(db, field.targetTableId), value);
     if (gone === undefined) continue;
-    const target = { tableId: field.targetTableId, recordId: gone };
+    const target = { tableId: field.targetTableId, recordId: gone.recordId };
     return new ConflictError({
       reason: "undo",
       seq: blamed(later, removed(target)),
@@ -87,8 +90,28 @@ export const goneTargetConflict = (
   return undefined;
 };
 
-const restoredTargetConflict = ({ db, later }: Undoing, field: LinkField) => {
-  const tableId = field.targetTableId;
+const goneLinkConflict = ({ db, later }: Undoing, holding: Holding, target: RecordRef) => {
+  const remover = later.find(({ inverse }) => inverse.some(removed(target)));
+  if (remover !== undefined) {
+    return new ConflictError({
+      reason: "undo",
+      seq: remover.seq,
+      touched: touched.record(target),
+    });
+  }
+  const holdingRecords = holdingRecordsLinking(db, holding, target);
+  for (const { seq, inverse } of later) {
+    const broughtBack = holdingRecords.find((record) => inverse.some(wroteLink(holding, record)));
+    if (broughtBack !== undefined) {
+      return new ConflictError({ reason: "undo", seq, touched: touched.record(broughtBack) });
+    }
+  }
+  assert.fail(`a later entry in effect brought back a Link to Record ${target.recordId}`);
+};
+
+const restoredTargetConflict = (undoing: Undoing, holding: Holding) => {
+  const { db, later } = undoing;
+  const tableId = holding.field.targetTableId;
   const target = liveTable(db, tableId);
   if (target === undefined) {
     return new ConflictError({
@@ -97,44 +120,44 @@ const restoredTargetConflict = ({ db, later }: Undoing, field: LinkField) => {
       touched: touched.table(tableId),
     });
   }
-  const linked = storedLinks(db, field.id).map(({ targetId }) => recordId.parse(targetId));
-  const [gone] = missingTargets(db, target, [...new Set(linked)]);
-  if (gone === undefined) return undefined;
-  const record = { tableId, recordId: gone };
-  return new ConflictError({
-    reason: "undo",
-    seq: blamed(later, removed(record)),
-    touched: touched.record(record),
-  });
+  const linked = storedLinks(db, holding.field.id).map(({ targetId }) => targetId);
+  const gone = firstGoneTarget(db, target, [...new Set(linked)]);
+  return gone === undefined
+    ? undefined
+    : goneLinkConflict(undoing, holding, { tableId, recordId: gone.recordId });
 };
 
-const restoredLinksConflict = (undoing: Undoing, fields: readonly FieldMetadata[]) => {
+export const restoredLinksConflict = (
+  undoing: Undoing,
+  tableId: TableId,
+  fields: readonly FieldMetadata[],
+) => {
   for (const field of fields.filter(isLinkField)) {
-    const refused = restoredTargetConflict(undoing, field);
+    const refused = restoredTargetConflict(undoing, { tableId, field });
     if (refused !== undefined) return refused;
   }
   return undefined;
 };
 
-export const restoredFieldConflict = (undoing: Undoing, field: FieldMetadata) =>
-  restoredLinksConflict(undoing, [field]);
-
 export const restoredTableConflict = (undoing: Undoing, table: TableMetadata) =>
   restoredLinksConflict(
     undoing,
+    table.id,
     table.fields.filter((field) => !isLinkField(field) || field.targetTableId !== table.id),
   );
 
 export const linkedTableConflict = ({ db, later }: Undoing, tableId: TableId) => {
-  const linking = linkFieldsInto(db, tableId);
-  if (linking.length === 0) return undefined;
+  const holdings = linkFieldsInto(db, tableId);
+  if (holdings.length === 0) return undefined;
   for (const { seq, inverse } of later) {
-    const enabled = linking.filter((owner) => inverse.some(madeLive(owner)));
+    const enabled = holdings.filter((holding) => inverse.some(madeLive(holding)));
     if (enabled.length > 0) {
       return new ConflictError({
         reason: "undo",
         seq,
-        touched: enabled.flatMap(({ tableId: holder, field }) => touched.field(holder, field.id)),
+        touched: enabled.flatMap(({ tableId: holdingTableId, field }) =>
+          touched.field(holdingTableId, field.id),
+        ),
       });
     }
   }

@@ -8,7 +8,6 @@ import {
   type Version,
   version,
 } from "@tablecore/schema";
-import { z } from "zod";
 
 import { type StoredValue, storedValue, type StoredValues } from "./actions.ts";
 import { placeholderOf } from "./codecs.ts";
@@ -42,9 +41,7 @@ export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId):
 };
 
 export const recordIdsOf = (db: Sqlite, table: TableMetadata) =>
-  db
-    .all(sql`SELECT ${idColumn} FROM ${quote(table.name)}`)
-    .map((row) => z.number().parse(row["id"]));
+  db.all(sql`SELECT ${idColumn} FROM ${quote(table.name)}`).map((row) => recordId.parse(row["id"]));
 
 export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq) =>
   db

@@ -17,7 +17,7 @@ import { ZodError } from "zod";
 
 import { type Changed, type SchemaChange, touched } from "./actions.ts";
 import { UnknownIdError } from "./errors.ts";
-import { createLinkTable, isColumnField } from "./links.ts";
+import { createLinkTable, isColumnField, isLinkField } from "./links.ts";
 import {
   deletedColumnName,
   deletedTableName,
@@ -51,22 +51,22 @@ const nameTakenError = (name: Name, owner: Parameters<typeof nameTaken>[2]) =>
   new ZodError([nameTaken(["name"], name, owner)]);
 
 const requireUnlinked = (db: Sqlite, table: TableId) => {
-  const linking = linkFieldsInto(db, table).map(
+  const holdingFieldNames = linkFieldsInto(db, table).map(
     ({ tableId, field }) => `${findTable(db, tableId).name}.${field.name}`,
   );
-  if (linking.length === 0) return;
+  if (holdingFieldNames.length === 0) return;
   throw new ZodError([
     {
       code: "custom",
       path: ["tableId"],
-      message: `Link Fields of other Tables point at this Table: ${linking.join(", ")}`,
+      message: `Link Fields of other Tables point at this Table: ${holdingFieldNames.join(", ")}`,
       input: table,
     },
   ]);
 };
 
 const requireLiveTarget = (db: Sqlite, field: FieldInput, path: PropertyKey[]) => {
-  if (field.fieldType === "link" && !isTableLive(db, field.targetTableId)) {
+  if (isLinkField(field) && !isTableLive(db, field.targetTableId)) {
     throw new UnknownIdError("table", field.targetTableId, path);
   }
 };
@@ -81,12 +81,12 @@ const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   const columns = [
     sql`${idColumn} INTEGER PRIMARY KEY AUTOINCREMENT`,
     sql`${versionColumn} INTEGER`,
-    ...op.fields.flatMap((f) => (f.fieldType === "link" ? [] : [quote(f.name)])),
+    ...op.fields.filter(isColumnField).map((f) => quote(f.name)),
   ];
   db.run(sql`CREATE TABLE ${quote(op.name)} (${joinSql(columns)})`);
   for (const [index, field] of op.fields.entries()) {
     const fieldId = fieldIds[index];
-    if (field.fieldType === "link" && fieldId !== undefined) createLinkTable(db, fieldId);
+    if (isLinkField(field) && fieldId !== undefined) createLinkTable(db, fieldId);
   }
   return {
     result: createTableResult.parse({ tableId, fieldIds }),
@@ -102,7 +102,7 @@ const addField = (db: Sqlite, op: SchemaOperationOf<"addField">) => {
   if (isFieldNameTaken(db, table.id, op.name)) throw nameTakenError(op.name, "Field of the Table");
   requireLiveTarget(db, op, ["targetTableId"]);
   const fieldId = insertField(db, table.id, op);
-  if (op.fieldType === "link") createLinkTable(db, fieldId);
+  if (isLinkField(op)) createLinkTable(db, fieldId);
   else db.run(sql`ALTER TABLE ${quote(table.name)} ADD COLUMN ${quote(op.name)}`);
   return {
     result: addFieldResult.parse({ fieldId }),
