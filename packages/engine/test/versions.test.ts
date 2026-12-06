@@ -10,6 +10,7 @@ import {
   notesTable,
   rejectionOf,
   untyped,
+  versionAt,
   withNotes,
   withTempFile,
 } from "./support.ts";
@@ -19,10 +20,10 @@ describe("Record Versions", () => {
     withNotes((notes) => {
       const created = notes.apply({ type: "createRecord", values: { title: "a" } });
 
-      expect(created.result.version).toBe(created.seq);
+      expect(created.result.version).toBe(versionAt(created.seq));
       expect(notes.read(created.result.recordId)).toEqual({
         id: created.result.recordId,
-        version: created.seq,
+        version: versionAt(created.seq),
         title: "a",
         body: null,
       });
@@ -41,10 +42,10 @@ describe("Record Versions", () => {
         values: { body: "b" },
       });
 
-      expect(updated.result).toEqual({ version: updated.seq });
+      expect(updated.result).toEqual({ version: versionAt(updated.seq) });
       expect(notes.read(recordId)).toEqual({
         id: recordId,
-        version: updated.seq,
+        version: versionAt(updated.seq),
         title: "a",
         body: "b",
       });
@@ -64,7 +65,7 @@ describe("Record Versions", () => {
             const current = notes.apply({
               type: "updateRecord",
               recordId,
-              expectedVersion: seq.parse(2),
+              expectedVersion: versionAt(2),
               values: { title: "b" },
             });
             expect(current.seq).toBe(seq.parse(3));
@@ -74,14 +75,14 @@ describe("Record Versions", () => {
               notes.apply({
                 type: "updateRecord",
                 recordId,
-                expectedVersion: seq.parse(stale),
+                expectedVersion: versionAt(stale),
                 values: { title: "lost" },
               }),
             );
 
             expect(error).toBeInstanceOf(ConflictError);
             expect(error).toMatchObject({
-              conflict: { reason: "version", recordId, version: current.seq },
+              conflict: { reason: "version", recordId, version: versionAt(current.seq) },
               path: [],
             });
             expect(notes.read(recordId)).toEqual(before);
@@ -115,10 +116,13 @@ describe("Record Versions", () => {
         ],
       });
 
-      expect(batch.result).toEqual([{ version: batch.seq }, { version: batch.seq }]);
+      expect(batch.result).toEqual([
+        { version: versionAt(batch.seq) },
+        { version: versionAt(batch.seq) },
+      ]);
       expect(notes.read(recordId)).toEqual({
         id: recordId,
-        version: batch.seq,
+        version: versionAt(batch.seq),
         title: "a",
         body: "b",
       });
@@ -129,7 +133,7 @@ describe("Record Versions", () => {
   test("a batch stating a Version the batch produced is refused at that Operation", () => {
     withNotes((notes) => {
       const { recordId, version } = notes.apply({ type: "createRecord", values: {} }).result;
-      const next = seq.parse(version + 1);
+      const next = versionAt(version + 1);
 
       const error = rejectionOf(() =>
         notes.apply({
@@ -165,7 +169,7 @@ describe("Record Versions", () => {
                 {
                   type: "updateRecord",
                   recordId: created,
-                  expectedVersion: seq.parse(stated),
+                  expectedVersion: versionAt(stated),
                   values: { title: "b" },
                 },
               ],
@@ -196,10 +200,10 @@ describe("Record Versions", () => {
       });
 
       const undone = doc.apply({ type: "undo", seq: updated.seq });
-      expect(notes.read(recordId)).toMatchObject({ version: created.seq, title: "a" });
+      expect(notes.read(recordId)).toMatchObject({ version: versionAt(created.seq), title: "a" });
 
       doc.apply({ type: "undo", seq: undone.seq });
-      expect(notes.read(recordId)).toMatchObject({ version: updated.seq, title: "b" });
+      expect(notes.read(recordId)).toMatchObject({ version: versionAt(updated.seq), title: "b" });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -215,7 +219,7 @@ describe("Record Versions", () => {
         values: {},
       });
 
-      expect(notes.read(recordId).version).toBe(updated.seq);
+      expect(notes.read(recordId).version).toBe(versionAt(updated.seq));
       expect(rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }))).toMatchObject({
         conflict: { reason: "undo", seq: updated.seq },
       });
@@ -228,7 +232,9 @@ describe("Record Versions", () => {
       const undone = doc.apply({ type: "undo", seq: created.seq });
       doc.apply({ type: "undo", seq: undone.seq });
 
-      expect(notes.read(created.result.recordId)).toMatchObject({ version: created.seq });
+      expect(notes.read(created.result.recordId)).toMatchObject({
+        version: versionAt(created.seq),
+      });
     });
   });
 
@@ -249,7 +255,7 @@ describe("Record Versions", () => {
       doc.apply({ type: "undo", seq: undone.seq });
       expect(notes.read(recordId)).toEqual({
         id: recordId,
-        version: batch.seq,
+        version: versionAt(batch.seq),
         title: "b",
         body: null,
       });
@@ -331,7 +337,7 @@ describe("checkInvariants() detects a wrong Version", () => {
           notes.apply({
             type: "updateRecord",
             recordId: id,
-            expectedVersion: seq.parse(999),
+            expectedVersion: versionAt(999),
             values: { title: "x" },
           }),
         );

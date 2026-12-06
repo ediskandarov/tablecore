@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 
-import type { Name } from "@tablecore/schema";
+import type { EngineColumn, Name } from "@tablecore/schema";
 
 export type SqlValue = string | number | bigint | Uint8Array | null;
 
@@ -26,7 +26,7 @@ export const openSqlite = (path: string): Sqlite => {
   };
 };
 
-type EngineIdentifier = "id" | "version" | `_${string}`;
+type EngineIdentifier = EngineColumn | `_${string}`;
 
 export const quote = (identifier: Name | EngineIdentifier) =>
   `"${identifier.replaceAll('"', '""')}"`;

@@ -1,4 +1,5 @@
 import {
+  type Applied,
   type ApplyOptions,
   createRecord,
   type CreateRecordInput,
@@ -19,16 +20,24 @@ import {
   type UpdateRecordInput,
   type UpdateRecordResult,
   updateRecordResult,
+  type Version,
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { storedValue, type StoredValues } from "./actions.ts";
+import { type Changed, type RecordChange, storedValue, type StoredValues } from "./actions.ts";
 import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
-import { type Applied, type Changed, changedOneOrBatch, journaled } from "./journal.ts";
+import { changedOneOrBatch, journaled } from "./journal.ts";
 import { findTable } from "./metadata.ts";
-import { idColumn, insertRecord, replaceValues, setVersion, versionOf } from "./records.ts";
+import {
+  idColumn,
+  insertRecord,
+  replaceValues,
+  setVersion,
+  versionAt,
+  versionOf,
+} from "./records.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
@@ -76,43 +85,47 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   const runRecordOperation = (
     seq: Seq,
     table: TableMetadata,
-    versionsBefore: Map<RecordId, Seq>,
+    versionsBefore: Map<RecordId, Version>,
     op: TableRecordOperation,
-  ): Changed<CreateRecordResult | UpdateRecordResult> => {
+  ): Changed<CreateRecordResult | UpdateRecordResult, RecordChange> => {
     const values = writtenValues(table, op.values);
+    const written = versionAt(seq);
     switch (op.type) {
       case "createRecord": {
-        const recordId = insertRecord(db, table, seq, values);
+        const recordId = insertRecord(db, table, written, values);
         return {
-          result: createRecordResult.parse({ recordId, version: seq }),
+          result: createRecordResult.parse({ recordId, version: written }),
           change: {
-            inverse: { type: "deleteRecord", tableId: table.id, recordId, expectedVersion: seq },
-            touches: [],
+            inverse: {
+              type: "deleteRecord",
+              tableId: table.id,
+              recordId,
+              expectedVersion: written,
+            },
           },
         };
       }
       case "updateRecord": {
         const version = versionOf(db, table, op.recordId);
         const before = versionsBefore.get(op.recordId) ?? version;
-        const hadVersionBefore = before < seq;
+        const hadVersionBefore = before < written;
         if (!hadVersionBefore || op.expectedVersion !== before) {
           throw new ConflictError({ reason: "version", recordId: op.recordId, version: before });
         }
         versionsBefore.set(op.recordId, before);
         const old = replaceValues(db, table, op.recordId, values);
-        setVersion(db, table, op.recordId, seq);
+        setVersion(db, table, op.recordId, written);
         return {
-          result: updateRecordResult.parse({ version: seq }),
+          result: updateRecordResult.parse({ version: written }),
           change: {
             inverse: {
               type: "writeValues",
               tableId: table.id,
               recordId: op.recordId,
-              expectedVersion: seq,
+              expectedVersion: written,
               version,
               values: old,
             },
-            touches: [],
           },
         };
       }
@@ -127,7 +140,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   function apply(input: unknown, options?: ApplyOptions) {
     const { seq, result } = journaled(db, options, (appended) => {
       const table = current();
-      const versionsBefore = new Map<RecordId, Seq>();
+      const versionsBefore = new Map<RecordId, Version>();
       return changedOneOrBatch(
         applyOneOrBatch(input, recordOperationOf(table), (op) =>
           runRecordOperation(appended, table, versionsBefore, op),

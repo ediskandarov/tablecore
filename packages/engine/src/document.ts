@@ -16,6 +16,7 @@ import type {
   RenameFieldResult,
   RenameTableInput,
   RenameTableResult,
+  Revised,
   SchemaBatchInput,
   SchemaBatchResult,
   SchemaOperationInput,
@@ -23,20 +24,20 @@ import type {
   UndoInput,
   UndoResult,
 } from "@tablecore/schema";
-import { pruneOptions, undo as undoOperation } from "@tablecore/schema";
+import { pruneOptions, schemaOperation, undo as undoOperation } from "@tablecore/schema";
 
-import { hasType } from "./batch.ts";
+import { applyOneOrBatch, hasType } from "./batch.ts";
 import { checkInvariants, type Violation } from "./invariants.ts";
 import {
+  changedOneOrBatch,
   createJournal,
   currentRevision,
   journaled,
   pruneJournal,
-  type Revised,
   softDeletesOutsideJournal,
 } from "./journal.ts";
 import { createMetadata, listTables, removeSoftDeletes } from "./metadata.ts";
-import { applySchemaOperation } from "./schemaOperations.ts";
+import { runSchemaOperation } from "./schemaOperations.ts";
 import { openSqlite } from "./sqlite.ts";
 import { openTable, type Table } from "./table.ts";
 import { undo } from "./undo.ts";
@@ -85,7 +86,11 @@ export const openDocument = (path: string): Document => {
   function apply(input: unknown, options?: ApplyOptions) {
     return hasType(input, "undo")
       ? journaled(db, options, (undoSeq) => undo(db, undoSeq, undoOperation.parse(input).seq))
-      : applySchemaOperation(db, input, options);
+      : journaled(db, options, (seq) =>
+          changedOneOrBatch(
+            applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, seq, op)),
+          ),
+        );
   }
 
   return {

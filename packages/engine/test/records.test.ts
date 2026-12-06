@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
 import { UnknownIdError } from "@tablecore/engine";
-import { recordId, seq, tableId } from "@tablecore/schema";
+import { recordId, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { untyped, wellFormedText, withNotes } from "./support.ts";
+import { untyped, versionAt, wellFormedText, withNotes } from "./support.ts";
 
 const rejection = (attempt: () => unknown) => {
   try {
@@ -33,7 +33,7 @@ describe("records", () => {
 
           expect(table.read(result.recordId)).toEqual({
             id: result.recordId,
-            version: updated.seq,
+            version: versionAt(updated.seq),
             title: newTitle,
             body,
           });
@@ -89,7 +89,7 @@ describe("records", () => {
         table.apply({
           type: "updateRecord",
           recordId: recordId.parse(999),
-          expectedVersion: seq.parse(1),
+          expectedVersion: versionAt(1),
           values: { title: "x" },
         }),
       );

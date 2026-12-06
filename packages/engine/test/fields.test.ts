@@ -5,7 +5,7 @@ import { fieldType, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { wellFormedText, withNotes } from "./support.ts";
+import { versionAt, wellFormedText, withNotes } from "./support.ts";
 
 const valueOf = {
   text: wellFormedText,
@@ -113,14 +113,14 @@ describe("addField", () => {
 
           expect(table.read(created.result.recordId)).toEqual({
             id: created.result.recordId,
-            version: created.seq,
+            version: versionAt(created.seq),
             title: null,
             body: null,
             added: first,
           });
           expect(table.read(old.result.recordId)).toEqual({
             id: old.result.recordId,
-            version: updated.seq,
+            version: versionAt(updated.seq),
             title: "old",
             body: null,
             added: second,

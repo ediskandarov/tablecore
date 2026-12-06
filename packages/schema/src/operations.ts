@@ -1,18 +1,11 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
-import {
-  type FieldId,
-  fieldId,
-  recordId,
-  type Revision,
-  revision,
-  type Seq,
-  seq,
-  tableId,
-} from "./ids.ts";
+import { type FieldId, fieldId, recordId, type Seq, seq, tableId } from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
 import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
+import { type Revision, revision } from "./revision.ts";
+import { type Version, version } from "./version.ts";
 
 type InputWith<S extends z.ZodType, T extends object> = Omit<z.input<S>, keyof T> & Readonly<T>;
 
@@ -176,7 +169,7 @@ export const createRecord = z.strictObject({ type: z.literal("createRecord"), va
 export const updateRecord = z.strictObject({
   type: z.literal("updateRecord"),
   recordId,
-  expectedVersion: seq,
+  expectedVersion: version,
   values,
 });
 
@@ -187,14 +180,14 @@ export type CreateRecordInput<F extends FieldShapes = FieldShapes> = InputWith<
 
 export type UpdateRecordInput<F extends FieldShapes = FieldShapes> = InputWith<
   typeof updateRecord,
-  { recordId: z.output<typeof recordId>; expectedVersion: Seq; values: ValuesOf<F> }
+  { recordId: z.output<typeof recordId>; expectedVersion: Version; values: ValuesOf<F> }
 >;
 
-export const createRecordResult = z.strictObject({ recordId, version: seq });
+export const createRecordResult = z.strictObject({ recordId, version });
 
 export type CreateRecordResult = z.output<typeof createRecordResult>;
 
-export const updateRecordResult = z.strictObject({ version: seq });
+export const updateRecordResult = z.strictObject({ version });
 
 export type UpdateRecordResult = z.output<typeof updateRecordResult>;
 
@@ -238,3 +231,15 @@ export type PruneOptions = z.input<typeof pruneOptions>;
 export const applyOptions = z.strictObject({ expectedRevision: revision.optional() });
 
 export type ApplyOptions = InputWith<typeof applyOptions, { expectedRevision?: Revision }>;
+
+type WithResult<S extends z.ZodType, R> = {
+  [K in keyof z.output<S>]: K extends "result" ? R : z.output<S>[K];
+};
+
+export const applied = z.strictObject({ seq, result: z.unknown() });
+
+export type Applied<R> = WithResult<typeof applied, R>;
+
+export const revised = applied.extend({ revision });
+
+export type Revised<R> = WithResult<typeof revised, R>;

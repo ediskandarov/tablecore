@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
-import { fieldId, revision, tableId } from "./ids.ts";
+import { fieldId, tableId } from "./ids.ts";
 import { label, name } from "./names.ts";
+import { revision } from "./revision.ts";
 
 export const fieldMetadata = z.strictObject({ id: fieldId, name, label, fieldType });
 

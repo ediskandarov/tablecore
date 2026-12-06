@@ -199,21 +199,21 @@ describe("checkInvariants() detects a broken seq order or a wrong Revision", () 
 
   test("an entry whose Revision does not follow the one before it", () => {
     expect(withRecordAndUndo(`UPDATE _journal SET revision = 5 WHERE seq = 2`)).toEqual<unknown>([
-      { invariant: "revision", seq: 2, expected: 1, found: 5 },
-      { invariant: "revision", seq: 3, expected: 5, found: 1 },
+      { invariant: "revision", problem: "entry", seq: 2, expected: 1, found: 5 },
+      { invariant: "revision", problem: "entry", seq: 3, expected: 5, found: 1 },
     ]);
   });
 
   test("a schema entry that did not add 1", () => {
     expect(withRecordAndUndo(`UPDATE _journal SET revision = 0 WHERE seq = 1`)).toEqual<unknown>([
-      { invariant: "revision", seq: 1, expected: 1, found: 0 },
-      { invariant: "revision", seq: 2, expected: 0, found: 1 },
+      { invariant: "revision", problem: "entry", seq: 1, expected: 1, found: 0 },
+      { invariant: "revision", problem: "entry", seq: 2, expected: 0, found: 1 },
     ]);
   });
 
   test("a Document Revision other than the last entry's", () => {
     expect(withRecordAndUndo(`UPDATE _document SET revision = 7`)).toEqual<unknown>([
-      { invariant: "revision", seq: null, expected: 1, found: 7 },
+      { invariant: "revision", problem: "document", expected: 1, found: 7 },
     ]);
   });
 

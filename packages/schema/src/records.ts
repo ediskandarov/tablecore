@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 import { type FieldType, fieldValue } from "./fieldValue.ts";
-import { type RecordId, recordId, type Seq, seq, type tableId } from "./ids.ts";
+import { type RecordId, recordId, type tableId } from "./ids.ts";
+import { type Version, version } from "./version.ts";
 
 export type FieldShape = { readonly name: string; readonly fieldType: FieldType };
 
@@ -28,7 +29,7 @@ export const valuesSchemaOf = <const F extends FieldShapes>(fields: F) =>
   ) as ValuesSchema<F>;
 
 export const recordSchemaOf = <const F extends FieldShapes>(fields: F) =>
-  valuesSchemaOf(fields).extend({ id: recordId, version: seq });
+  valuesSchemaOf(fields).extend({ id: recordId, version });
 
 export type RecordSchema<F extends FieldShapes = FieldShapes> = ReturnType<
   typeof recordSchemaOf<F>
@@ -37,7 +38,7 @@ export type RecordSchema<F extends FieldShapes = FieldShapes> = ReturnType<
 type Flat<T> = { [K in keyof T]: T[K] } & {};
 
 export type RecordOf<F extends FieldShapes = FieldShapes> = Flat<
-  { id: RecordId; version: Seq } & z.output<ValuesSchema<F>>
+  { id: RecordId; version: Version } & z.output<ValuesSchema<F>>
 >;
 
 export type ValuesOf<F extends FieldShapes = FieldShapes> = Partial<z.input<ValuesSchema<F>>>;

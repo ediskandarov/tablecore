@@ -5,7 +5,7 @@ import { type CreateTableResult, recordId, type Seq, seq } from "@tablecore/sche
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { notesTable, untyped } from "./support.ts";
+import { notesTable, untyped, versionAt } from "./support.ts";
 
 const unknownId = 999;
 
@@ -137,7 +137,7 @@ const versionOf = (table: Table<typeof notesTable.fields>, id: number) => {
   try {
     return table.read(recordId.parse(id)).version;
   } catch (error) {
-    if (error instanceof UnknownIdError) return seq.parse(1);
+    if (error instanceof UnknownIdError) return versionAt(1);
     throw error;
   }
 };
@@ -226,7 +226,7 @@ describe("Record batch", () => {
                   const read = batchTable.read(id);
                   expect(withoutVersion(read)).toEqual(withoutVersion(oneByOneTable.read(id)));
                   expect(read.version).toBe(
-                    changed.has(id) ? applied.seq : versionOf(oneByOneTable, id),
+                    changed.has(id) ? versionAt(applied.seq) : versionOf(oneByOneTable, id),
                   );
                 }
               }

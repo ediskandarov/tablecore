@@ -11,6 +11,7 @@ import {
   type Seq,
   type TableId,
   tableId,
+  type Version,
 } from "@tablecore/schema";
 
 import { withNotes } from "./support.ts";
@@ -42,11 +43,11 @@ describe("end-to-end types", () => {
         type: "createRecord",
         values: { title: "a", estimate: 1, done: false, due: "2026-01-01" },
       });
-      expectTypeOf(created.result).toEqualTypeOf<{ recordId: RecordId; version: Seq }>();
+      expectTypeOf(created.result).toEqualTypeOf<{ recordId: RecordId; version: Version }>();
 
       expectTypeOf(table.read(created.result.recordId)).toEqualTypeOf<{
         id: RecordId;
-        version: Seq;
+        version: Version;
         title: string | null;
         estimate: number | null;
         done: boolean | null;
@@ -224,7 +225,7 @@ describe("end-to-end types", () => {
         ],
       });
       expectTypeOf(created.result).toEqualTypeOf<
-        [{ recordId: RecordId; version: Seq }, { version: Seq }]
+        [{ recordId: RecordId; version: Version }, { version: Version }]
       >();
 
       compileOnly(() => {
@@ -280,19 +281,22 @@ describe("end-to-end types", () => {
 
   test("updateRecord requires the Version it was based on, and returns the new one", () => {
     withNotes((table) => {
-      const { recordId, version } = table.apply({ type: "createRecord", values: {} }).result;
+      const created = table.apply({ type: "createRecord", values: {} });
+      const { recordId, version } = created.result;
 
       expectTypeOf(
         table.apply({ type: "updateRecord", recordId, expectedVersion: version, values: {} }),
-      ).toEqualTypeOf<{ seq: Seq; result: { version: Seq } }>();
-      expectTypeOf(table.read(recordId).version).toEqualTypeOf<Seq>();
-      expectTypeOf(table.recordSchema().shape.version.parse(1)).toEqualTypeOf<Seq>();
+      ).toEqualTypeOf<{ seq: Seq; result: { version: Version } }>();
+      expectTypeOf(table.read(recordId).version).toEqualTypeOf<Version>();
+      expectTypeOf(table.recordSchema().shape.version.parse(1)).toEqualTypeOf<Version>();
 
       compileOnly(() => {
         // @ts-expect-error updateRecord requires an expectedVersion
         table.apply({ type: "updateRecord", recordId, values: {} });
         // @ts-expect-error a plain number is not a Version
         table.apply({ type: "updateRecord", recordId, expectedVersion: 1, values: {} });
+        // @ts-expect-error a seq is not a Version
+        table.apply({ type: "updateRecord", recordId, expectedVersion: created.seq, values: {} });
         // @ts-expect-error a RecordId is not a Version
         table.apply({ type: "updateRecord", recordId, expectedVersion: recordId, values: {} });
         // @ts-expect-error createRecord takes no expectedVersion
@@ -321,7 +325,7 @@ describe("end-to-end types", () => {
       );
       expectTypeOf(created).toEqualTypeOf<{
         seq: Seq;
-        result: { recordId: RecordId; version: Seq };
+        result: { recordId: RecordId; version: Version };
       }>();
       doc.apply({ type: "undo", seq: created.seq }, { expectedRevision: renamed.revision });
       doc.apply(

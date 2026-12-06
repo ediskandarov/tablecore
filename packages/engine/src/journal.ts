@@ -1,21 +1,25 @@
 import {
   type ApplyOptions,
   applyOptions,
+  type Revised,
   type Revision,
   revision,
   type Seq,
   seq,
   type Touch,
-  touch,
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { type Action, action, isSchemaAction, sameTouch } from "./actions.ts";
+import { type Action, type Change, type Changed, sameTouch } from "./actions.ts";
+import { type Entry, entry, entryColumns } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
+import { isSchemaAction } from "./handlings.ts";
 import { listSoftDeletes } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
-export const journal = quote("_journal");
+const journalName = "_journal";
+
+const journal = quote(journalName);
 
 const document = quote("_document");
 
@@ -40,32 +44,10 @@ export const currentRevision = (db: Sqlite): Revision => {
   return revision.parse(row?.["revision"]);
 };
 
-export const revisionAfter = (before: number, inverse: readonly Action[]) =>
+export const revisionAfter = (before: Revision, inverse: readonly Action[]): Revision =>
   revision.parse(before + (inverse.some(isSchemaAction) ? 1 : 0));
 
-export type Change = { inverse: Action; touches: Touch[] };
-
-export type Changed<R> = { result: R; change: Change };
-
-export type Applied<R> = { seq: Seq; result: R };
-
-export type Revised<R> = { seq: Seq; revision: Revision; result: R };
-
-const json = <S extends z.ZodType>(schema: S) =>
-  z
-    .string()
-    .transform((text): unknown => JSON.parse(text))
-    .pipe(schema);
-
-const entry = z.object({
-  seq,
-  undoes: seq.nullable(),
-  revision,
-  inverse: json(z.array(action)),
-  touches: json(z.array(touch)),
-});
-
-export type Entry = z.output<typeof entry>;
+const touchesOf = (change: Change): Touch[] => ("touches" in change ? change.touches : []);
 
 const uniqueTouches = (touches: Touch[]) =>
   touches.filter((t, index) => touches.findIndex((other) => sameTouch(t, other)) === index);
@@ -91,7 +73,7 @@ export const journaled = <R>(
         undoes,
         after,
         JSON.stringify(inverse),
-        JSON.stringify(uniqueTouches(changes.flatMap(({ touches }) => touches))),
+        JSON.stringify(uniqueTouches(changes.flatMap(touchesOf))),
         appended,
       ],
     );
@@ -99,36 +81,34 @@ export const journaled = <R>(
     return { seq: appended, revision: after, result };
   });
 
-export const changedOneOrBatch = <R>(
-  changed: Changed<R> | Changed<R>[],
-): { result: R | R[]; changes: Change[] } =>
+export const changedOneOrBatch = <R, C extends Change>(
+  changed: Changed<R, C> | Changed<R, C>[],
+): { result: R | R[]; changes: C[] } =>
   Array.isArray(changed)
     ? { result: changed.map(({ result }) => result), changes: changed.map(({ change }) => change) }
     : { result: changed.result, changes: [changed.change] };
 
 export const findEntry = (db: Sqlite, target: Seq, before: Seq): Entry | undefined => {
-  const [row] = db.all(
-    `SELECT seq, undoes, revision, inverse, touches FROM ${journal} WHERE seq = ? AND seq < ?`,
-    [target, before],
-  );
+  const [row] = db.all(`SELECT ${entryColumns} FROM ${journal} WHERE seq = ? AND seq < ?`, [
+    target,
+    before,
+  ]);
   return row === undefined ? undefined : entry.parse(row);
 };
 
 export const entriesBetween = (db: Sqlite, after: Seq, before: Seq): Entry[] =>
   db
-    .all(
-      `SELECT seq, undoes, revision, inverse, touches FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`,
-      [after, before],
-    )
+    .all(`SELECT ${entryColumns} FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`, [
+      after,
+      before,
+    ])
     .map((row) => entry.parse(row));
 
 export const listEntries = (db: Sqlite): Entry[] =>
-  db
-    .all(`SELECT seq, undoes, revision, inverse, touches FROM ${journal} ORDER BY seq`)
-    .map((row) => entry.parse(row));
+  db.all(`SELECT ${entryColumns} FROM ${journal} ORDER BY seq`).map((row) => entry.parse(row));
 
 export const seqCounter = (db: Sqlite) => {
-  const [row] = db.all(`SELECT seq FROM sqlite_sequence WHERE name = '_journal'`);
+  const [row] = db.all(`SELECT seq FROM sqlite_sequence WHERE name = ?`, [journalName]);
   return z
     .int()
     .nonnegative()

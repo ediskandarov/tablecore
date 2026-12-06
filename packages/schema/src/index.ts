@@ -5,17 +5,8 @@ export {
   type FieldValue,
   type FieldValueInput,
 } from "./fieldValue.ts";
-export {
-  fieldId,
-  recordId,
-  revision,
-  seq,
-  tableId,
-  type FieldId,
-  type RecordId,
-  type Revision,
-  type Seq,
-} from "./ids.ts";
+export { conflict, type Conflict } from "./conflict.ts";
+export { fieldId, recordId, seq, tableId, type FieldId, type RecordId, type Seq } from "./ids.ts";
 export {
   documentSchema,
   fieldMetadata,
@@ -24,9 +15,19 @@ export {
   type FieldMetadata,
   type TableMetadata,
 } from "./metadata.ts";
-export { label, name, nameTaken, type Name } from "./names.ts";
+export {
+  engineColumns,
+  isEngineColumn,
+  label,
+  name,
+  nameTaken,
+  type EngineColumn,
+  type Name,
+} from "./names.ts";
 export {
   addField,
+  applied,
+  type Applied,
   addFieldResult,
   applyOptions,
   type ApplyOptions,
@@ -44,6 +45,8 @@ export {
   renameFieldResult,
   renameTable,
   renameTableResult,
+  revised,
+  type Revised,
   schemaOperation,
   updateRecord,
   updateRecordResult,
@@ -82,7 +85,9 @@ export {
   undo,
   undoResult,
 } from "./operations.ts";
+export { revision, type Revision } from "./revision.ts";
 export { touch, type Touch } from "./touches.ts";
+export { version, type Version } from "./version.ts";
 export {
   recordSchemaOf,
   type FieldShape,

@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type Document, openDocument, type Table } from "@tablecore/engine";
-import type { CreateTableInput, CreateTableResult, FieldInput } from "@tablecore/schema";
+import {
+  type CreateTableInput,
+  type CreateTableResult,
+  type FieldInput,
+  isEngineColumn,
+  version,
+} from "@tablecore/schema";
 import fc from "fast-check";
 
 export const notesTable = {
@@ -67,6 +73,8 @@ export const corruptDocument = <const F extends readonly FieldInput[]>(
     }
   });
 
+export const versionAt = (seq: number) => version.parse(seq);
+
 export const untyped = (target: { apply(op: unknown, options?: unknown): unknown }) => target;
 
 export const untypedPrune = (target: { prune(options: unknown): void }) => target;
@@ -106,7 +114,7 @@ export const validName = fc.oneof(
   fc
     .tuple(nameHead, fc.string({ unit: nameTail, maxLength: 63 }))
     .map(([head, tail]) => head + tail)
-    .filter((name) => !["id", "version"].includes(name) && !name.startsWith("sqlite_")),
+    .filter((name) => !isEngineColumn(name) && !name.startsWith("sqlite_")),
   fc.constantFrom("select", "table", "order", "group", "sqlite", "ids", "id_", "x".repeat(64)),
 );
 

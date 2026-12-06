@@ -3,7 +3,14 @@ import { describe, expect, test } from "bun:test";
 import { UnknownIdError } from "@tablecore/engine";
 import { ZodError } from "zod";
 
-import { corruptDocument, notesTable, rejectionOf, untypedPrune, withNotes } from "./support.ts";
+import {
+  corruptDocument,
+  notesTable,
+  rejectionOf,
+  untypedPrune,
+  versionAt,
+  withNotes,
+} from "./support.ts";
 
 describe("prune", () => {
   test("keeps the latest entries: a dropped one can no longer be undone, a kept one can", () => {
@@ -21,7 +28,7 @@ describe("prune", () => {
       const kept = notes.apply({
         type: "updateRecord",
         recordId,
-        expectedVersion: dropped.seq,
+        expectedVersion: versionAt(dropped.seq),
         values: { body: "c" },
       });
 
@@ -34,7 +41,7 @@ describe("prune", () => {
       doc.apply({ type: "undo", seq: kept.seq });
       expect(notes.read(recordId)).toEqual({
         id: recordId,
-        version: dropped.seq,
+        version: versionAt(dropped.seq),
         title: "b",
         body: null,
       });

@@ -1,19 +1,24 @@
 import {
+  engineColumns,
   fieldId,
   type FieldMetadata,
+  isEngineColumn,
   type Name,
   recordId,
+  type Revision,
+  revision,
   seq,
   type TableId,
   tableId,
   type TableMetadata,
+  version,
 } from "@tablecore/schema";
 import { z } from "zod";
 
 import { codecs, storageClass } from "./codecs.ts";
+import type { Entry } from "./entry.ts";
 import {
   currentRevision,
-  type Entry,
   listEntries,
   revisionAfter,
   seqCounter,
@@ -87,7 +92,7 @@ const versionViolation = z.strictObject({
   invariant: z.literal("version"),
   tableId,
   recordId,
-  version: seq,
+  version,
 });
 
 const seqViolation = z.strictObject({
@@ -96,12 +101,23 @@ const seqViolation = z.strictObject({
   seq,
 });
 
-const revisionViolation = z.strictObject({
-  invariant: z.literal("revision"),
-  seq: seq.nullable(),
-  expected: z.int(),
-  found: z.int(),
-});
+const revisionInvariant = z.literal("revision");
+
+const revisionViolation = z.discriminatedUnion("problem", [
+  z.strictObject({
+    invariant: revisionInvariant,
+    problem: z.literal("entry"),
+    seq,
+    expected: revision,
+    found: revision,
+  }),
+  z.strictObject({
+    invariant: revisionInvariant,
+    problem: z.literal("document"),
+    expected: revision,
+    found: revision,
+  }),
+]);
 
 export const violation = z.discriminatedUnion("invariant", [
   storageClassViolation,
@@ -114,8 +130,6 @@ export const violation = z.discriminatedUnion("invariant", [
 ]);
 
 export type Violation = z.output<typeof violation>;
-
-const engineColumns: readonly string[] = ["id", "version"];
 
 const engineTables = new Set(["_tables", "_fields", "_journal", "_document"]);
 
@@ -190,7 +204,7 @@ const checkTable = (db: Sqlite, table: SqlTable, checkVersions: VersionCheck): V
       column: name,
     })),
     ...sqlColumns
-      .filter((column) => !engineColumns.includes(column.name) && column.type !== "")
+      .filter((column) => !isEngineColumn(column.name) && column.type !== "")
       .map((column): Violation => ({
         invariant: "physicalSchema",
         problem: "declaredType",
@@ -259,17 +273,19 @@ const checkSeq = (counter: number, { seq, undoes }: Entry): Violation[] => {
 
 const checkRevisionStep = (
   { seq, revision, inverse }: Entry,
-  before: number | undefined,
+  before: Revision | undefined,
 ): Violation[] => {
   if (before === undefined) return [];
   const expected = revisionAfter(before, inverse);
-  return expected === revision ? [] : [{ invariant: "revision", seq, expected, found: revision }];
+  return expected === revision
+    ? []
+    : [{ invariant: "revision", problem: "entry", seq, expected, found: revision }];
 };
 
-const checkDocumentRevision = (last: Entry | undefined, found: number): Violation[] =>
+const checkDocumentRevision = (last: Entry | undefined, found: Revision): Violation[] =>
   last === undefined || last.revision === found
     ? []
-    : [{ invariant: "revision", seq: null, expected: last.revision, found }];
+    : [{ invariant: "revision", problem: "document", expected: last.revision, found }];
 
 const checkJournal = (db: Sqlite): Violation[] => {
   const entries = listEntries(db);
@@ -277,7 +293,7 @@ const checkJournal = (db: Sqlite): Violation[] => {
   return [
     ...entries.flatMap((entry) => checkSeq(counter, entry)),
     ...entries.flatMap((entry, index) =>
-      checkRevisionStep(entry, entry.seq === 1 ? 0 : entries[index - 1]?.revision),
+      checkRevisionStep(entry, entry.seq === 1 ? revision.parse(0) : entries[index - 1]?.revision),
     ),
     ...checkDocumentRevision(entries.at(-1), currentRevision(db)),
   ];

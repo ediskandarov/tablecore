@@ -1,4 +1,6 @@
 import {
+  type EngineColumn,
+  engineColumns,
   type FieldMetadata,
   type FieldShapes,
   type Name,
@@ -10,11 +12,10 @@ import { z } from "zod";
 import { codecs } from "./codecs.ts";
 import { quote, type SqlRow } from "./sqlite.ts";
 
-type RowColumn = { name: Name | "id" | "version"; decode: z.ZodType };
+type RowColumn = { name: Name | EngineColumn; decode: z.ZodType };
 
 const rowColumnsOf = (fields: readonly FieldMetadata[]): RowColumn[] => [
-  { name: "id", decode: z.unknown() },
-  { name: "version", decode: z.unknown() },
+  ...engineColumns.map((name) => ({ name, decode: z.unknown() })),
   ...fields.map(({ name, fieldType }) => ({ name, decode: codecs[fieldType].decode.nullable() })),
 ];
 

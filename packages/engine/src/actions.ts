@@ -6,10 +6,10 @@ import {
   name,
   type RecordId,
   recordId,
-  seq,
   type TableId,
   tableId,
   type Touch,
+  version,
 } from "@tablecore/schema";
 import { z } from "zod";
 
@@ -30,16 +30,16 @@ export const action = z.discriminatedUnion("type", [
     type: z.literal("writeValues"),
     tableId,
     recordId,
-    expectedVersion: seq,
-    version: seq,
+    expectedVersion: version,
+    version,
     values: storedValues,
   }),
-  z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId, expectedVersion: seq }),
+  z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId, expectedVersion: version }),
   z.strictObject({
     type: z.literal("insertRecord"),
     tableId,
     recordId,
-    version: seq,
+    version,
     values: storedValues,
   }),
 ]);
@@ -48,9 +48,15 @@ export type Action = z.output<typeof action>;
 
 export type ActionOf<T extends Action["type"]> = Extract<Action, { type: T }>;
 
-const recordActions = new Set<Action["type"]>(["writeValues", "deleteRecord", "insertRecord"]);
+export type SchemaChange = { inverse: Action; touches: Touch[] };
 
-export const isSchemaAction = ({ type }: Action) => !recordActions.has(type);
+export type RecordChange = { inverse: Action };
+
+export type Change = SchemaChange | RecordChange;
+
+export type Changed<R, C extends Change = Change> = { result: R; change: C };
+
+export type RecordRef = { tableId: TableId; recordId: RecordId };
 
 export const touched = {
   table: (tableId: TableId, name?: Name): Touch[] => [
@@ -61,13 +67,13 @@ export const touched = {
     { kind: "field", tableId, fieldId },
     ...(name === undefined ? [] : [{ kind: "fieldName", tableId, name } as const]),
   ],
-  record: (tableId: TableId, recordId: RecordId): Touch => ({ kind: "record", tableId, recordId }),
+  record: ({ tableId, recordId }: RecordRef): Touch[] => [{ kind: "record", tableId, recordId }],
 };
 
 export type Requirement = Extract<Touch, { kind: "table" | "field" }>;
 
-const keyOf = (touch: Touch) =>
-  JSON.stringify(Object.entries(touch).toSorted(([a], [b]) => a.localeCompare(b)));
+export const keyOf = (value: Touch | RecordRef) =>
+  JSON.stringify(Object.entries(value).toSorted(([a], [b]) => a.localeCompare(b)));
 
 export const sameTouch = (a: Touch, b: Touch) => keyOf(a) === keyOf(b);
 
