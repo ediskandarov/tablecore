@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 
-import type { Seq, TableId, Touch, Version } from "@tablecore/schema";
+import {
+  type FieldMetadata,
+  recordId,
+  type Seq,
+  type TableId,
+  type TableMetadata,
+  type Touch,
+  type Version,
+} from "@tablecore/schema";
 
 import {
   type Action,
@@ -8,11 +16,25 @@ import {
   keyOf,
   type RecordRef,
   type Requirement,
+  sameTouch,
   touched,
 } from "./actions.ts";
 import type { Entry } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
-import { findTable } from "./metadata.ts";
+import {
+  isLinkField,
+  type LinkField,
+  type LinkOwner,
+  missingTargets,
+  storedLinks,
+} from "./links.ts";
+import {
+  findDeletedField,
+  findDeletedTable,
+  findTable,
+  linkFieldsInto,
+  liveTable,
+} from "./metadata.ts";
 import {
   deleteRow,
   findVersion,
@@ -86,13 +108,74 @@ const containerConflict = ({ db, target }: Undoing, tableId: TableId) => {
   });
 };
 
+const goneRecordsConflict = (later: Entry[], gone: RecordRef[]) => {
+  for (const { seq, inverse } of later) {
+    const removed = gone.filter((record) => inverse.some(changes(record)));
+    if (removed.length > 0)
+      return new ConflictError({ reason: "undo", seq, touched: removed.flatMap(touched.record) });
+  }
+  assert.fail("a later entry in effect removed the linked Records");
+};
+
+const targetConflict = ({ db, later }: Undoing, field: LinkField) => {
+  const tableId = field.targetTableId;
+  const target = liveTable(db, tableId);
+  if (target === undefined) {
+    const touch = { kind: "table", tableId } as const;
+    const remover = later.find(({ touches }) => touches.some((t) => sameTouch(t, touch)));
+    assert(remover !== undefined, `a later entry in effect removed Table ${tableId}`);
+    return new ConflictError({ reason: "undo", seq: remover.seq, touched: [touch] });
+  }
+  const gone = missingTargets(db, target, [
+    ...new Set(storedLinks(db, field.id).map(({ targetId }) => recordId.parse(targetId))),
+  ]);
+  if (gone.size === 0) return undefined;
+  return goneRecordsConflict(
+    later,
+    [...gone].map((id) => ({ tableId, recordId: id })),
+  );
+};
+
+const restoredLinksConflict = (undoing: Undoing, fields: FieldMetadata[]) => {
+  for (const field of fields.filter(isLinkField)) {
+    const refused = targetConflict(undoing, field);
+    if (refused !== undefined) return refused;
+  }
+  return undefined;
+};
+
+const linksOutOf = (table: TableMetadata) =>
+  table.fields.filter((field) => !isLinkField(field) || field.targetTableId !== table.id);
+
+const makesLive =
+  ({ tableId, field }: LinkOwner) =>
+  (action: Action) =>
+    (action.type === "deleteField" && action.fieldId === field.id) ||
+    (action.type === "deleteTable" && action.tableId === tableId);
+
+const linkedTableConflict = ({ db, later }: Undoing, tableId: TableId) => {
+  const linking = linkFieldsInto(db, tableId);
+  if (linking.length === 0) return undefined;
+  for (const { seq, inverse } of later) {
+    const enabled = linking.filter((owner) => inverse.some(makesLive(owner)));
+    if (enabled.length > 0)
+      return new ConflictError({
+        reason: "undo",
+        seq,
+        touched: enabled.flatMap(({ tableId: holder, field }) => touched.field(holder, field.id)),
+      });
+  }
+  assert.fail(`a later entry in effect made a Link Field into Table ${tableId} live`);
+};
+
 const handlings: { [T in Action["type"]]: Handling<T> } = {
   deleteTable: {
     kind: "schema",
     touches: ({ tableId }) => touched.table(tableId),
     covers: true,
     requirements: none,
-    conflict: (undoing, { tableId }) => containerConflict(undoing, tableId),
+    conflict: (undoing, { tableId }) =>
+      linkedTableConflict(undoing, tableId) ?? containerConflict(undoing, tableId),
     run: (db, undoSeq, { tableId }) => deleteTable(db, undoSeq, tableId).change.inverse,
   },
   restoreTable: {
@@ -100,7 +183,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId, name }) => touched.table(tableId, name),
     covers: false,
     requirements: none,
-    conflict: noConflict,
+    conflict: (undoing, { tableId }) =>
+      restoredLinksConflict(undoing, linksOutOf(findDeletedTable(undoing.db, tableId))),
     run: (db, _, { tableId }) => restoreTable(db, tableId).change.inverse,
   },
   renameTable: {
@@ -124,7 +208,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId, fieldId, name }) => touched.field(tableId, fieldId, name),
     covers: false,
     requirements: itsTable,
-    conflict: noConflict,
+    conflict: (undoing, { tableId, fieldId }) =>
+      restoredLinksConflict(undoing, [findDeletedField(undoing.db, tableId, fieldId)]),
     run: (db, _, { tableId, fieldId }) => restoreField(db, tableId, fieldId).change.inverse,
   },
   renameField: {

@@ -114,6 +114,12 @@ export const listLinkFields = (db: Sqlite) =>
       return isLinkField(field) ? [{ tableId: tableId.parse(table), field, live: live === 1 }] : [];
     });
 
+export const linkFieldsInto = (db: Sqlite, target: TableId) =>
+  listLinkFields(db).filter(
+    ({ tableId: holder, field, live }) =>
+      live && field.targetTableId === target && holder !== target,
+  );
+
 const liveFieldsOf = (db: Sqlite, table: TableId) => fieldsIn(db, table, "live");
 
 export const deletedFieldsOf = (db: Sqlite, table: TableId) => fieldsIn(db, table, "deleted");

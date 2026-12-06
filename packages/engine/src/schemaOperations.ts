@@ -30,6 +30,7 @@ import {
   isFieldNameTaken,
   isTableLive,
   isTableNameTaken,
+  linkFieldsInto,
   markFieldDeleted,
   markFieldRestored,
   markTableDeleted,
@@ -48,6 +49,21 @@ type FieldRename = Omit<SchemaOperationOf<"renameField">, "type">;
 
 const nameTakenError = (name: Name, owner: Parameters<typeof nameTaken>[2]) =>
   new ZodError([nameTaken(["name"], name, owner)]);
+
+const requireUnlinked = (db: Sqlite, table: TableId) => {
+  const linking = linkFieldsInto(db, table).map(
+    ({ tableId, field }) => `${findTable(db, tableId).name}.${field.name}`,
+  );
+  if (linking.length === 0) return;
+  throw new ZodError([
+    {
+      code: "custom",
+      path: ["tableId"],
+      message: `Link Fields of other Tables point at this Table: ${linking.join(", ")}`,
+      input: table,
+    },
+  ]);
+};
 
 const requireLiveTarget = (db: Sqlite, field: FieldInput, path: PropertyKey[]) => {
   if (field.fieldType === "link" && !isTableLive(db, field.targetTableId)) {
@@ -143,6 +159,7 @@ export const renameField = (db: Sqlite, op: FieldRename) => {
 
 export const deleteTable = (db: Sqlite, seq: Seq, tableId: TableId) => {
   const table = findTable(db, tableId);
+  requireUnlinked(db, table.id);
   markTableDeleted(db, table.id, seq);
   db.run(sql`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(deletedTableName(table.id))}`);
   return {
