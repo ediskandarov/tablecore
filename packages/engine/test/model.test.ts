@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type Document, openDocument, UnknownIdError } from "@tablecore/engine";
-import { type FieldId, type FieldType, fieldType, type TableId, tableId } from "@tablecore/schema";
+import {
+  type FieldId,
+  fieldId,
+  type FieldType,
+  fieldType,
+  type TableId,
+  tableId,
+} from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
@@ -28,6 +35,7 @@ const labelArb = fc.oneof(
 );
 const fieldTypeArb = fc.constantFrom(...fieldType.options);
 const targetArb = fc.option(fc.nat(), { freq: 6 });
+const renamedArb = <T>(arb: fc.Arbitrary<T>) => fc.option(arb, { freq: 2 });
 
 const invalidPaths = (tags: Record<string, Tagged>) =>
   Object.entries(tags).flatMap(([key, { valid }]) => (valid ? [] : [[key]]));
@@ -53,6 +61,21 @@ const resolveTable = (model: Model, target: number | null) =>
 
 const unknownTableId = (model: Model) =>
   tableId.parse(Math.max(0, ...model.tables.map(({ id }) => id)) + 1);
+
+const unknownFieldId = (model: Model) =>
+  fieldId.parse(
+    Math.max(0, ...model.tables.flatMap(({ fields }) => fields.map(({ id }) => id))) + 1,
+  );
+
+const renameOf = (name: Tagged | null, label: Tagged | null) => ({
+  ...(name === null ? {} : { name: name.value }),
+  ...(label === null ? {} : { label: label.value }),
+});
+
+const renameTags = (name: Tagged | null, label: Tagged | null) => ({
+  ...(name === null ? {} : { name }),
+  ...(label === null ? {} : { label }),
+});
 
 abstract class SchemaCommand implements fc.Command<Model, Real> {
   check = () => true;
@@ -149,6 +172,84 @@ class AddField extends SchemaCommand {
   }
 }
 
+class RenameTable extends SchemaCommand {
+  constructor(
+    readonly target: number | null,
+    readonly name: Tagged | null,
+    readonly label: Tagged | null,
+  ) {
+    super();
+  }
+
+  protected act(model: Model, real: Real) {
+    const table = resolveTable(model, this.target);
+    const op = {
+      type: "renameTable",
+      tableId: table?.id ?? unknownTableId(model),
+      ...renameOf(this.name, this.label),
+    } as const;
+    if (this.name === null && this.label === null) {
+      return expectZodError(() => real.doc.apply(op), [[]]);
+    }
+    const invalid = invalidPaths(renameTags(this.name, this.label));
+    if (invalid.length > 0) return expectZodError(() => real.doc.apply(op), invalid);
+    if (table === undefined) {
+      expect(() => real.doc.apply(op)).toThrow(UnknownIdError);
+      return;
+    }
+    if (model.tables.some((other) => other !== table && other.name === op.name)) {
+      return expectZodError(() => real.doc.apply(op), [["name"]]);
+    }
+    real.doc.apply(op);
+    table.name = op.name ?? table.name;
+    table.label = op.label ?? table.label;
+  }
+
+  toString() {
+    return `renameTable(${JSON.stringify([this.target, this.name, this.label])})`;
+  }
+}
+
+class RenameField extends SchemaCommand {
+  constructor(
+    readonly target: number | null,
+    readonly fieldTarget: number,
+    readonly name: Tagged | null,
+    readonly label: Tagged | null,
+  ) {
+    super();
+  }
+
+  protected act(model: Model, real: Real) {
+    const table = resolveTable(model, this.target);
+    const field = table?.fields[this.fieldTarget % Math.max(table.fields.length, 1)];
+    const op = {
+      type: "renameField",
+      fieldId: field?.id ?? unknownFieldId(model),
+      ...renameOf(this.name, this.label),
+    } as const;
+    if (this.name === null && this.label === null) {
+      return expectZodError(() => real.doc.apply(op), [[]]);
+    }
+    const invalid = invalidPaths(renameTags(this.name, this.label));
+    if (invalid.length > 0) return expectZodError(() => real.doc.apply(op), invalid);
+    if (table === undefined || field === undefined) {
+      expect(() => real.doc.apply(op)).toThrow(UnknownIdError);
+      return;
+    }
+    if (table.fields.some((other) => other !== field && other.name === op.name)) {
+      return expectZodError(() => real.doc.apply(op), [["name"]]);
+    }
+    real.doc.apply(op);
+    field.name = op.name ?? field.name;
+    field.label = op.label ?? field.label;
+  }
+
+  toString() {
+    return `renameField(${JSON.stringify([this.target, this.fieldTarget, this.name, this.label])})`;
+  }
+}
+
 class Reopen extends SchemaCommand {
   protected act(_: Model, real: Real) {
     real.doc.close();
@@ -176,6 +277,12 @@ const schemaCommands = [
   fc
     .tuple(targetArb, nameArb, labelArb, fieldTypeArb)
     .map(([target, name, label, type]) => new AddField(target, name, label, type)),
+  fc
+    .tuple(targetArb, renamedArb(nameArb), renamedArb(labelArb))
+    .map(([target, name, label]) => new RenameTable(target, name, label)),
+  fc
+    .tuple(targetArb, fc.nat(), renamedArb(nameArb), renamedArb(labelArb))
+    .map(([target, field, name, label]) => new RenameField(target, field, name, label)),
   fc.constant(new Reopen()),
 ];
 
