@@ -13,6 +13,7 @@ import {
 import { ZodError } from "zod";
 
 import { applyOneOrBatch } from "./batch.ts";
+import { journaled } from "./journal.ts";
 import {
   deletedColumnName,
   deletedTableName,
@@ -110,6 +111,4 @@ const runSchemaOperation = (db: Sqlite, op: SchemaOperation) => {
 };
 
 export const applySchemaOperation = (db: Sqlite, input: unknown) =>
-  db.transaction(() => ({
-    result: applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, op)),
-  }));
+  journaled(db, () => applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, op)));

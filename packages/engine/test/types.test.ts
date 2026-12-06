@@ -6,6 +6,7 @@ import {
   type Name,
   type RecordId,
   recordId,
+  type Seq,
   type TableId,
   tableId,
 } from "@tablecore/schema";
@@ -104,7 +105,7 @@ describe("end-to-end types", () => {
         fieldType: "date",
       } as const;
 
-      expectTypeOf(doc.apply(op)).toEqualTypeOf<{ result: { fieldId: FieldId } }>();
+      expectTypeOf(doc.apply(op)).toEqualTypeOf<{ seq: Seq; result: { fieldId: FieldId } }>();
 
       compileOnly(() => {
         // @ts-expect-error a plain number is not a TableId
@@ -129,10 +130,10 @@ describe("end-to-end types", () => {
 
       expectTypeOf(
         doc.apply({ type: "renameTable", tableId: described.id, label: "Memos" }),
-      ).toEqualTypeOf<{ result: Record<string, never> }>();
+      ).toEqualTypeOf<{ seq: Seq; result: Record<string, never> }>();
       expectTypeOf(
         doc.apply({ type: "renameField", fieldId: title.id, name: "headline" }),
-      ).toEqualTypeOf<{ result: Record<string, never> }>();
+      ).toEqualTypeOf<{ seq: Seq; result: Record<string, never> }>();
 
       compileOnly(() => {
         // @ts-expect-error a plain number is not a TableId
@@ -156,9 +157,11 @@ describe("end-to-end types", () => {
       if (described === undefined || field === undefined) throw new Error("notes is described");
 
       expectTypeOf(doc.apply({ type: "deleteField", fieldId: field.id })).toEqualTypeOf<{
+        seq: Seq;
         result: Record<string, never>;
       }>();
       expectTypeOf(doc.apply({ type: "deleteTable", tableId: described.id })).toEqualTypeOf<{
+        seq: Seq;
         result: Record<string, never>;
       }>();
 

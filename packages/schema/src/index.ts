@@ -5,7 +5,7 @@ export {
   type FieldValue,
   type FieldValueInput,
 } from "./fieldValue.ts";
-export { fieldId, recordId, tableId, type FieldId, type RecordId } from "./ids.ts";
+export { fieldId, recordId, seq, tableId, type FieldId, type RecordId, type Seq } from "./ids.ts";
 export {
   documentSchema,
   fieldMetadata,

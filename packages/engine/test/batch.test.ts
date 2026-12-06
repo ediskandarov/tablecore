@@ -100,6 +100,7 @@ describe("schema batch", () => {
               } else {
                 expect(batch).toEqual({
                   result: {
+                    seq: expect.any(Number),
                     result: oneByOne.results.map((r) => resultOf(r)),
                   },
                 });
@@ -171,7 +172,7 @@ describe("Record batch", () => {
                 expect(next).toBe(recordId.parse(3));
               } else {
                 const results = oneByOne.results.map((r) => resultOf(r));
-                expect(batch).toEqual({ result: { result: results } });
+                expect(batch).toEqual({ result: { seq: expect.any(Number), result: results } });
                 const created = results.flatMap((r) =>
                   typeof r === "object" && r !== null && "recordId" in r
                     ? [recordId.parse(r.recordId)]

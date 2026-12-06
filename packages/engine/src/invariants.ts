@@ -74,9 +74,9 @@ export const violation = z.discriminatedUnion("invariant", [
 
 export type Violation = z.output<typeof violation>;
 
-const metadataTables = new Set(["_tables", "_fields"]);
+const engineTables = new Set(["_tables", "_fields", "_journal"]);
 
-const isEngineTable = (name: string) => metadataTables.has(name) || name.startsWith("sqlite_");
+const isEngineTable = (name: string) => engineTables.has(name) || name.startsWith("sqlite_");
 
 const sqlTables = (db: Sqlite) =>
   db

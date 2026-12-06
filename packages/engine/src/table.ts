@@ -23,16 +23,17 @@ import { z } from "zod";
 import { applyOneOrBatch } from "./batch.ts";
 import { codecs, placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
+import { type Applied, journaled } from "./journal.ts";
 import { findTable } from "./metadata.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export type Table<F extends FieldShapes = FieldShapes> = {
-  apply(op: CreateRecordInput<F>): { result: CreateRecordResult };
-  apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
+  apply(op: CreateRecordInput<F>): Applied<CreateRecordResult>;
+  apply(op: UpdateRecordInput<F>): Applied<UpdateRecordResult>;
   apply<const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]]>(
     op: RecordBatchInput<F, Ops>,
-  ): { result: RecordBatchResult<Ops> };
+  ): Applied<RecordBatchResult<Ops>>;
   read(recordId: RecordId): RecordOf<F>;
   recordSchema(): RecordSchema<F>;
 };
@@ -104,19 +105,17 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     }
   };
 
-  function apply(op: CreateRecordInput<F>): { result: CreateRecordResult };
-  function apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
+  function apply(op: CreateRecordInput<F>): Applied<CreateRecordResult>;
+  function apply(op: UpdateRecordInput<F>): Applied<UpdateRecordResult>;
   function apply<
     const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]],
-  >(op: RecordBatchInput<F, Ops>): { result: RecordBatchResult<Ops> };
+  >(op: RecordBatchInput<F, Ops>): Applied<RecordBatchResult<Ops>>;
   function apply(input: unknown) {
-    return db.transaction(() => {
+    return journaled(db, () => {
       const table = current();
-      return {
-        result: applyOneOrBatch(input, recordOperationOf(table), (op) =>
-          runRecordOperation(table, op),
-        ),
-      };
+      return applyOneOrBatch(input, recordOperationOf(table), (op) =>
+        runRecordOperation(table, op),
+      );
     });
   }
 
