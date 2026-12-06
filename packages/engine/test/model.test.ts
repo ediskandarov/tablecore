@@ -971,6 +971,7 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
       return { ...inverse, name, label };
     }
     case "writeValues": {
+      if (inverse.values.length === 0) return inverse;
       const record = liveTable(model, inverse.tableId).records.find(
         ({ id }) => id === inverse.recordId,
       );
