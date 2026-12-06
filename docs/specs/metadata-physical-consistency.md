@@ -1,6 +1,6 @@
 # Guarantee 2: Metadata and physical schema consistency
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -38,7 +38,7 @@ The schema Operations `addField`, `renameTable`, `renameField`, `deleteTable` an
 
 ### Operations
 
-- **Deleted means unknown**: any Operation on a deleted Table or Field, and `doc.table(deletedId)`, is rejected with `UnknownIdError`; its `kind` gains `"field"`.
+- **Deleted means unknown**: any Operation that addresses a deleted Table or Field by id, and `doc.table(deletedId)`, is rejected with `UnknownIdError`; its `kind` gains `"field"`. A Record Operation naming a deleted Field's Name is rejected with a `ZodError`, like any unknown Name.
 - **Renames**:
   - `renameTable` and `renameField` need at least one of `name` and `label`, otherwise they are rejected with a `ZodError`.
   - A Name used by another live object is rejected with a `ZodError` at `["name"]`.

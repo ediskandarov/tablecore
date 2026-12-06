@@ -1,6 +1,6 @@
 # addField tracer bullet
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 2: Metadata and physical schema consistency](../metadata-physical-consistency.md)
 
 ## What to build
@@ -13,8 +13,8 @@ None (can start immediately).
 
 ## Acceptance criteria
 
-- [ ] After every command, `schema()` equals the model and `checkInvariants()` is empty.
-- [ ] Existing Records have no Value in an added Field; Name and Label follow `createTable`'s rules; a taken Name is a `ZodError` at `["name"]`; an unknown `tableId` is an `UnknownIdError`.
-- [ ] A Table handle opened before `addField` reads and writes the new Field.
-- [ ] `types.test.ts` proves the `addField` overload and its result type.
-- [ ] `bun run verify` passes.
+- [x] After every command, `schema()` equals the model and `checkInvariants()` is empty.
+- [x] Existing Records have no Value in an added Field; Name and Label follow `createTable`'s rules; a taken Name is a `ZodError` at `["name"]`; an unknown `tableId` is an `UnknownIdError`.
+- [x] A Table handle opened before `addField` reads and writes the new Field.
+- [x] `types.test.ts` proves the `addField` overload and its result type.
+- [x] `bun run verify` passes.

@@ -1,6 +1,6 @@
 # physicalSchema invariant and detection tests
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 2: Metadata and physical schema consistency](../metadata-physical-consistency.md)
 
 ## What to build
@@ -13,7 +13,7 @@ None (can start immediately).
 
 ## Acceptance criteria
 
-- [ ] A missing SQL table, an extra user table, a missing Column, an extra Column and a Column with a declared type are each reported.
-- [ ] A Column holding a wrong storage class is reported (Guarantee 1's `storageClass` invariant).
-- [ ] `checkInvariants()` stays empty after every Operation in the existing tests.
-- [ ] `bun run verify` passes.
+- [x] A missing SQL table, an extra user table, a missing Column, an extra Column and a Column with a declared type are each reported.
+- [x] A Column holding a wrong storage class is reported (Guarantee 1's `storageClass` invariant).
+- [x] `checkInvariants()` stays empty after every Operation in the existing tests.
+- [x] `bun run verify` passes.

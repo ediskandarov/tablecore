@@ -1,6 +1,6 @@
 # deleteTable and deleteField
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 2: Metadata and physical schema consistency](../metadata-physical-consistency.md)
 
 ## What to build
@@ -14,9 +14,9 @@ Soft delete per the spec: the `deleted` mark in Metadata, `_table_<tableId>` and
 
 ## Acceptance criteria
 
-- [ ] Any Operation on a deleted Table or Field, and `doc.table(deletedId)`, is an `UnknownIdError`.
-- [ ] A deleted Name can be reused at once; a re-created Field gets a new `fieldId` and no Values.
-- [ ] Deleting a Table's last Field is allowed.
-- [ ] A detection test shows a missing `_table_<id>` or `_field_<id>` is reported.
-- [ ] The model-based test covers deletes; `schema()` equals the model and `checkInvariants()` is empty after every command.
-- [ ] `bun run verify` passes.
+- [x] Any Operation on a deleted Table or Field, and `doc.table(deletedId)`, is an `UnknownIdError`.
+- [x] A deleted Name can be reused at once; a re-created Field gets a new `fieldId` and no Values.
+- [x] Deleting a Table's last Field is allowed.
+- [x] A detection test shows a missing `_table_<id>` or `_field_<id>` is reported.
+- [x] The model-based test covers deletes; `schema()` equals the model and `checkInvariants()` is empty after every command.
+- [x] `bun run verify` passes.

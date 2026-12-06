@@ -1,6 +1,6 @@
 # renameTable and renameField
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 2: Metadata and physical schema consistency](../metadata-physical-consistency.md)
 
 ## What to build
@@ -13,7 +13,7 @@ Part of: [Guarantee 2: Metadata and physical schema consistency](../metadata-phy
 
 ## Acceptance criteria
 
-- [ ] Neither `name` nor `label` is a `ZodError`; a Name taken by another live object is a `ZodError` at `["name"]`; the object's own current Name is accepted.
-- [ ] Values survive a rename and read back under the new Name; a handle opened before the rename follows it.
-- [ ] The model-based test covers renames; `schema()` equals the model and `checkInvariants()` is empty after every command.
-- [ ] `bun run verify` passes.
+- [x] Neither `name` nor `label` is a `ZodError`; a Name taken by another live object is a `ZodError` at `["name"]`; the object's own current Name is accepted.
+- [x] Values survive a rename and read back under the new Name; a handle opened before the rename follows it.
+- [x] The model-based test covers renames; `schema()` equals the model and `checkInvariants()` is empty after every command.
+- [x] `bun run verify` passes.
