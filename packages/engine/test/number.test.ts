@@ -4,7 +4,7 @@ import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { untyped, withTable } from "./support.ts";
+import { acceptedNumber, nonNumber, rejectedNumber, untyped, withTable } from "./support.ts";
 
 const pricesTable = {
   type: "createTable",
@@ -12,24 +12,6 @@ const pricesTable = {
   label: "Prices",
   fields: [{ name: "amount", label: "Amount", fieldType: "number" }],
 } as const satisfies CreateTableInput;
-
-const limit = Number.MAX_SAFE_INTEGER;
-
-const acceptedNumber = fc.oneof(
-  fc.double({ min: -limit, max: limit, noNaN: true }),
-  fc.integer(),
-  fc.constantFrom(0, -0, 1, -1, limit, -limit, 0.1, Number.MIN_VALUE, -Number.MIN_VALUE),
-);
-
-const rejectedNumber = fc.oneof(
-  fc.constantFrom(NaN, Infinity, -Infinity, limit + 1, -(limit + 1), 1e20, Number.MAX_VALUE),
-  fc.double({ min: limit + 1, noNaN: true }),
-  fc.double({ max: -(limit + 1), noNaN: true }),
-);
-
-const nonNumber = fc
-  .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
-  .filter((value) => typeof value !== "number" && value !== null && value !== undefined);
 
 describe("number", () => {
   test("a number Value written with createRecord reads back", () => {

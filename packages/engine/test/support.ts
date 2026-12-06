@@ -45,3 +45,118 @@ export const textWithLoneSurrogate = fc
 export const nonString = fc
   .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
   .filter((value) => typeof value !== "string" && value !== null && value !== undefined);
+
+const nameHead = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz");
+export const nameTail = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_");
+
+export const validName = fc.oneof(
+  fc
+    .tuple(nameHead, fc.string({ unit: nameTail, maxLength: 63 }))
+    .map(([head, tail]) => head + tail)
+    .filter((name) => name !== "id" && !name.startsWith("sqlite_")),
+  fc.constantFrom("select", "table", "order", "group", "sqlite", "ids", "id_", "x".repeat(64)),
+);
+
+const limit = Number.MAX_SAFE_INTEGER;
+
+export const acceptedNumber = fc.oneof(
+  fc.double({ min: -limit, max: limit, noNaN: true }),
+  fc.integer(),
+  fc.constantFrom(0, -0, 1, -1, limit, -limit, 0.1, Number.MIN_VALUE, -Number.MIN_VALUE),
+);
+
+export const rejectedNumber = fc.oneof(
+  fc.constantFrom(NaN, Infinity, -Infinity, limit + 1, -(limit + 1), 1e20, Number.MAX_VALUE),
+  fc.double({ min: limit + 1, noNaN: true }),
+  fc.double({ max: -(limit + 1), noNaN: true }),
+);
+
+export const nonNumber = fc
+  .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
+  .filter((value) => typeof value !== "number" && value !== null && value !== undefined);
+
+export const nonBoolean = fc.oneof(
+  fc.constantFrom(0, 1, -0, Number.NaN, "true", "false", "", "0", "1", 0n, 1n, [], {}),
+  fc
+    .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
+    .filter((value) => typeof value !== "boolean" && value !== null && value !== undefined),
+);
+
+const isRealDay = (text: string) => {
+  const date = new Date(`${text}T00:00:00.000Z`);
+  return (
+    !text.startsWith("0000") &&
+    !Number.isNaN(date.getTime()) &&
+    date.toISOString() === `${text}T00:00:00.000Z`
+  );
+};
+
+const pad = (value: number, length: number) => String(value).padStart(length, "0");
+
+export const realDay = fc.oneof(
+  fc
+    .date({
+      min: new Date("0001-01-01T00:00:00.000Z"),
+      max: new Date("9999-12-31T23:59:59.999Z"),
+      noInvalidDate: true,
+    })
+    .map((date) => date.toISOString().slice(0, 10)),
+  fc.constantFrom("2024-02-29", "2000-02-29", "0004-02-29", "0001-01-01", "9999-12-31"),
+);
+
+const impossibleDay = fc.oneof(
+  fc
+    .tuple(
+      fc.integer({ min: 0, max: 9999 }),
+      fc.integer({ min: 0, max: 99 }),
+      fc.integer({ min: 0, max: 99 }),
+    )
+    .map(([year, month, day]) => `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}`)
+    .filter((text) => !isRealDay(text)),
+  fc.constantFrom(
+    "2026-02-29",
+    "2026-02-30",
+    "1900-02-29",
+    "2100-02-29",
+    "2026-04-31",
+    "2026-13-01",
+    "2026-00-10",
+    "2026-01-00",
+    "2026-01-32",
+    "0000-01-01",
+    "0000-02-29",
+  ),
+);
+
+const isoDateTime = fc.oneof(
+  fc.date({ noInvalidDate: true }).map((date) => date.toISOString()),
+  fc.constantFrom(
+    "2024-02-29T00:00:00Z",
+    "2024-02-29T00:00:00.000Z",
+    "2024-02-29T00:00:00.000+02:00",
+    "2024-02-29T23:59",
+    "2024-02-29 00:00:00",
+  ),
+);
+
+const otherFormat = fc.oneof(
+  fc.string().filter((text) => !isRealDay(text)),
+  fc.constantFrom(
+    "",
+    "2024-2-9",
+    "24-02-29",
+    "2024/02/29",
+    "29.02.2024",
+    "20240229",
+    "+002024-02-29",
+    "-000001-01-01",
+    "10000-01-01",
+    " 2024-02-29",
+    "2024-02-29 ",
+    "2024-02-29\n",
+    "2024-02-29Z",
+    "２０２４-０２-２９",
+  ),
+);
+
+export const notADate = fc.oneof(impossibleDay, isoDateTime, otherFormat, nonString);

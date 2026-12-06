@@ -4,7 +4,7 @@ import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { untyped, withTable } from "./support.ts";
+import { nonBoolean, untyped, withTable } from "./support.ts";
 
 const tasksTable = {
   type: "createTable",
@@ -15,13 +15,6 @@ const tasksTable = {
     { name: "urgent", label: "Urgent", fieldType: "checkbox" },
   ],
 } as const satisfies CreateTableInput;
-
-const nonBoolean = fc.oneof(
-  fc.constantFrom(0, 1, -0, Number.NaN, "true", "false", "", "0", "1", 0n, 1n, [], {}),
-  fc
-    .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
-    .filter((value) => typeof value !== "boolean" && value !== null && value !== undefined),
-);
 
 const rejection = (write: () => unknown) => {
   try {
