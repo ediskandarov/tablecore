@@ -1,6 +1,6 @@
 # Undo conflicts by Version
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 6: Ordered changes](../ordered-changes.md)
 
 ## What to build
@@ -13,8 +13,8 @@ The spec's "Conflict" and "Undo stacks" sections for undo: undo of a Record Oper
 
 ## Acceptance criteria
 
-- [ ] Undo of a Record Operation is refused with `reason: "undo"` once any later entry in effect changed the Record, even another Field.
-- [ ] A test plays cmd+z, cmd+z, cmd+shift+z with a host-side stack of `seq` and both changes are undone and redone.
-- [ ] Undo of `addField` or `createTable` is refused when a Record of the Table has a later Version.
-- [ ] Per-Field touch bookkeeping for Records that is no longer needed is removed.
-- [ ] `bun run verify` passes.
+- [x] Undo of a Record Operation is refused with `reason: "undo"` once any later entry in effect changed the Record, even another Field.
+- [x] A test plays cmd+z, cmd+z, cmd+shift+z with a host-side stack of `seq` and both changes are undone and redone.
+- [x] Undo of `addField` or `createTable` is refused when a Record of the Table has a later Version.
+- [x] Per-Field touch bookkeeping for Records that is no longer needed is removed.
+- [x] `bun run verify` passes.

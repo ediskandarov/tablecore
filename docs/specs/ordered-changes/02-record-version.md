@@ -1,6 +1,6 @@
 # Record Version and expectedVersion
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 6: Ordered changes](../ordered-changes.md)
 
 ## What to build
@@ -13,9 +13,9 @@ None (can start immediately).
 
 ## Acceptance criteria
 
-- [ ] A Record's Version is the `seq` of the entry in effect that last changed it.
-- [ ] A stale `expectedVersion` is refused with a Conflict carrying the current Version, and changes nothing.
-- [ ] Two updates of one Record in a batch both state the Version before the batch; afterwards the Version is the batch's `seq`.
-- [ ] A detection test shows a wrong Version is reported.
-- [ ] `types.test.ts` proves `expectedVersion` is required and `version` is in Records and results.
-- [ ] `bun run verify` passes.
+- [x] A Record's Version is the `seq` of the entry in effect that last changed it.
+- [x] A stale `expectedVersion` is refused with a Conflict carrying the current Version, and changes nothing.
+- [x] Two updates of one Record in a batch both state the Version before the batch; afterwards the Version is the batch's `seq`.
+- [x] A detection test shows a wrong Version is reported.
+- [x] `types.test.ts` proves `expectedVersion` is required and `version` is in Records and results.
+- [x] `bun run verify` passes.

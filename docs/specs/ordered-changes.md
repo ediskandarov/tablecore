@@ -1,6 +1,6 @@
 # Guarantee 6: Ordered changes
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -44,12 +44,12 @@ Every Record carries a Version, and every `updateRecord` states the Version it w
 - `read()` and `recordSchema()` include `version` next to `id`. `version` becomes a reserved Name like `id` (ADR 0009). Writes never take `version` in `values`.
 - `updateRecord` requires `expectedVersion`. A mismatch refuses it with a Conflict. `createRecord` takes none.
 - `createRecord` returns `{ recordId, version }`; `updateRecord` returns `{ version }`.
-- In a batch, `expectedVersion` is compared with the Record's Version before the batch, so two updates of the same Record in one batch both state that Version. After the batch the Record's Version is the batch's `seq`.
+- In a batch, `expectedVersion` is compared with the Record's Version before the batch, so two updates of the same Record in one batch both state that Version. After the batch the Record's Version is the batch's `seq`. A Record created earlier in the same batch has no Version before it, so updating it in that batch is refused with a Conflict.
 - An undo gives a Record back the Version it had before the undone entry; redo gives back the entry's Version. Versions can therefore return to an earlier value, but only together with the same content.
 
 ### Conflict
 
-- One `ConflictError` with `reason: "revision" | "version" | "undo"`, carrying the current Revision or Version, or the `seq` of the conflicting entry for an undo.
+- One `ConflictError` with `reason: "revision" | "version" | "undo"`, carrying the current Revision or Version, or the `seq` of the conflicting entry for an undo. Inside a batch its `path` starts with `["operations", i]`, like other errors.
 - **Undo of a Record Operation** with `seq` N is refused unless every Record it changed still has Version N. This replaces Guarantee 5's per-Field touch for Records and is coarser: any later change to the Record blocks it (ADR 0012). An Operation and its undo cancel out on their own, because the undo restores the Version.
 - **Undo that removes a Table or Field**, the undo of `createTable` or `addField` and the redo of a delete, is refused when any Record of that Table has a Version later than the undone entry.
 - **Undo of a schema Operation** otherwise keeps Guarantee 5's rule: a later entry in effect touched the same Table or Field, or took a Name it would restore.
@@ -63,7 +63,7 @@ Every Record carries a Version, and every `updateRecord` states the Version it w
 
 - `seq` strictly increases.
 - Across the Journal, the Revision grows by exactly 1 on each schema entry and stays the same on each Record entry; the Document's Revision equals the last entry's, or is not below it after pruning.
-- Every live Record's Version is the `seq` of a Journal entry still in the Journal that changed it, or is older than every entry kept after pruning.
+- Every live Record's Version is the `seq` of a Journal entry still in the Journal that changed it, or is older than every entry kept after pruning; it is never above the last `seq` issued.
 
 ## Testing Decisions
 
