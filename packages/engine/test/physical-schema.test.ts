@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { openDocument, type Violation } from "@tablecore/engine";
+import { type Document, openDocument, type Violation } from "@tablecore/engine";
+import type { CreateTableResult } from "@tablecore/schema";
 
 import { notesTable } from "./support.ts";
 
@@ -14,13 +15,16 @@ afterEach(() => {
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true });
 });
 
-const corrupt = (...corruption: string[]) => {
+type Created = CreateTableResult<typeof notesTable.fields>;
+
+const corruptAfter = (setup: (doc: Document, result: Created) => void, ...corruption: string[]) => {
   const directory = mkdtempSync(join(tmpdir(), "tablecore-"));
   directories.push(directory);
   const path = join(directory, "document.sqlite");
 
   const created = openDocument(path);
   const { result } = created.apply(notesTable);
+  setup(created, result);
   expect(created.checkInvariants()).toEqual([]);
   created.close();
 
@@ -35,6 +39,8 @@ const corrupt = (...corruption: string[]) => {
     reopened.close();
   }
 };
+
+const corrupt = (...corruption: string[]) => corruptAfter(() => {}, ...corruption);
 
 const corruptedNotes = (...corruption: string[]): Violation[] => corrupt(...corruption).violations;
 
@@ -104,6 +110,39 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
         expected: "text",
         found: ["integer"],
       },
+    ]);
+  });
+
+  test("a missing soft-deleted table", () => {
+    const { violations } = corruptAfter(
+      (doc, { tableId }) => doc.apply({ type: "deleteTable", tableId }),
+      `DROP TABLE _table_1`,
+    );
+
+    expect(violations).toEqual([
+      { invariant: "physicalSchema", problem: "missingTable", table: "_table_1" },
+    ]);
+  });
+
+  test("a missing soft-deleted Column", () => {
+    const { violations } = corruptAfter((doc, { fieldIds: [title] }) => {
+      if (title !== undefined) doc.apply({ type: "deleteField", fieldId: title });
+    }, `ALTER TABLE notes DROP COLUMN _field_1`);
+
+    expect(violations).toEqual([
+      { invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "_field_1" },
+    ]);
+  });
+
+  test("a soft-deleted table left under its Name", () => {
+    const { violations } = corruptAfter(
+      (doc, { tableId }) => doc.apply({ type: "deleteTable", tableId }),
+      `ALTER TABLE _table_1 RENAME TO notes`,
+    );
+
+    expect(violations).toEqual([
+      { invariant: "physicalSchema", problem: "missingTable", table: "_table_1" },
+      { invariant: "physicalSchema", problem: "extraTable", table: "notes" },
     ]);
   });
 });

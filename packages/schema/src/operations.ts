@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
-import { fieldId, recordId, tableId } from "./ids.ts";
+import { type FieldId, fieldId, recordId, tableId } from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
 import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
 
@@ -54,7 +54,32 @@ export const addFieldResult = z.strictObject({ fieldId });
 
 export type AddFieldResult = z.output<typeof addFieldResult>;
 
-export const schemaOperation = z.discriminatedUnion("type", [createTable, addField]);
+export const deleteTable = z.strictObject({ type: z.literal("deleteTable"), tableId });
+
+export type DeleteTableInput = Omit<z.input<typeof deleteTable>, "tableId"> & {
+  readonly tableId: TableId;
+};
+
+export const deleteTableResult = z.strictObject({});
+
+export type DeleteTableResult = z.output<typeof deleteTableResult>;
+
+export const deleteField = z.strictObject({ type: z.literal("deleteField"), fieldId });
+
+export type DeleteFieldInput = Omit<z.input<typeof deleteField>, "fieldId"> & {
+  readonly fieldId: FieldId;
+};
+
+export const deleteFieldResult = z.strictObject({});
+
+export type DeleteFieldResult = z.output<typeof deleteFieldResult>;
+
+export const schemaOperation = z.discriminatedUnion("type", [
+  createTable,
+  addField,
+  deleteTable,
+  deleteField,
+]);
 
 export type SchemaOperation = z.output<typeof schemaOperation>;
 

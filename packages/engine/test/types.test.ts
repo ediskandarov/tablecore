@@ -118,4 +118,34 @@ describe("end-to-end types", () => {
       });
     });
   });
+
+  test("deleteTable and deleteField take branded ids and return an empty result", () => {
+    withNotes((_, doc) => {
+      const [described] = doc.schema().tables;
+      const [field] = described?.fields ?? [];
+      if (described === undefined || field === undefined) throw new Error("notes is described");
+
+      expectTypeOf(doc.apply({ type: "deleteField", fieldId: field.id })).toEqualTypeOf<{
+        result: Record<string, never>;
+      }>();
+      expectTypeOf(doc.apply({ type: "deleteTable", tableId: described.id })).toEqualTypeOf<{
+        result: Record<string, never>;
+      }>();
+
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a TableId
+        doc.apply({ type: "deleteTable", tableId: 1 });
+        // @ts-expect-error a plain number is not a FieldId
+        doc.apply({ type: "deleteField", fieldId: 1 });
+        // @ts-expect-error a FieldId is not a TableId
+        doc.apply({ type: "deleteTable", tableId: field.id });
+        // @ts-expect-error a TableId is not a FieldId
+        doc.apply({ type: "deleteField", fieldId: described.id });
+        // @ts-expect-error deleteTable takes nothing but the tableId
+        doc.apply({ type: "deleteTable", tableId: described.id, name: "notes" });
+        // @ts-expect-error deleteField requires a fieldId
+        doc.apply({ type: "deleteField" });
+      });
+    });
+  });
 });

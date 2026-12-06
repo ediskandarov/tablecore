@@ -5,6 +5,12 @@ import {
   type CreateTableInput,
   type CreateTableResult,
   createTableResult,
+  type DeleteFieldInput,
+  type DeleteFieldResult,
+  deleteFieldResult,
+  type DeleteTableInput,
+  type DeleteTableResult,
+  deleteTableResult,
   type FieldInput,
   nameTaken,
   type SchemaOperation,
@@ -12,7 +18,17 @@ import {
 } from "@tablecore/schema";
 import { ZodError } from "zod";
 
-import { findTable, insertField, insertTable, isTableNameTaken } from "./metadata.ts";
+import {
+  deletedColumnName,
+  deletedTableName,
+  findField,
+  findTable,
+  insertField,
+  insertTable,
+  isTableNameTaken,
+  markFieldDeleted,
+  markTableDeleted,
+} from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 type Applied<R> = { result: R };
@@ -43,12 +59,32 @@ const addField = (db: Sqlite, op: Operation<"addField">) => {
   return addFieldResult.parse({ fieldId });
 };
 
+const deleteTable = (db: Sqlite, op: Operation<"deleteTable">) => {
+  const table = findTable(db, op.tableId);
+  markTableDeleted(db, table.id);
+  db.run(`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(deletedTableName(table.id))}`);
+  return deleteTableResult.parse({});
+};
+
+const deleteField = (db: Sqlite, op: Operation<"deleteField">) => {
+  const { table, field } = findField(db, op.fieldId);
+  markFieldDeleted(db, field.id);
+  db.run(
+    `ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(deletedColumnName(field.id))}`,
+  );
+  return deleteFieldResult.parse({});
+};
+
 const run = (db: Sqlite, op: SchemaOperation) => {
   switch (op.type) {
     case "createTable":
       return createTable(db, op);
     case "addField":
       return addField(db, op);
+    case "deleteTable":
+      return deleteTable(db, op);
+    case "deleteField":
+      return deleteField(db, op);
   }
 };
 
@@ -57,7 +93,9 @@ export const schemaApply = (db: Sqlite) => {
     op: CreateTableInput<F>,
   ): Applied<CreateTableResult<F>>;
   function apply(op: AddFieldInput): Applied<AddFieldResult>;
-  function apply(input: unknown): Applied<CreateTableResult | AddFieldResult> {
+  function apply(op: DeleteTableInput): Applied<DeleteTableResult>;
+  function apply(op: DeleteFieldInput): Applied<DeleteFieldResult>;
+  function apply(input: unknown): Applied<ReturnType<typeof run>> {
     const op = schemaOperation.parse(input);
     return db.transaction(() => ({ result: run(db, op) }));
   }
