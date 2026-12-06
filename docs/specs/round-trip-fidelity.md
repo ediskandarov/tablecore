@@ -31,21 +31,22 @@ The statement covers the whole path through the public interface ([Operations](o
 
 ## Implementation Decisions
 
-- Field types covered: text, number, checkbox, date.
+- Field types covered: text, number, checkbox, date, link ([Guarantee 8](referential-integrity.md)).
 - Public interface: [Operations](operations.md). This guarantee implements `createTable`, `createRecord`, `updateRecord`, `read`, `recordSchema`, `schema`, Name and Label validation and the storage-class invariant.
 - `normalize_T` is a Zod schema per Field type in `@tablecore/schema`. It takes `unknown` (the result of `JSON.parse`) and either returns the normalized Value or rejects.
 - `@tablecore/engine` runs `normalize_T` on every write and is the only place the guarantee depends on. A client may run the same schema early; the engine never relies on that.
-- Input types are strict: no conversion between JS types. `null` means no Value for every Field type, and writing `null` clears the Value.
+- Input types are strict: no conversion between JS types. `null` means no Value for every Field type, and writing `null` clears the Value. A link reads back as `[]`, never `null`: a list with no Links.
 - SQLite is reached through `bun:sqlite` behind a thin adapter that does no validation of its own.
 - Every Column holds a single SQLite storage class plus `NULL` (ADR 0005).
 
-| Field type | Accepted                                                          | `normalize_T`                  | Rejected                                                                               | Stored as        |
-| ---------- | ----------------------------------------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------- | ---------------- |
-| text       | any `string`, including `''` and whitespace-only                  | identity, no NFC               | strings with lone surrogates; non-strings                                              | `TEXT`           |
-| number     | finite `number` with \|v\| ≤ 2^53−1                               | `-0` → `0`, otherwise identity | `NaN`, `±Infinity`, \|v\| > 2^53−1; non-numbers                                        | `REAL`           |
-| checkbox   | `true`, `false`                                                   | identity                       | non-booleans                                                                           | `INTEGER` 0 or 1 |
-| date       | `string` `YYYY-MM-DD` naming a real calendar day, years 0001–9999 | identity                       | other formats, full ISO date-time strings, impossible days (`2026-02-30`); non-strings | `TEXT`           |
-| any        | `null`                                                            | identity                       |                                                                                        | `NULL`           |
+| Field type | Accepted                                                          | `normalize_T`                  | Rejected                                                                                                                 | Stored as                  |
+| ---------- | ----------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | -------------------------- |
+| text       | any `string`, including `''` and whitespace-only                  | identity, no NFC               | strings with lone surrogates; non-strings                                                                                | `TEXT`                     |
+| number     | finite `number` with \|v\| ≤ 2^53−1                               | `-0` → `0`, otherwise identity | `NaN`, `±Infinity`, \|v\| > 2^53−1; non-numbers                                                                          | `REAL`                     |
+| checkbox   | `true`, `false`                                                   | identity                       | non-booleans                                                                                                             | `INTEGER` 0 or 1           |
+| date       | `string` `YYYY-MM-DD` naming a real calendar day, years 0001–9999 | identity                       | other formats, full ISO date-time strings, impossible days (`2026-02-30`); non-strings                                   | `TEXT`                     |
+| link       | array of `recordId`s of live Records of the target Table          | identity, order kept           | duplicates; non-arrays; ids that are not positive integers; ids of no live Record of the target Table (`UnknownIdError`) | link table rows            |
+| any        | `null`                                                            | identity; `[]` for a link      |                                                                                                                          | `NULL`; no rows for a link |
 
 Decisions and the facts behind them: [01 empty vs absent](round-trip-fidelity/01-empty-vs-absent.md), [02 number range](round-trip-fidelity/02-number-range.md), [03 text and Unicode](round-trip-fidelity/03-text-unicode.md), [04 date format](round-trip-fidelity/04-date-format.md), [05 SQLite driver](round-trip-fidelity/05-sqlite-driver.md).
 

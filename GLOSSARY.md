@@ -31,7 +31,7 @@ A named, typed attribute of a **Table**, defined by an **End user** at runtime.
 _Avoid_: column, attribute, property
 
 **Field type**:
-The kind of a **Field** (text, number, checkbox, date), which fixes the **Values** it accepts and their **Normalization**.
+The kind of a **Field** (text, number, checkbox, date, link), which fixes the **Values** it accepts and their **Normalization**.
 _Avoid_: data type
 
 **Link**:
