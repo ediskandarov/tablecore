@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
 import {
@@ -21,11 +18,11 @@ import {
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { untyped } from "./support.ts";
+import { untyped, withTempFile } from "./support.ts";
 
-type Value = string | number | boolean | null;
+type Value = string | number | boolean;
 type FieldModel = { id: FieldId; name: string; label: string; fieldType: FieldType };
-type RecordModel = { id: RecordId; values: Map<FieldId, Value> };
+type RecordModel = { id: RecordId; values: Map<FieldId, Value | null> };
 type TableModel = {
   id: TableId;
   name: string;
@@ -37,7 +34,9 @@ type Model = { tables: TableModel[]; deleted: { tableIds: TableId[]; fieldIds: F
 type Real = { doc: Document; readonly path: string; readonly handles: Map<TableId, Table> };
 
 type Rejection = { by: "zod"; paths: PropertyKey[][] } | { by: "unknownId" };
-type Outcome = Rejection | { by: "none"; placeholder: unknown; commit: (result: unknown) => void };
+type Placeholder = (placeholderId: () => number) => unknown;
+type Outcome =
+  Rejection | { by: "none"; placeholder: Placeholder; commit: (result: unknown) => void };
 type Plan = { op: unknown; outcome: Outcome };
 type Step<M> = { plan(model: M, targets: M): Plan; toString(): string };
 type Target = { apply(op: unknown): unknown };
@@ -65,16 +64,13 @@ const mostly = (likely: boolean) =>
   );
 
 const unknownId = 999_999;
-let nextPlaceholderId = 1_000_000;
-const placeholderId = () => nextPlaceholderId++;
 
 const zod = (...paths: PropertyKey[][]): Rejection => ({ by: "zod", paths });
 const unknown: Rejection = { by: "unknownId" };
-const accepted = (placeholder: unknown, commit: (result: unknown) => void): Outcome => ({
-  by: "none",
-  placeholder,
-  commit,
-});
+const accepted = (
+  commit: (result: unknown) => void,
+  placeholder: Placeholder = () => ({}),
+): Outcome => ({ by: "none", placeholder, commit });
 
 const invalidPaths = (tags: Record<string, Tagged>) =>
   Object.entries(tags).flatMap(([key, { valid }]) => (valid ? [] : [[key]]));
@@ -103,6 +99,8 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
   );
 };
 
+const batchOf = (operations: unknown[]) => ({ type: "batch", operations });
+
 const resultOf = (applied: unknown) => z.object({ result: z.unknown() }).parse(applied).result;
 
 const applyOne = (target: Target, { op, outcome }: Plan) => {
@@ -118,13 +116,16 @@ const applyBatch = <M>(target: Target, model: M, steps: Step<M>[]) => {
   const predicted = structuredClone(model);
   const plans: Plan[] = [];
   let failed = -1;
+  let nextPlaceholderId = 1_000_000;
+  const placeholderId = () => nextPlaceholderId++;
   for (const step of steps) {
     const plan = step.plan(predicted, targets);
-    if (failed === -1 && plan.outcome.by === "none") plan.outcome.commit(plan.outcome.placeholder);
-    else if (failed === -1) failed = plans.length;
+    if (failed === -1 && plan.outcome.by === "none") {
+      plan.outcome.commit(plan.outcome.placeholder(placeholderId));
+    } else if (failed === -1) failed = plans.length;
     plans.push(plan);
   }
-  const op = { type: "batch", operations: plans.map(({ op }) => op) };
+  const op = batchOf(plans.map(({ op }) => op));
   const failure = plans[failed]?.outcome;
   if (failure !== undefined && failure.by !== "none") {
     return expectRejection(
@@ -190,22 +191,27 @@ class CreateTable implements Step<Model> {
     const invalid = invalidPaths({ name: this.name, label: this.label });
     if (invalid.length > 0) return planOf(zod(...invalid));
     if (model.tables.some(({ name }) => name === op.name)) return planOf(zod(["name"]));
-    const placeholder = { tableId: placeholderId(), fieldIds: this.fields.map(placeholderId) };
     return planOf(
-      accepted(placeholder, (applied) => {
-        const result = createTableResult.parse(applied);
-        model.tables.push({
-          id: result.tableId,
-          name: op.name,
-          label: op.label,
-          fields: this.fields.map((field, i) => {
-            const id = result.fieldIds[i];
-            if (id === undefined) throw new Error("createTable returns one FieldId per Field");
-            return { id, ...field };
-          }),
-          records: [],
-        });
-      }),
+      accepted(
+        (applied) => {
+          const result = createTableResult.parse(applied);
+          model.tables.push({
+            id: result.tableId,
+            name: op.name,
+            label: op.label,
+            fields: this.fields.map((field, i) => {
+              const id = result.fieldIds[i];
+              if (id === undefined) throw new Error("createTable returns one FieldId per Field");
+              return { id, ...field };
+            }),
+            records: [],
+          });
+        },
+        (placeholderId) => ({
+          tableId: placeholderId(),
+          fieldIds: this.fields.map(() => placeholderId()),
+        }),
+      ),
     );
   }
 
@@ -237,10 +243,19 @@ class AddField implements Step<Model> {
     if (table.fields.some(({ name }) => name === op.name)) return { op, outcome: zod(["name"]) };
     return {
       op,
-      outcome: accepted({ fieldId: placeholderId() }, (applied) => {
-        const { fieldId } = addFieldResult.parse(applied);
-        table.fields.push({ id: fieldId, name: op.name, label: op.label, fieldType: op.fieldType });
-      }),
+      outcome: accepted(
+        (applied) => {
+          const { fieldId } = addFieldResult.parse(applied);
+          table.fields.push({
+            id: fieldId,
+            name: op.name,
+            label: op.label,
+            fieldType: op.fieldType,
+          });
+          for (const record of table.records) record.values.set(fieldId, null);
+        },
+        (placeholderId) => ({ fieldId: placeholderId() }),
+      ),
     };
   }
 
@@ -268,7 +283,7 @@ class RenameTable implements Step<Model> {
     }
     return {
       op,
-      outcome: accepted({}, () => {
+      outcome: accepted(() => {
         table.name = rename.name ?? table.name;
         table.label = rename.label ?? table.label;
       }),
@@ -303,7 +318,7 @@ class RenameField implements Step<Model> {
     }
     return {
       op,
-      outcome: accepted({}, () => {
+      outcome: accepted(() => {
         field.name = rename.name ?? field.name;
         field.label = rename.label ?? field.label;
       }),
@@ -324,7 +339,7 @@ class DeleteTable implements Step<Model> {
     if (table === undefined) return { op, outcome: unknown };
     return {
       op,
-      outcome: accepted({}, () => {
+      outcome: accepted(() => {
         model.tables.splice(model.tables.indexOf(table), 1);
         model.deleted.tableIds.push(table.id);
         model.deleted.fieldIds.push(...table.fields.map(({ id }) => id));
@@ -349,7 +364,7 @@ class DeleteField implements Step<Model> {
     const { table, field } = found;
     return {
       op,
-      outcome: accepted({}, () => {
+      outcome: accepted(() => {
         table.fields.splice(table.fields.indexOf(field), 1);
         model.deleted.fieldIds.push(field.id);
       }),
@@ -361,12 +376,18 @@ class DeleteField implements Step<Model> {
   }
 }
 
-type Candidate = { input: unknown; stored: Value | undefined };
+type ValueCandidate = { input: unknown } & (
+  { accepted: true; stored: Value | null } | { accepted: false }
+);
 
-const valid = (input: Value, stored: Value = input): Candidate => ({ input, stored });
-const invalid = (input: unknown): Candidate => ({ input, stored: undefined });
+const valid = (input: Value | null, stored: Value | null = input): ValueCandidate => ({
+  input,
+  accepted: true,
+  stored,
+});
+const invalid = (input: unknown): ValueCandidate => ({ input, accepted: false });
 
-const candidates: Record<FieldType, { valid: Candidate[]; invalid: Candidate[] }> = {
+const valueCandidates: Record<FieldType, { valid: ValueCandidate[]; invalid: ValueCandidate[] }> = {
   text: {
     valid: [null, "", "a", " A ", "\u{1f600}", "é"].map((value) => valid(value)),
     invalid: ["\ud800", 1, true].map(invalid),
@@ -396,11 +417,11 @@ const unknownNameOf = (table: TableModel) =>
   ["a", "b", "c"].find((name) => !table.fields.some((field) => field.name === name)) ?? "id";
 
 const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean) => {
-  const written = new Map<string, { field: FieldModel; candidate: Candidate }>();
+  const written = new Map<string, { field: FieldModel; candidate: ValueCandidate }>();
   for (const choice of choices) {
     const field = pick(table.fields, choice.field);
     if (field === undefined) continue;
-    const { valid, invalid } = candidates[field.fieldType];
+    const { valid, invalid } = valueCandidates[field.fieldType];
     const candidate = pick(choice.valid ? valid : invalid, choice.candidate);
     if (candidate !== undefined) written.set(field.name, { field, candidate });
   }
@@ -408,7 +429,7 @@ const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean
   const extra = unknownKey ? { [unknownNameOf(table)]: 1 } : {};
   const paths = [
     ...entries.flatMap(({ field, candidate }) =>
-      candidate.stored === undefined ? [["values", field.name]] : [],
+      candidate.accepted ? [] : [["values", field.name]],
     ),
     ...(unknownKey ? [["values"]] : []),
   ];
@@ -419,8 +440,9 @@ const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean
     },
     rejection: paths.length > 0 ? zod(...paths) : undefined,
     write: (record: RecordModel) => {
-      for (const { field, candidate } of entries)
-        record.values.set(field.id, candidate.stored ?? null);
+      for (const { field, candidate } of entries) {
+        if (candidate.accepted) record.values.set(field.id, candidate.stored);
+      }
     },
   };
 };
@@ -437,11 +459,17 @@ class CreateRecord implements Step<TableModel> {
     if (rejection !== undefined) return { op, outcome: rejection };
     return {
       op,
-      outcome: accepted({ recordId: placeholderId() }, (applied) => {
-        const record = { id: createRecordResult.parse(applied).recordId, values: new Map() };
-        write(record);
-        table.records.push(record);
-      }),
+      outcome: accepted(
+        (applied) => {
+          const record: RecordModel = {
+            id: createRecordResult.parse(applied).recordId,
+            values: new Map(table.fields.map(({ id }) => [id, null])),
+          };
+          write(record);
+          table.records.push(record);
+        },
+        (placeholderId) => ({ recordId: placeholderId() }),
+      ),
     };
   }
 
@@ -464,7 +492,7 @@ class UpdateRecord implements Step<TableModel> {
     if (rejection !== undefined) return { op, outcome: rejection };
     const record = table.records.find((record) => record.id === id);
     if (record === undefined) return { op, outcome: unknown };
-    return { op, outcome: accepted({}, () => write(record)) };
+    return { op, outcome: accepted(() => write(record)) };
   }
 
   toString() {
@@ -472,10 +500,21 @@ class UpdateRecord implements Step<TableModel> {
   }
 }
 
-const applySteps = <M>(target: Target, model: M, steps: Step<M>[], batch: boolean) => {
-  if (batch) return applyBatch(target, model, steps);
-  for (const step of steps) applyOne(target, step.plan(model, model));
+type Mode = {
+  name: "apply" | "batch";
+  run<M>(target: Target, model: M, steps: Step<M>[]): void;
+  requests(ops: unknown[]): unknown[];
 };
+
+const oneByOne: Mode = {
+  name: "apply",
+  run: (target, model, steps) => {
+    for (const step of steps) applyOne(target, step.plan(model, model));
+  },
+  requests: (ops) => ops,
+};
+
+const asBatch: Mode = { name: "batch", run: applyBatch, requests: (ops) => [batchOf(ops)] };
 
 const handleOf = (real: Real, id: TableId) => {
   const known = real.handles.get(id);
@@ -483,6 +522,12 @@ const handleOf = (real: Real, id: TableId) => {
   const handle = real.doc.table(id);
   real.handles.set(id, handle);
   return handle;
+};
+
+const storedValueOf = (record: RecordModel, field: FieldModel) => {
+  const value = record.values.get(field.id);
+  if (value === undefined) throw new Error("the model holds a Value or no Value for every Field");
+  return value;
 };
 
 const metadataOf = ({ id, name, label, fields }: TableModel) => ({ id, name, label, fields });
@@ -500,7 +545,7 @@ const expectConformance = (model: Model, real: Real) => {
       expect(read).toEqual({
         id: record.id,
         ...Object.fromEntries(
-          table.fields.map(({ id, name }) => [name, record.values.get(id) ?? null]),
+          table.fields.map((field) => [field.name, storedValueOf(record, field)]),
         ),
       });
       expect(engine.parse(read)).toEqual(read);
@@ -525,17 +570,17 @@ abstract class Command implements fc.Command<Model, Real> {
 class SchemaOperations extends Command {
   constructor(
     readonly steps: Step<Model>[],
-    readonly batch: boolean,
+    readonly mode: Mode,
   ) {
     super();
   }
 
   protected act(model: Model, real: Real) {
-    applySteps(untyped(real.doc), model, this.steps, this.batch);
+    this.mode.run(untyped(real.doc), model, this.steps);
   }
 
   toString() {
-    return `${this.batch ? "batch" : "apply"}(${this.steps.join(", ")})`;
+    return `${this.mode.name}(${this.steps.join(", ")})`;
   }
 }
 
@@ -543,7 +588,7 @@ class RecordOperations extends Command {
   constructor(
     readonly target: number | null,
     readonly steps: Step<TableModel>[],
-    readonly batch: boolean,
+    readonly mode: Mode,
   ) {
     super();
   }
@@ -551,7 +596,7 @@ class RecordOperations extends Command {
   protected act(model: Model, real: Real) {
     const table = pick(model.tables, this.target);
     if (table !== undefined) {
-      return applySteps(untyped(handleOf(real, table.id)), table, this.steps, this.batch);
+      return this.mode.run(untyped(handleOf(real, table.id)), table, this.steps);
     }
     const stale = [...real.handles].find(([id]) => !model.tables.some((table) => table.id === id));
     if (stale === undefined) {
@@ -561,7 +606,7 @@ class RecordOperations extends Command {
     const [id, handle] = stale;
     const deleted: TableModel = { id, name: "", label: "", fields: [], records: [] };
     const ops = this.steps.map((step) => step.plan(deleted, deleted).op);
-    for (const op of this.batch ? [{ type: "batch", operations: ops }] : ops) {
+    for (const op of this.mode.requests(ops)) {
       expectRejection(
         rejectionOf(() => untyped(handle).apply(op)),
         unknown,
@@ -570,7 +615,7 @@ class RecordOperations extends Command {
   }
 
   toString() {
-    return `table(${JSON.stringify(this.target)}).${this.batch ? "batch" : "apply"}(${this.steps.join(", ")})`;
+    return `table(${JSON.stringify(this.target)}).${this.mode.name}(${this.steps.join(", ")})`;
   }
 }
 
@@ -636,16 +681,16 @@ const batchArb = <T>(step: fc.Arbitrary<T>) => fc.array(step, { minLength: 1, ma
 
 const recordOperationsArb = fc
   .tuple(targetArb, recordStepArb)
-  .map(([target, step]) => new RecordOperations(target, [step], false));
+  .map(([target, step]) => new RecordOperations(target, [step], oneByOne));
 
 const recordBatchArb = fc
   .tuple(targetArb, batchArb(recordStepArb))
-  .map(([target, steps]) => new RecordOperations(target, steps, true));
+  .map(([target, steps]) => new RecordOperations(target, steps, asBatch));
 
 const commands = [
-  schemaStepArb.map((step) => new SchemaOperations([step], false)),
-  schemaStepArb.map((step) => new SchemaOperations([step], false)),
-  batchArb(schemaStepArb).map((steps) => new SchemaOperations(steps, true)),
+  schemaStepArb.map((step) => new SchemaOperations([step], oneByOne)),
+  schemaStepArb.map((step) => new SchemaOperations([step], oneByOne)),
+  batchArb(schemaStepArb).map((steps) => new SchemaOperations(steps, asBatch)),
   recordOperationsArb,
   recordOperationsArb,
   recordBatchArb,
@@ -655,20 +700,19 @@ const commands = [
 describe("schema and Record Operations against a model", () => {
   test("after every command, schema() equals the model, every invariant holds and every known Record conforms", () => {
     fc.assert(
-      fc.property(fc.commands(commands, { maxCommands: 30, size: "medium" }), (commands) => {
-        const dir = mkdtempSync(join(tmpdir(), "tablecore-"));
-        const path = join(dir, "document.sqlite");
-        const real: Real = { path, doc: openDocument(path), handles: new Map() };
-        try {
-          fc.modelRun(
-            () => ({ model: { tables: [], deleted: { tableIds: [], fieldIds: [] } }, real }),
-            commands,
-          );
-        } finally {
-          real.doc.close();
-          rmSync(dir, { recursive: true, force: true });
-        }
-      }),
+      fc.property(fc.commands(commands, { maxCommands: 30, size: "medium" }), (commands) =>
+        withTempFile((path) => {
+          const real: Real = { path, doc: openDocument(path), handles: new Map() };
+          try {
+            fc.modelRun(
+              () => ({ model: { tables: [], deleted: { tableIds: [], fieldIds: [] } }, real }),
+              commands,
+            );
+          } finally {
+            real.doc.close();
+          }
+        }),
+      ),
     );
   });
 });

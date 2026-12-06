@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
-import { openDocument } from "@tablecore/engine";
+import { type Document, openDocument } from "@tablecore/engine";
 import {
   createRecordResult,
   type FieldType,
   fieldType,
   type RecordId,
   recordSchemaOf,
+  type TableId,
 } from "@tablecore/schema";
 import fc from "fast-check";
 import { z, ZodError } from "zod";
@@ -52,6 +53,10 @@ type Origin =
 
 type Planned = Field & { origin: Origin };
 
+const renamedFrom = ({ origin }: Planned) => (origin.kind === "renamed" ? [origin.from] : []);
+
+const createdName = (planned: Planned) => renamedFrom(planned)[0] ?? planned.name;
+
 const plannedFields = fc
   .uniqueArray(
     fc.record({
@@ -70,10 +75,7 @@ const plannedFields = fc
     })),
   )
   .filter((planned) => {
-    const names = [
-      ...planned.map(({ name }) => name),
-      ...planned.flatMap(({ origin }) => (origin.kind === "renamed" ? [origin.from] : [])),
-    ];
+    const names = [...planned.map(({ name }) => name), ...planned.flatMap(renamedFrom)];
     return new Set(names).size === names.length;
   });
 
@@ -83,9 +85,7 @@ const liveFields = (planned: Planned[]): Field[] =>
     .map(({ name, fieldType }) => ({ name, fieldType }));
 
 const formerNames = (planned: Planned[]) =>
-  planned.flatMap(({ name, origin }) =>
-    origin.kind === "deleted" ? [name] : origin.kind === "renamed" ? [origin.from] : [],
-  );
+  planned.flatMap((field) => (field.origin.kind === "deleted" ? [field.name] : renamedFrom(field)));
 
 const unknownName = (planned: Planned[]) => {
   const live = new Set(liveFields(planned).map(({ name }) => name));
@@ -101,10 +101,10 @@ const buildTable = (planned: Planned[]) => {
     type: "createTable",
     name: "things",
     label: "Things",
-    fields: initial.map(({ name, fieldType, origin }) => ({
-      name: origin.kind === "renamed" ? origin.from : name,
+    fields: initial.map((field) => ({
+      name: createdName(field),
       label: "Field",
-      fieldType,
+      fieldType: field.fieldType,
     })),
   });
   const table = doc.table(result.tableId);
@@ -120,6 +120,12 @@ const buildTable = (planned: Planned[]) => {
   return { doc, table, tableId: result.tableId };
 };
 
+const describedFields = (doc: Document, tableId: TableId) => {
+  const described = doc.schema().tables.find(({ id }) => id === tableId);
+  if (described === undefined) throw new Error("the Table is described");
+  return described.fields;
+};
+
 const byName = (fields: readonly Field[]) =>
   fields
     .map(({ name, fieldType }) => ({ name, fieldType }))
@@ -133,9 +139,9 @@ const notARecordId = fc.oneof(
   fc.double({ noNaN: true }).filter((value) => !Number.isInteger(value)),
 );
 
-type Candidate = { record: Record<string, unknown>; valid: boolean; why: string };
+type RecordCandidate = { record: Record<string, unknown>; valid: boolean; why: string };
 
-const candidateOf = (planned: Planned[]): fc.Arbitrary<Candidate> => {
+const candidateOf = (planned: Planned[]): fc.Arbitrary<RecordCandidate> => {
   const fields = liveFields(planned);
   const valid = fc
     .tuple(
@@ -150,7 +156,7 @@ const candidateOf = (planned: Planned[]): fc.Arbitrary<Candidate> => {
       ),
     )
     .map(([id, values]): Record<string, unknown> => ({ id, ...values }));
-  const defects: fc.Arbitrary<Candidate>[] = [
+  const defects: fc.Arbitrary<RecordCandidate>[] = [
     valid.map((record) => ({ record, valid: true, why: "valid" })),
     valid.map(({ id: _, ...record }) => ({ record, valid: false, why: "no id" })),
     fc
@@ -194,10 +200,9 @@ describe("client and engine agree", () => {
         ([planned, candidates]) => {
           const { doc, table, tableId } = buildTable(planned);
           try {
-            const described = doc.schema().tables.find(({ id }) => id === tableId);
-            if (described === undefined) throw new Error("the Table is described");
-            expect(byName(described.fields)).toEqual(byName(liveFields(planned)));
-            const client = recordSchemaOf(described.fields);
+            const fields = describedFields(doc, tableId);
+            expect(byName(fields)).toEqual(byName(liveFields(planned)));
+            const client = recordSchemaOf(fields);
             const engine = table.recordSchema();
 
             for (const { record, valid, why } of candidates) {
@@ -271,10 +276,10 @@ describe("client and engine agree", () => {
               }
 
               if (last !== undefined) {
-                const described = doc.schema().tables.find(({ id }) => id === tableId);
-                if (described === undefined) throw new Error("the Table is described");
                 const read = table.read(last);
-                expect(recordSchemaOf(described.fields).safeParse(read).error).toBeUndefined();
+                expect(
+                  recordSchemaOf(describedFields(doc, tableId)).safeParse(read).error,
+                ).toBeUndefined();
               }
             }
             expect(doc.checkInvariants()).toEqual([]);
