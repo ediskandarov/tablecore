@@ -31,8 +31,8 @@ A named, typed attribute of a **Table**, defined by an **End user** at runtime.
 _Avoid_: column, attribute, property
 
 **Field type**:
-The kind of a **Field** (text, number, checkbox, date, link), which fixes the **Values** it accepts and their **Normalization**.
-_Avoid_: data type
+The kind of a **Field** (text, number, checkbox, date, link, url, email), which fixes the **Values** it accepts and their **Normalization**. How a Value is shown to an **End user** is not part of its Field type.
+_Avoid_: data type, logical type
 
 **Link**:
 A **Field** whose **Value** is an ordered list of **Records** of one **Table**, its target, which may be the Link's own Table.

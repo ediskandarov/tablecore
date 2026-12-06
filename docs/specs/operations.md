@@ -44,7 +44,7 @@ Type shape, trimmed to the decisions:
 
 ```ts
 // @tablecore/schema: every type below is z.input or z.output of these schemas
-fieldType: z.ZodEnum<["text", "number", "checkbox", "date", "link"]>
+fieldType: z.ZodEnum<["text", "number", "checkbox", "date", "link", "url", "email"]>  // reads brand date, url, email as CalendarDate, Url, Email
 columnFieldType: z.ZodEnum<["text", "number", "checkbox", "date"]>  // Field types stored in a Column
 fieldValue: { [T in FieldType]: z.ZodType }   // normalize_T, see Guarantee 1; link: RecordId[] without duplicates
 recordValue: { [T in FieldType]: z.ZodType }  // a Value or null in a Record; link: null reads as []
@@ -135,6 +135,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 7 Identifier safety            | `sql` tag and `Sql` type for every statement, quoting of every identifier, Values only as bound parameters                          |
 | 8 Referential integrity        | `link` Field type with `targetTableId`, Link Values, link tables, refusals that keep Links whole, Link invariant                    |
 | 9 Record timestamps            | clock option, `Timestamp`, `created_at` and `updated_at` on every Record, `at` on Journal entries, time invariant                   |
+| 10 Constrained text types      | `url` and `email` Field types, `Url`, `Email` and `CalendarDate` brands on reads                                                    |
 
 ## Testing Decisions
 
