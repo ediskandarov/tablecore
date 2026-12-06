@@ -1,6 +1,7 @@
 import {
+  type Name,
   recordId,
-  type TableMetadata,
+  type TableId,
   type Timestamp,
   timestamp,
   version,
@@ -8,10 +9,11 @@ import {
 
 import type { Entry } from "./entry.ts";
 import type { Violation } from "./invariants.ts";
+import type { DeletedTableName } from "./metadata.ts";
 import { createdAtColumn, idColumn, updatedAtColumn, versionColumn } from "./records.ts";
 import { quote, sql, type Sqlite } from "./sqlite.ts";
 
-export type TimeCheck = (table: TableMetadata) => Violation[];
+export type TimeCheck = (table: { tableId: TableId; name: Name | DeletedTableName }) => Violation[];
 
 export const checkJournalTimes = (entries: readonly Entry[], last: Timestamp): Violation[] => [
   ...entries.flatMap(({ seq, at }, index): Violation[] => {
@@ -40,7 +42,7 @@ export const timeCheckOf = (db: Sqlite, entries: readonly Entry[], last: Timesta
         const createdAt = timestamp.safeParse(row["created_at"]);
         const updatedAt = timestamp.safeParse(row["updated_at"]);
         if (!id.success || !found.success || !createdAt.success || !updatedAt.success) return [];
-        const record = { tableId: table.id, recordId: id.data };
+        const record = { tableId: table.tableId, recordId: id.data };
         const expected = entryTimes.get(found.data);
         return [
           ...(createdAt.data > updatedAt.data

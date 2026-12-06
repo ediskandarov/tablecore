@@ -29,6 +29,7 @@ import {
   rejectionOf,
   testTime,
   untyped,
+  untypedOpen,
   validReading,
   validTimestamp,
   versionAt,
@@ -39,22 +40,37 @@ type Notes = Table<typeof notesTable.fields>;
 
 const at = (iso: string) => timestamp.parse(iso);
 
-const settable = (iso: string) => {
-  let reading: number = Date.parse(iso);
+const settable = (iso: string, { step = 0 } = {}) => {
+  let reading: unknown = Date.parse(iso);
+  let reads = 0;
   return {
-    read: () => reading,
+    read: (): unknown => {
+      reads += 1;
+      const current = reading;
+      if (typeof reading === "number") reading += step;
+      return current;
+    },
     set: (next: string | number) => {
       reading = typeof next === "number" ? next : Date.parse(next);
     },
+    break: (next: unknown) => {
+      reading = next;
+    },
+    reads: () => reads,
   };
 };
 
+type Clock = ReturnType<typeof settable>;
+
+const openWith = (path: string, clock: Clock) =>
+  untypedOpen({ openDocument }).openDocument(path, { clock: clock.read });
+
 const withClock = (
-  start: string,
-  run: (doc: Document, notes: Notes, clock: ReturnType<typeof settable>) => void,
+  start: string | Clock,
+  run: (doc: Document, notes: Notes, clock: Clock) => void,
 ) => {
-  const clock = settable(start);
-  const doc = openDocument(":memory:", { clock: clock.read });
+  const clock = typeof start === "string" ? settable(start) : start;
+  const doc = openWith(":memory:", clock);
   try {
     run(doc, doc.table(doc.apply(notesTable).result.tableId), clock);
   } finally {
@@ -467,6 +483,9 @@ describe("an invalid clock reading", () => {
       earliestReading - 1,
       latestReading + 1,
       Number.MAX_VALUE,
+      { toString: 0 },
+      Object.create(null),
+      Symbol("now"),
     ),
     fc.double({ noNaN: true }).filter((value) => !Number.isInteger(value)),
     fc.integer({ min: latestReading + 1, max: Number.MAX_SAFE_INTEGER }),
@@ -482,7 +501,7 @@ describe("an invalid clock reading", () => {
           const { recordId, version } = created.result;
           const tableId = notesIdOf(doc);
           const before = { schema: doc.schema(), record: notes.read(recordId) };
-          clock.set(invalid as number);
+          clock.break(invalid);
 
           const attempts = [
             () => notes.apply({ type: "createRecord", values: {} }),
@@ -521,7 +540,7 @@ describe("Record times persist", () => {
   test("times and the last time issued survive prune and reopening, even with a clock behind them", () => {
     withTempFile((path) => {
       const ahead = settable("2026-03-10T00:00:00.000Z");
-      const first = openDocument(path, { clock: ahead.read });
+      const first = openWith(path, ahead);
       const { tableId } = first.apply(notesTable).result;
       const notes = first.table(tableId);
       const { recordId, version } = notes.apply({ type: "createRecord", values: {} }).result;
@@ -533,7 +552,7 @@ describe("Record times persist", () => {
       first.close();
 
       const behind = settable("2026-01-01T00:00:00.000Z");
-      const reopened = openDocument(path, { clock: behind.read });
+      const reopened = openWith(path, behind);
       try {
         const table = reopened.table(tableId);
         expect(table.read(recordId)).toEqual(before);
@@ -646,6 +665,31 @@ describe("checkInvariants() detects a wrong time", () => {
     const { result, violations } = corrupt([
       `UPDATE notes SET created_at = '2000-01-01T00:00:00.000Z', updated_at = '2000-01-01T00:00:00.000Z' WHERE id = 1`,
     ]);
+
+    expect(violations).toEqual<unknown>([
+      {
+        invariant: "time",
+        problem: "version",
+        tableId: result.tableId,
+        recordId: recordId.parse(1),
+        version: versionAt(2),
+        expected: testTime,
+        found: at("2000-01-01T00:00:00.000Z"),
+      },
+    ]);
+  });
+
+  test("a Record of a deleted Table, which undo can bring back, with a wrong time", () => {
+    const { result, violations } = corruptDocument(
+      notesTable,
+      [
+        `UPDATE _table_1 SET created_at = '2000-01-01T00:00:00.000Z', updated_at = '2000-01-01T00:00:00.000Z' WHERE id = 1`,
+      ],
+      (doc, created) => {
+        twoRecordsAt(doc, created);
+        doc.apply({ type: "deleteTable", tableId: created.tableId });
+      },
+    );
 
     expect(violations).toEqual<unknown>([
       {

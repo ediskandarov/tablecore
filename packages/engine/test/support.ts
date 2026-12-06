@@ -84,6 +84,9 @@ export const versionAt = (seq: number) => version.parse(seq);
 
 export const untyped = (target: { apply(op: unknown, options?: unknown): unknown }) => target;
 
+export const untypedOpen = (target: { openDocument(path: string, options?: unknown): Document }) =>
+  target;
+
 export const untypedPrune = (target: { prune(options: unknown): void }) => target;
 
 export const rejectionOf = (attempt: () => unknown) => {

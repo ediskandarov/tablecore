@@ -326,13 +326,15 @@ const checkTable = (db: Sqlite, table: SqlTable, checks: RecordChecks): Violatio
       table.columns.filter((column) => columns.includes(column.name)),
     ),
     ...checkRecords(db, table, columns),
-    ...(table.kind === "live" && engineColumns.every((name) => columns.includes(name))
+    ...(engineColumns.every((name) => columns.includes(name))
       ? [
-          ...checks.versions(table.metadata).map((wrong): Violation => ({
-            invariant: "version",
-            ...wrong,
-          })),
-          ...checks.times(table.metadata),
+          ...(table.kind === "live"
+            ? checks.versions(table.metadata).map((wrong): Violation => ({
+                invariant: "version",
+                ...wrong,
+              }))
+            : []),
+          ...checks.times(table),
         ]
       : []),
   ];
