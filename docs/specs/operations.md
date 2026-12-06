@@ -59,9 +59,10 @@ openDocument(path: string): Document           // ":memory:" for tests
 
 Document
   apply<F>(op: CreateTableInput<F>, options?: { expectedRevision?: number }): { seq; revision; result: { tableId: TableId<F>; fieldIds: FieldId[] } }
+  apply(op: { type: "undo"; seq: Seq }): { seq; revision; result: {} }
   table<F>(tableId: TableId<F>): Table<F>      // F: the Fields createTable declared, or any Fields for an id from schema()
   schema(): DocumentSchema & { revision }
-  prune(seq): void
+  prune(options: { keepLast: number }): void
   checkInvariants(): Violation[]               // empty when every invariant holds
   close(): void
 
@@ -84,8 +85,9 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | `createRecord` | `table.apply`              | `values` (missing Fields have no Value)                             | `recordId`            |
 | `updateRecord` | `table.apply`              | `recordId`, `values` (missing Fields unchanged)                     |                       |
 | `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table | tuple of results      |
+| `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                      |                       |
 
-- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision` and an unknown id are rejected with errors distinct from validation errors.
+- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, an unknown id and an undo refused by a Conflict (`ConflictError`) are rejected with errors distinct from validation errors.
 - Changing a Field's type is not an Operation yet.
 - A rename of a Name is an `ALTER TABLE … RENAME` in the same transaction as the Metadata change.
 - Delete is soft: the Table or Column is renamed to an engine name starting with `_`, freeing its Name, and disappears from `schema()` and `recordSchema()`.
@@ -93,14 +95,15 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 ### Journal, `seq` and Revision (ADR 0010)
 
 - Every Operation of either kind is appended to one Journal; `seq` is its `INTEGER PRIMARY KEY AUTOINCREMENT`.
-- For Record Operations the Journal stores only the inverse: old Values of the changed Fields, or the created `recordId`.
+- For Record Operations the Journal stores only the inverse: old Values of the changed Fields, or the created `recordId`. Every entry also records what it touched.
 - The Revision is stored in the Document, grows by exactly 1 with each schema Operation, is unchanged by Record Operations, and never decreases, not even on undo.
-- `prune(seq)` deletes Journal entries before `seq`, ends undo before that point, and drops Tables and Columns soft-deleted before it. Neither counter resets.
-- The undo interface is decided in Guarantee 5.
+- `prune({ keepLast })` keeps the latest `keepLast` entries, ends undo of the dropped ones, and drops the Tables and Columns they soft-deleted. Neither counter resets.
+- Undo is `{ type: "undo", seq }`, appended to the Journal like any other Operation; see [Reversibility](reversibility.md).
 
 ### Invariants reported by `checkInvariants()`
 
 - Every Column holds a single SQLite storage class plus `NULL`.
+- Every soft-deleted Table or Field was soft-deleted by an entry still in the Journal.
 - `seq` strictly increases.
 - Across the Journal, the Revision grows by exactly 1 on each schema Operation and stays the same on each Record Operation; the Document's Revision equals the last entry's, or is not below it when the Journal is empty.
 
@@ -112,7 +115,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 2 Metadata and physical schema | `renameTable`, `deleteTable`, `addField`, `renameField`, `deleteField`, soft delete                                                 |
 | 3 Operation atomicity          | one `BEGIN IMMEDIATE` transaction per Operation, `batch`                                                                            |
 | 4 Schema conformance           | `recordSchema` and `read` follow the current Metadata after any Operation, record-conformance invariant                             |
-| 5 Reversibility                | Journal of inverses, undo, `prune`                                                                                                  |
+| 5 Reversibility                | `seq` in every result, Journal of inverses and touches, undo, `ConflictError`, `prune`, soft-delete invariant                       |
 | 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Journal invariants                                                                             |
 | 7 Identifier safety            | quoting of every identifier, Name validation as the only path for user text into SQL                                                |
 
