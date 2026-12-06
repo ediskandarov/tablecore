@@ -4,7 +4,7 @@ import { z } from "zod";
 import { type Action, action, sameTouch } from "./actions.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
-const journal = quote("_journal");
+export const journal = quote("_journal");
 
 export const createJournal = (db: Sqlite) => {
   db.run(
@@ -76,3 +76,9 @@ export const entriesBetween = (db: Sqlite, after: Seq, before: Seq): Entry[] =>
       [after, before],
     )
     .map((row) => entry.parse(row));
+
+export const pruneJournal = (db: Sqlite, keepLast: number) =>
+  db.run(
+    `DELETE FROM ${journal} WHERE seq NOT IN (SELECT seq FROM ${journal} ORDER BY seq DESC LIMIT ?)`,
+    [keepLast],
+  );

@@ -6,13 +6,16 @@ import {
   fieldMetadata,
   type Name,
   type Seq,
+  seq,
   type TableId,
   tableId,
   type TableMetadata,
   tableMetadata,
 } from "@tablecore/schema";
+import { z } from "zod";
 
 import { UnknownIdError } from "./errors.ts";
+import { journal } from "./journal.ts";
 import { quote, type Sqlite, type SqlRow } from "./sqlite.ts";
 
 const tables = quote("_tables");
@@ -173,3 +176,35 @@ export const fieldColumnsOf = (db: Sqlite, table: TableMetadata): FieldColumn[] 
   ...table.fields.map((field) => ({ field, column: field.name })),
   ...deletedFieldsOf(db, table.id).map((field) => ({ field, column: deletedColumnName(field.id) })),
 ];
+
+const softDelete = z.object({ tableId, fieldId: fieldId.nullable(), seq });
+
+export const softDeletesOutsideJournal = (db: Sqlite) =>
+  db
+    .all(
+      `SELECT id AS tableId, NULL AS fieldId, deleted_seq AS seq FROM ${tables}
+        WHERE deleted_seq IS NOT NULL AND deleted_seq NOT IN (SELECT seq FROM ${journal})
+      UNION ALL
+      SELECT table_id AS tableId, id AS fieldId, deleted_seq AS seq FROM ${fields}
+        WHERE deleted_seq IS NOT NULL AND deleted_seq NOT IN (SELECT seq FROM ${journal})
+      ORDER BY tableId, fieldId`,
+    )
+    .map((row) => softDelete.parse(row));
+
+const physicalTableName = (db: Sqlite, table: TableId) =>
+  liveTable(db, table)?.name ?? deletedTableName(table);
+
+export const removeSoftDeletesOutsideJournal = (db: Sqlite) => {
+  for (const { tableId, fieldId } of softDeletesOutsideJournal(db)) {
+    if (fieldId === null) {
+      db.run(`DROP TABLE ${quote(deletedTableName(tableId))}`);
+      db.run(`DELETE FROM ${fields} WHERE table_id = ?`, [tableId]);
+      db.run(`DELETE FROM ${tables} WHERE id = ?`, [tableId]);
+    } else if (db.all(`SELECT 1 FROM ${tables} WHERE id = ?`, [tableId]).length > 0) {
+      db.run(
+        `ALTER TABLE ${quote(physicalTableName(db, tableId))} DROP COLUMN ${quote(deletedColumnName(fieldId))}`,
+      );
+      db.run(`DELETE FROM ${fields} WHERE id = ?`, [fieldId]);
+    }
+  }
+};

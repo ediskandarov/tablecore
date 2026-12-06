@@ -10,6 +10,7 @@ import type {
   DocumentSchema,
   FieldInput,
   FieldShapes,
+  PruneOptions,
   RenameFieldInput,
   RenameFieldResult,
   RenameTableInput,
@@ -21,12 +22,12 @@ import type {
   UndoInput,
   UndoResult,
 } from "@tablecore/schema";
-import { undo as undoOperation } from "@tablecore/schema";
+import { pruneOptions, undo as undoOperation } from "@tablecore/schema";
 import { z } from "zod";
 
 import { checkInvariants, type Violation } from "./invariants.ts";
-import { type Applied, createJournal, journaled } from "./journal.ts";
-import { createMetadata, listTables } from "./metadata.ts";
+import { type Applied, createJournal, journaled, pruneJournal } from "./journal.ts";
+import { createMetadata, listTables, removeSoftDeletesOutsideJournal } from "./metadata.ts";
 import { applySchemaOperation } from "./schemaOperations.ts";
 import { openSqlite } from "./sqlite.ts";
 import { openTable, type Table } from "./table.ts";
@@ -47,6 +48,7 @@ export type Document = {
   apply(op: UndoInput): Applied<UndoResult>;
   table<F extends FieldShapes>(tableId: TableId<F>): Table<F>;
   schema(): DocumentSchema;
+  prune(options: PruneOptions): void;
   checkInvariants(): Violation[];
   close(): void;
 };
@@ -80,6 +82,13 @@ export const openDocument = (path: string): Document => {
     apply,
     table: (tableId) => openTable(db, tableId),
     schema: () => ({ tables: listTables(db) }),
+    prune: (options) => {
+      const { keepLast } = pruneOptions.parse(options);
+      db.transaction(() => {
+        pruneJournal(db, keepLast);
+        removeSoftDeletesOutsideJournal(db);
+      });
+    },
     checkInvariants: () => checkInvariants(db),
     close: () => db.close(),
   };

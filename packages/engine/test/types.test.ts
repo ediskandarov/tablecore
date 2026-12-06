@@ -228,4 +228,35 @@ describe("end-to-end types", () => {
       });
     });
   });
+
+  test("every apply returns a branded seq, and undo takes one back", () => {
+    withNotes((table, doc) => {
+      const created = table.apply({ type: "createRecord", values: {} });
+      expectTypeOf(created.seq).toEqualTypeOf<Seq>();
+      expectTypeOf(
+        table.apply({ type: "batch", operations: [{ type: "createRecord", values: {} }] }).seq,
+      ).toEqualTypeOf<Seq>();
+
+      expectTypeOf(doc.apply({ type: "undo", seq: created.seq })).toEqualTypeOf<{
+        seq: Seq;
+        result: Record<string, never>;
+      }>();
+      expectTypeOf(doc.prune({ keepLast: 0 })).toEqualTypeOf<void>();
+
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a Seq
+        doc.apply({ type: "undo", seq: 1 });
+        // @ts-expect-error a RecordId is not a Seq
+        doc.apply({ type: "undo", seq: created.result.recordId });
+        // @ts-expect-error undo goes through the Document, not a Table
+        table.apply({ type: "undo", seq: created.seq });
+        // @ts-expect-error undo takes nothing but the seq
+        doc.apply({ type: "undo", seq: created.seq, tableId: 1 });
+        // @ts-expect-error an undo inside a batch is not allowed
+        doc.apply({ type: "batch", operations: [{ type: "undo", seq: created.seq }] });
+        // @ts-expect-error prune takes how many entries to keep
+        doc.prune({ seq: created.seq });
+      });
+    });
+  });
 });

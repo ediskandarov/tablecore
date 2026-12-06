@@ -220,3 +220,7 @@ export type UndoInput = InputWith<typeof undo, { seq: Seq }>;
 export const undoResult = z.strictObject({});
 
 export type UndoResult = z.output<typeof undoResult>;
+
+export const pruneOptions = z.strictObject({ keepLast: z.int().nonnegative() });
+
+export type PruneOptions = z.input<typeof pruneOptions>;

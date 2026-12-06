@@ -3,6 +3,7 @@ import {
   type FieldMetadata,
   type Name,
   recordId,
+  seq,
   type TableId,
   tableId,
   type TableMetadata,
@@ -18,6 +19,7 @@ import {
   deletedTableName,
   listDeletedTables,
   listTables,
+  softDeletesOutsideJournal,
 } from "./metadata.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
@@ -66,10 +68,18 @@ const recordConformanceViolation = z.strictObject({
   ),
 });
 
+const softDeleteViolation = z.strictObject({
+  invariant: z.literal("softDelete"),
+  tableId,
+  fieldId: fieldId.nullable(),
+  seq,
+});
+
 export const violation = z.discriminatedUnion("invariant", [
   storageClassViolation,
   physicalSchemaViolation,
   recordConformanceViolation,
+  softDeleteViolation,
 ]);
 
 export type Violation = z.output<typeof violation>;
@@ -215,5 +225,9 @@ export const checkInvariants = (db: Sqlite): Violation[] => {
     ...tables
       .filter((table) => present.includes(table.name))
       .flatMap((table) => checkTable(db, table)),
+    ...softDeletesOutsideJournal(db).map((softDelete): Violation => ({
+      invariant: "softDelete",
+      ...softDelete,
+    })),
   ];
 };

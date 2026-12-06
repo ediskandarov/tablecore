@@ -61,6 +61,8 @@ export {
   type SchemaBatchInput,
   type SchemaBatchResult,
   type SchemaResultOf,
+  pruneOptions,
+  type PruneOptions,
   type UndoInput,
   type UndoResult,
   type UpdateRecordInput,
