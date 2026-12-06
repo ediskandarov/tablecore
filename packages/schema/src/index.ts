@@ -5,7 +5,17 @@ export {
   type FieldValue,
   type FieldValueInput,
 } from "./fieldValue.ts";
-export { fieldId, recordId, seq, tableId, type FieldId, type RecordId, type Seq } from "./ids.ts";
+export {
+  fieldId,
+  recordId,
+  revision,
+  seq,
+  tableId,
+  type FieldId,
+  type RecordId,
+  type Revision,
+  type Seq,
+} from "./ids.ts";
 export {
   documentSchema,
   fieldMetadata,
@@ -18,6 +28,8 @@ export { label, name, nameTaken, type Name } from "./names.ts";
 export {
   addField,
   addFieldResult,
+  applyOptions,
+  type ApplyOptions,
   batchOf,
   createRecord,
   createRecordResult,

@@ -102,7 +102,11 @@ describe("schema batch", () => {
                 expect("result" in batch && resultOf(batch.result)).toEqual(
                   oneByOne.results.map((r) => resultOf(r)),
                 );
-                expect(batchDoc.schema()).toEqual(oneByOneDoc.schema());
+                expect(batchDoc.schema().tables).toEqual(oneByOneDoc.schema().tables);
+                expect<number>(batchDoc.schema().revision).toBe(before.revision + 1);
+                expect<number>(oneByOneDoc.schema().revision).toBe(
+                  before.revision + operations.length,
+                );
               }
               expect(batchDoc.checkInvariants()).toEqual([]);
             });

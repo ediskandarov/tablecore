@@ -47,6 +47,10 @@ export type Action = z.output<typeof action>;
 
 export type ActionOf<T extends Action["type"]> = Extract<Action, { type: T }>;
 
+const recordActions = new Set<Action["type"]>(["writeValues", "deleteRecord", "insertRecord"]);
+
+export const isSchemaAction = ({ type }: Action) => !recordActions.has(type);
+
 export const touched = {
   table: (tableId: TableId, name?: Name): Touch[] => [
     { kind: "table", tableId },
@@ -60,7 +64,9 @@ export const touched = {
     { kind: "record", tableId, recordId },
   ],
   values: (tableId: TableId, recordId: RecordId, values: StoredValues): Touch[] =>
-    values.map(([fieldId]) => ({ kind: "value", tableId, recordId, fieldId })),
+    values.length === 0
+      ? touched.record(tableId, recordId)
+      : values.map(([fieldId]) => ({ kind: "value", tableId, recordId, fieldId })),
 };
 
 export type Requirement = Extract<Touch, { kind: "table" | "field" }>;

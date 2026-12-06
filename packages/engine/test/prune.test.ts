@@ -99,7 +99,7 @@ describe("prune", () => {
 
       doc.prune({ keepLast: 0 });
       expect(doc.checkInvariants()).toEqual([]);
-      expect(doc.schema()).toEqual({ tables: [] });
+      expect(doc.schema().tables).toEqual([]);
     });
   });
 

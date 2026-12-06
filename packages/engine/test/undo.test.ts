@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ConflictError, UnknownIdError } from "@tablecore/engine";
-import { seq } from "@tablecore/schema";
+import { revision, seq } from "@tablecore/schema";
 import { ZodError } from "zod";
 
 import { rejectionOf, untyped, withNotes } from "./support.ts";
@@ -54,7 +54,11 @@ describe("undo of updateRecord", () => {
 
       const undone = doc.apply({ type: "undo", seq: updated });
 
-      expect(undone).toEqual({ seq: seq.parse(updated + 2), result: {} });
+      expect(undone).toEqual({
+        seq: seq.parse(updated + 2),
+        revision: revision.parse(1),
+        result: {},
+      });
       expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: "kept" });
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -85,9 +89,11 @@ describe("undo of updateRecord", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        reason: "undo",
-        seq: second,
-        touched: [{ kind: "value", tableId: table.id, recordId, fieldId: table.fields[0]?.id }],
+        conflict: {
+          reason: "undo",
+          seq: second,
+          touched: [{ kind: "value", tableId: table.id, recordId, fieldId: table.fields[0]?.id }],
+        },
       });
       expect(notes.read(recordId)).toEqual({
         id: recordId,
@@ -150,8 +156,11 @@ describe("undo of createRecord", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: updated,
-        touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[1]?.id }],
+        conflict: {
+          reason: "undo",
+          seq: updated,
+          touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[1]?.id }],
+        },
       });
       expect(notes.read(recordId)).toEqual({
         id: recordId,
@@ -244,8 +253,11 @@ describe("cancelled pairs", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: second.seq,
-        touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[0]?.id }],
+        conflict: {
+          reason: "undo",
+          seq: second.seq,
+          touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[0]?.id }],
+        },
       });
 
       doc.apply({ type: "undo", seq: redone.seq });
@@ -271,7 +283,7 @@ describe("undo of schema Operations", () => {
 
       doc.apply({ type: "undo", seq: undone.seq });
 
-      expect(doc.schema()).toEqual(before);
+      expect(doc.schema().tables).toEqual(before.tables);
       expect(notes.recordSchema().shape).toHaveProperty("title");
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -338,8 +350,11 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: updated.seq,
-        touched: [{ kind: "value", tableId: table.id, recordId, fieldId: added.result.fieldId }],
+        conflict: {
+          reason: "undo",
+          seq: updated.seq,
+          touched: [{ kind: "value", tableId: table.id, recordId, fieldId: added.result.fieldId }],
+        },
       });
       expect(doc.schema()).toEqual(before);
     });
@@ -385,8 +400,11 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: record.seq,
-        touched: [{ kind: "record", tableId, recordId: record.result.recordId }],
+        conflict: {
+          reason: "undo",
+          seq: record.seq,
+          touched: [{ kind: "record", tableId, recordId: record.result.recordId }],
+        },
       });
       expect(doc.table(tableId).read(record.result.recordId)).toEqual<unknown>({
         id: record.result.recordId,
@@ -417,8 +435,11 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: updated.seq,
-        touched: [{ kind: "value", tableId, recordId, fieldId: fieldIds[0] }],
+        conflict: {
+          reason: "undo",
+          seq: updated.seq,
+          touched: [{ kind: "value", tableId, recordId, fieldId: fieldIds[0] }],
+        },
       });
     });
   });
@@ -439,9 +460,9 @@ describe("undo of schema Operations", () => {
       const error = rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }));
 
       expect(error).toBeInstanceOf(ConflictError);
-      expect(error).toMatchObject({ seq: added.seq });
+      expect(error).toMatchObject({ conflict: { reason: "undo", seq: added.seq } });
       expect(error).toHaveProperty(
-        "touched",
+        ["conflict", "touched"],
         expect.arrayContaining([{ kind: "field", tableId, fieldId: added.result.fieldId }]),
       );
       expect(doc.schema()).toEqual(before);
@@ -477,7 +498,7 @@ describe("undo of schema Operations", () => {
       doc.apply({ type: "undo", seq: deletedTable.seq });
       doc.apply({ type: "undo", seq: deletedField.seq });
 
-      expect(doc.schema()).toEqual(before);
+      expect(doc.schema().tables).toEqual(before.tables);
       expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -495,7 +516,7 @@ describe("undo of schema Operations", () => {
       doc.apply({ type: "undo", seq: table_.seq });
       doc.apply({ type: "undo", seq: field.seq });
 
-      expect(doc.schema()).toEqual(before);
+      expect(doc.schema().tables).toEqual(before.tables);
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -519,8 +540,11 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: added.seq,
-        touched: [{ kind: "fieldName", tableId: table.id, name: "title" }],
+        conflict: {
+          reason: "undo",
+          seq: added.seq,
+          touched: [{ kind: "fieldName", tableId: table.id, name: "title" }],
+        },
       });
       expect(doc.schema()).toEqual(before);
     });
@@ -536,9 +560,9 @@ describe("undo of schema Operations", () => {
       const error = rejectionOf(() => doc.apply({ type: "undo", seq: first.seq }));
 
       expect(error).toBeInstanceOf(ConflictError);
-      expect(error).toMatchObject({ seq: second.seq });
+      expect(error).toMatchObject({ conflict: { reason: "undo", seq: second.seq } });
       expect(error).toHaveProperty(
-        "touched",
+        ["conflict", "touched"],
         expect.arrayContaining([{ kind: "table", tableId: table.id }]),
       );
     });
@@ -562,8 +586,11 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: deleted.seq,
-        touched: [{ kind: "field", tableId: table.id, fieldId: title.id }],
+        conflict: {
+          reason: "undo",
+          seq: deleted.seq,
+          touched: [{ kind: "field", tableId: table.id, fieldId: title.id }],
+        },
       });
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -592,7 +619,7 @@ describe("undo of a batch", () => {
       });
       doc.apply({ type: "undo", seq: batch.seq });
 
-      expect(doc.schema()).toEqual(before);
+      expect(doc.schema().tables).toEqual(before.tables);
       expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
     });

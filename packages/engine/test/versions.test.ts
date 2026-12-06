@@ -72,7 +72,10 @@ describe("Record Versions", () => {
             );
 
             expect(error).toBeInstanceOf(ConflictError);
-            expect(error).toMatchObject({ reason: "version", seq: current.seq, path: [] });
+            expect(error).toMatchObject({
+              conflict: { reason: "version", recordId, version: current.seq },
+              path: [],
+            });
             expect(notes.read(recordId)).toEqual(before);
             expect(notes.apply({ type: "createRecord", values: {} }).seq).toBe(seq.parse(4));
             expect(doc.checkInvariants()).toEqual([]);
@@ -131,7 +134,10 @@ describe("Record Versions", () => {
       );
 
       expect(error).toBeInstanceOf(ConflictError);
-      expect(error).toMatchObject({ reason: "version", seq: version, path: ["operations", 1] });
+      expect(error).toMatchObject({
+        conflict: { reason: "version", recordId, version },
+        path: ["operations", 1],
+      });
       expect(notes.read(recordId)).toEqual({ id: recordId, version, title: null, body: null });
     });
   });
@@ -153,6 +159,24 @@ describe("Record Versions", () => {
       doc.apply({ type: "undo", seq: undone.seq });
       expect(notes.read(recordId)).toMatchObject({ version: updated.seq, title: "b" });
       expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("an updateRecord that writes no Value still changes the Record, so undo of its createRecord conflicts", () => {
+    withNotes((notes, doc) => {
+      const created = notes.apply({ type: "createRecord", values: {} });
+      const { recordId, version } = created.result;
+      const updated = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: {},
+      });
+
+      expect(notes.read(recordId).version).toBe(updated.seq);
+      expect(rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }))).toMatchObject({
+        conflict: { reason: "undo", seq: updated.seq },
+      });
     });
   });
 

@@ -1,28 +1,55 @@
-import { type Seq, seq, type Touch, touch } from "@tablecore/schema";
+import {
+  type ApplyOptions,
+  applyOptions,
+  type Revision,
+  revision,
+  type Seq,
+  seq,
+  type Touch,
+  touch,
+} from "@tablecore/schema";
 import { z } from "zod";
 
-import { type Action, action, sameTouch } from "./actions.ts";
+import { type Action, action, isSchemaAction, sameTouch } from "./actions.ts";
+import { ConflictError } from "./errors.ts";
 import { listSoftDeletes } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 export const journal = quote("_journal");
+
+const document = quote("_document");
 
 export const createJournal = (db: Sqlite) => {
   db.run(
     `CREATE TABLE IF NOT EXISTS ${journal} (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       undoes INTEGER,
+      revision INTEGER NOT NULL DEFAULT 0,
       inverse TEXT NOT NULL DEFAULT '[]',
       touches TEXT NOT NULL DEFAULT '[]'
     )`,
   );
+  db.run(`CREATE TABLE IF NOT EXISTS ${document} (revision INTEGER NOT NULL)`);
+  db.run(
+    `INSERT INTO ${document} (revision) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM ${document})`,
+  );
 };
+
+export const currentRevision = (db: Sqlite): Revision => {
+  const [row] = db.all(`SELECT revision FROM ${document}`);
+  return revision.parse(row?.["revision"]);
+};
+
+export const revisionAfter = (before: number, inverse: readonly Action[]) =>
+  revision.parse(before + (inverse.some(isSchemaAction) ? 1 : 0));
 
 export type Change = { inverse: Action; touches: Touch[] };
 
 export type Changed<R> = { result: R; change: Change };
 
 export type Applied<R> = { seq: Seq; result: R };
+
+export type Revised<R> = { seq: Seq; revision: Revision; result: R };
 
 const json = <S extends z.ZodType>(schema: S) =>
   z
@@ -33,6 +60,7 @@ const json = <S extends z.ZodType>(schema: S) =>
 const entry = z.object({
   seq,
   undoes: seq.nullable(),
+  revision,
   inverse: json(z.array(action)),
   touches: json(z.array(touch)),
 });
@@ -44,18 +72,31 @@ const uniqueTouches = (touches: Touch[]) =>
 
 export const journaled = <R>(
   db: Sqlite,
+  options: ApplyOptions | undefined,
   work: (seq: Seq) => { result: R; changes: Change[]; undoes?: Seq },
-): Applied<R> =>
+): Revised<R> =>
   db.transaction(() => {
+    const { expectedRevision } = applyOptions.parse(options ?? {});
+    const before = currentRevision(db);
+    if (expectedRevision !== undefined && expectedRevision !== before) {
+      throw new ConflictError({ reason: "revision", revision: before });
+    }
     const appended = seq.parse(db.run(`INSERT INTO ${journal} DEFAULT VALUES`).lastInsertRowid);
     const { result, changes, undoes = null } = work(appended);
-    db.run(`UPDATE ${journal} SET undoes = ?, inverse = ?, touches = ? WHERE seq = ?`, [
-      undoes,
-      JSON.stringify(changes.map(({ inverse }) => inverse).toReversed()),
-      JSON.stringify(uniqueTouches(changes.flatMap(({ touches }) => touches))),
-      appended,
-    ]);
-    return { seq: appended, result };
+    const inverse = changes.map(({ inverse }) => inverse).toReversed();
+    const after = revisionAfter(before, inverse);
+    db.run(
+      `UPDATE ${journal} SET undoes = ?, revision = ?, inverse = ?, touches = ? WHERE seq = ?`,
+      [
+        undoes,
+        after,
+        JSON.stringify(inverse),
+        JSON.stringify(uniqueTouches(changes.flatMap(({ touches }) => touches))),
+        appended,
+      ],
+    );
+    db.run(`UPDATE ${document} SET revision = ?`, [after]);
+    return { seq: appended, revision: after, result };
   });
 
 export const changedOneOrBatch = <R>(
@@ -67,7 +108,7 @@ export const changedOneOrBatch = <R>(
 
 export const findEntry = (db: Sqlite, target: Seq, before: Seq): Entry | undefined => {
   const [row] = db.all(
-    `SELECT seq, undoes, inverse, touches FROM ${journal} WHERE seq = ? AND seq < ?`,
+    `SELECT seq, undoes, revision, inverse, touches FROM ${journal} WHERE seq = ? AND seq < ?`,
     [target, before],
   );
   return row === undefined ? undefined : entry.parse(row);
@@ -76,15 +117,23 @@ export const findEntry = (db: Sqlite, target: Seq, before: Seq): Entry | undefin
 export const entriesBetween = (db: Sqlite, after: Seq, before: Seq): Entry[] =>
   db
     .all(
-      `SELECT seq, undoes, inverse, touches FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`,
+      `SELECT seq, undoes, revision, inverse, touches FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`,
       [after, before],
     )
     .map((row) => entry.parse(row));
 
 export const listEntries = (db: Sqlite): Entry[] =>
   db
-    .all(`SELECT seq, undoes, inverse, touches FROM ${journal} ORDER BY seq`)
+    .all(`SELECT seq, undoes, revision, inverse, touches FROM ${journal} ORDER BY seq`)
     .map((row) => entry.parse(row));
+
+export const seqCounter = (db: Sqlite) => {
+  const [row] = db.all(`SELECT seq FROM sqlite_sequence WHERE name = '_journal'`);
+  return z
+    .int()
+    .nonnegative()
+    .parse(row?.["seq"] ?? 0);
+};
 
 export const pruneJournal = (db: Sqlite, keepLast: number) =>
   db.run(

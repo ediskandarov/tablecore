@@ -142,7 +142,8 @@ const conflictIn = (later: Entry[], inverse: Action[]) => {
   const blockers = inverse.map(blocks);
   for (const entry of later) {
     const overlapping = entry.touches.filter((t) => blockers.some((blocked) => blocked(t)));
-    if (overlapping.length > 0) return new ConflictError(entry.seq, overlapping, "undo");
+    if (overlapping.length > 0)
+      return new ConflictError({ reason: "undo", seq: entry.seq, touched: overlapping });
   }
   return undefined;
 };
@@ -159,7 +160,7 @@ export const undo = (db: Sqlite, undoSeq: Seq, target: Seq) => {
       if (!isLive(db, requirement)) {
         const removed = later.find(({ touches }) => touches.some((t) => sameTouch(t, requirement)));
         assert(removed !== undefined, "a later entry in effect removed what the undo needs");
-        throw new ConflictError(removed.seq, [requirement], "undo");
+        throw new ConflictError({ reason: "undo", seq: removed.seq, touched: [requirement] });
       }
     }
     return { inverse: handling.run(db, undoSeq, action), touches: handling.touches(action) };

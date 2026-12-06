@@ -1,4 +1,5 @@
 import {
+  type ApplyOptions,
   createRecord,
   type CreateRecordInput,
   type CreateRecordResult,
@@ -32,10 +33,11 @@ import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export type Table<F extends FieldShapes = FieldShapes> = {
-  apply(op: CreateRecordInput<F>): Applied<CreateRecordResult>;
-  apply(op: UpdateRecordInput<F>): Applied<UpdateRecordResult>;
+  apply(op: CreateRecordInput<F>, options?: ApplyOptions): Applied<CreateRecordResult>;
+  apply(op: UpdateRecordInput<F>, options?: ApplyOptions): Applied<UpdateRecordResult>;
   apply<const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]]>(
     op: RecordBatchInput<F, Ops>,
+    options?: ApplyOptions,
   ): Applied<RecordBatchResult<Ops>>;
   read(recordId: RecordId): RecordOf<F>;
   recordSchema(): RecordSchema<F>;
@@ -93,7 +95,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
         const version = versionOf(db, table, op.recordId);
         const before = versionsBefore.get(op.recordId) ?? version;
         if (op.expectedVersion !== before) {
-          throw new ConflictError(before, touched.record(table.id, op.recordId), "version");
+          throw new ConflictError({ reason: "version", recordId: op.recordId, version: before });
         }
         versionsBefore.set(op.recordId, before);
         const old = replaceValues(db, table, op.recordId, values);
@@ -115,21 +117,22 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     }
   };
 
-  function apply(op: CreateRecordInput<F>): Applied<CreateRecordResult>;
-  function apply(op: UpdateRecordInput<F>): Applied<UpdateRecordResult>;
+  function apply(op: CreateRecordInput<F>, options?: ApplyOptions): Applied<CreateRecordResult>;
+  function apply(op: UpdateRecordInput<F>, options?: ApplyOptions): Applied<UpdateRecordResult>;
   function apply<
     const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]],
-  >(op: RecordBatchInput<F, Ops>): Applied<RecordBatchResult<Ops>>;
-  function apply(input: unknown) {
-    return journaled(db, (seq) => {
+  >(op: RecordBatchInput<F, Ops>, options?: ApplyOptions): Applied<RecordBatchResult<Ops>>;
+  function apply(input: unknown, options?: ApplyOptions) {
+    const { seq, result } = journaled(db, options, (appended) => {
       const table = current();
       const versionsBefore = new Map<RecordId, Seq>();
       return changedOneOrBatch(
         applyOneOrBatch(input, recordOperationOf(table), (op) =>
-          runRecordOperation(seq, table, versionsBefore, op),
+          runRecordOperation(appended, table, versionsBefore, op),
         ),
       );
     });
+    return { seq, result };
   }
 
   return {

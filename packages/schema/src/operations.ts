@@ -1,7 +1,16 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
-import { type FieldId, fieldId, recordId, type Seq, seq, tableId } from "./ids.ts";
+import {
+  type FieldId,
+  fieldId,
+  recordId,
+  type Revision,
+  revision,
+  type Seq,
+  seq,
+  tableId,
+} from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
 import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
 
@@ -225,3 +234,7 @@ export type UndoResult = z.output<typeof undoResult>;
 export const pruneOptions = z.strictObject({ keepLast: z.int().nonnegative() });
 
 export type PruneOptions = z.input<typeof pruneOptions>;
+
+export const applyOptions = z.strictObject({ expectedRevision: revision.optional() });
+
+export type ApplyOptions = InputWith<typeof applyOptions, { expectedRevision?: Revision }>;

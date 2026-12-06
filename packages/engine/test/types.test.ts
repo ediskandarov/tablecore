@@ -6,6 +6,8 @@ import {
   type Name,
   type RecordId,
   recordId,
+  type Revision,
+  revision,
   type Seq,
   type TableId,
   tableId,
@@ -107,7 +109,11 @@ describe("end-to-end types", () => {
         fieldType: "date",
       } as const;
 
-      expectTypeOf(doc.apply(op)).toEqualTypeOf<{ seq: Seq; result: { fieldId: FieldId } }>();
+      expectTypeOf(doc.apply(op)).toEqualTypeOf<{
+        seq: Seq;
+        revision: Revision;
+        result: { fieldId: FieldId };
+      }>();
 
       compileOnly(() => {
         // @ts-expect-error a plain number is not a TableId
@@ -132,10 +138,10 @@ describe("end-to-end types", () => {
 
       expectTypeOf(
         doc.apply({ type: "renameTable", tableId: described.id, label: "Memos" }),
-      ).toEqualTypeOf<{ seq: Seq; result: Record<string, never> }>();
+      ).toEqualTypeOf<{ seq: Seq; revision: Revision; result: Record<string, never> }>();
       expectTypeOf(
         doc.apply({ type: "renameField", fieldId: title.id, name: "headline" }),
-      ).toEqualTypeOf<{ seq: Seq; result: Record<string, never> }>();
+      ).toEqualTypeOf<{ seq: Seq; revision: Revision; result: Record<string, never> }>();
 
       compileOnly(() => {
         // @ts-expect-error a plain number is not a TableId
@@ -160,10 +166,12 @@ describe("end-to-end types", () => {
 
       expectTypeOf(doc.apply({ type: "deleteField", fieldId: field.id })).toEqualTypeOf<{
         seq: Seq;
+        revision: Revision;
         result: Record<string, never>;
       }>();
       expectTypeOf(doc.apply({ type: "deleteTable", tableId: described.id })).toEqualTypeOf<{
         seq: Seq;
+        revision: Revision;
         result: Record<string, never>;
       }>();
 
@@ -248,6 +256,7 @@ describe("end-to-end types", () => {
 
       expectTypeOf(doc.apply({ type: "undo", seq: created.seq })).toEqualTypeOf<{
         seq: Seq;
+        revision: Revision;
         result: Record<string, never>;
       }>();
       expectTypeOf(doc.prune({ keepLast: 0 })).toEqualTypeOf<void>();
@@ -290,6 +299,46 @@ describe("end-to-end types", () => {
         table.apply({ type: "createRecord", expectedVersion: version, values: {} });
         // @ts-expect-error a write never takes version in values
         table.apply({ type: "createRecord", values: { version } });
+      });
+    });
+  });
+
+  test("schema() and every doc.apply carry the Revision, which any apply can expect", () => {
+    withNotes((table, doc) => {
+      const { revision: current, tables } = doc.schema();
+      expectTypeOf(current).toEqualTypeOf<Revision>();
+      const [described] = tables;
+      if (described === undefined) throw new Error("notes is described");
+
+      const renamed = doc.apply(
+        { type: "renameTable", tableId: described.id, label: "Memos" },
+        { expectedRevision: current },
+      );
+      expectTypeOf(renamed.revision).toEqualTypeOf<Revision>();
+      const created = table.apply(
+        { type: "createRecord", values: {} },
+        { expectedRevision: renamed.revision },
+      );
+      expectTypeOf(created).toEqualTypeOf<{
+        seq: Seq;
+        result: { recordId: RecordId; version: Seq };
+      }>();
+      doc.apply({ type: "undo", seq: created.seq }, { expectedRevision: renamed.revision });
+      doc.apply(
+        { type: "batch", operations: [{ type: "deleteTable", tableId: described.id }] },
+        { expectedRevision: revision.parse(2) },
+      );
+
+      const remove = { type: "deleteTable", tableId: described.id } as const;
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a Revision
+        doc.apply(remove, { expectedRevision: 2 });
+        // @ts-expect-error a plain number is not a Revision
+        table.apply({ type: "createRecord", values: {} }, { expectedRevision: 2 });
+        // @ts-expect-error a seq is not a Revision
+        doc.apply({ type: "undo", seq: created.seq }, { expectedRevision: created.seq });
+        // @ts-expect-error apply options take nothing but expectedRevision
+        doc.apply(remove, { expectedRevision: current, force: true });
       });
     });
   });

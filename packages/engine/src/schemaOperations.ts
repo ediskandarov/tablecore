@@ -1,5 +1,6 @@
 import {
   addFieldResult,
+  type ApplyOptions,
   createTableResult,
   deleteFieldResult,
   deleteTableResult,
@@ -199,8 +200,8 @@ const runSchemaOperation = (db: Sqlite, seq: Seq, op: SchemaOperation): Changed<
   }
 };
 
-export const applySchemaOperation = (db: Sqlite, input: unknown) =>
-  journaled(db, (seq) =>
+export const applySchemaOperation = (db: Sqlite, input: unknown, options?: ApplyOptions) =>
+  journaled(db, options, (seq) =>
     changedOneOrBatch(
       applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, seq, op)),
     ),
