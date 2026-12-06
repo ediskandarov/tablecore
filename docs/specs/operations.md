@@ -117,7 +117,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 4 Schema conformance           | `recordSchema` and `read` follow the current Metadata after any Operation, record-conformance invariant                             |
 | 5 Reversibility                | `seq` in every result, Journal of inverses and touches, undo, `ConflictError`, `prune`, soft-delete invariant                       |
 | 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Record Version, `expectedVersion`, undo conflicts by Version, Journal invariants               |
-| 7 Identifier safety            | quoting of every identifier, Name validation as the only path for user text into SQL                                                |
+| 7 Identifier safety            | `sql` tag and `Sql` type for every statement, quoting of every identifier, Values only as bound parameters                          |
 
 ## Testing Decisions
 
@@ -127,4 +127,4 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 
 ## Out of Scope
 
-Changing a Field's type, reordering Fields, deleting Records, Links, Field options, concurrent writers to one Record (last write wins).
+Changing a Field's type, reordering Fields, deleting Records, Links, Field options.

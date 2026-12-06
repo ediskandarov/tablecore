@@ -9,4 +9,4 @@ A Table or Field is named in SQL by the Name the client supplies: lowercase ASCI
 
 ## Consequences
 
-Since identifiers cannot be bound as SQL parameters, the only identifiers that reach SQL are validated Names and the engine's own names (starting with `_`), always quoted by one function; Values are always bound parameters (Guarantee 7).
+Since identifiers cannot be bound as SQL parameters, the only identifiers that reach SQL are validated Names and Engine names, always quoted by one function, and every statement is built by one `sql` tag the compiler enforces; Values are always bound parameters (Guarantee 7).

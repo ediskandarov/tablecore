@@ -42,6 +42,10 @@ _Avoid_: relation, reference, foreign key
 The lowercase ASCII identifier a client gives a **Table** or **Field**; it is also the Table's or **Column**'s name in SQL.
 _Avoid_: alias, slug, physical name
 
+**Engine name**:
+A name in SQL that the engine gives, not the client: its own tables, the `id` and `version` **Columns**, and deleted **Tables** and **Columns**. It never equals a **Name**.
+_Avoid_: internal name, system name, physical name
+
 **Label**:
 The human-readable caption of a **Table** or **Field**, shown to **End users**.
 _Avoid_: title, display name
