@@ -8,7 +8,7 @@ import {
 } from "@tablecore/schema";
 
 import type { Action } from "./actions.ts";
-import { listEntries } from "./journal.ts";
+import { listEntries, seqCounter } from "./journal.ts";
 import { idColumn, versionColumn } from "./records.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
@@ -34,8 +34,10 @@ const changesByRecord = (db: Sqlite) => {
 
 export const versionCheckOf = (db: Sqlite): VersionCheck => {
   const { oldestKept, changes } = changesByRecord(db);
+  const counter = seqCounter(db);
   const isRight = (key: string, version: Seq) =>
-    oldestKept === undefined || version < oldestKept || changes.get(key)?.has(version) === true;
+    version <= counter &&
+    (oldestKept === undefined || version < oldestKept || changes.get(key)?.has(version) === true);
   return (table) =>
     db
       .all(`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} ORDER BY ${idColumn}`)

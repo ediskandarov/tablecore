@@ -1,10 +1,18 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
-import { ConflictError, type Document } from "@tablecore/engine";
+import { ConflictError, type Document, openDocument } from "@tablecore/engine";
 import { type CreateTableResult, recordId, seq } from "@tablecore/schema";
 import fc from "fast-check";
 
-import { corruptDocument, notesTable, rejectionOf, untyped, withNotes } from "./support.ts";
+import {
+  corruptDocument,
+  notesTable,
+  rejectionOf,
+  untyped,
+  withNotes,
+  withTempFile,
+} from "./support.ts";
 
 describe("Record Versions", () => {
   test("a created Record's Version is the seq of its createRecord", () => {
@@ -142,6 +150,40 @@ describe("Record Versions", () => {
     });
   });
 
+  test("a Record created earlier in the batch has no Version before it, so updating it is refused", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 5 }), (stated) => {
+        withNotes((notes, doc) => {
+          notes.apply({ type: "createRecord", values: {} });
+          const created = recordId.parse(2);
+
+          const error = rejectionOf(() =>
+            notes.apply({
+              type: "batch",
+              operations: [
+                { type: "createRecord", values: { title: "a" } },
+                {
+                  type: "updateRecord",
+                  recordId: created,
+                  expectedVersion: seq.parse(stated),
+                  values: { title: "b" },
+                },
+              ],
+            }),
+          );
+
+          expect(error).toBeInstanceOf(ConflictError);
+          expect(error).toMatchObject({
+            conflict: { reason: "version", recordId: created },
+            path: ["operations", 1],
+          });
+          expect(rejectionOf(() => notes.read(created))).toMatchObject({ name: "UnknownIdError" });
+          expect(doc.checkInvariants()).toEqual([]);
+        });
+      }),
+    );
+  });
+
   test("undo gives a Record back its earlier Version, and redo the entry's", () => {
     withNotes((notes, doc) => {
       const created = notes.apply({ type: "createRecord", values: { title: "a" } });
@@ -263,5 +305,43 @@ describe("checkInvariants() detects a wrong Version", () => {
     );
 
     expect(violations).toMatchObject([{ invariant: "version", version: 2 }]);
+  });
+
+  test("after pruning every entry, a Version past the Journal is reported and not accepted", () => {
+    withTempFile((path) => {
+      const created = openDocument(path);
+      const { result } = created.apply(notesTable);
+      twoRecords(created, result);
+      created.prune({ keepLast: 0 });
+      created.close();
+
+      const raw = new Database(path);
+      raw.run(`UPDATE notes SET version = 999 WHERE id = 1`);
+      raw.close();
+
+      const doc = openDocument(path);
+      try {
+        const notes = doc.table(result.tableId);
+        const id = recordId.parse(1);
+        expect(doc.checkInvariants()).toEqual<unknown>([
+          { invariant: "version", tableId: result.tableId, recordId: id, version: 999 },
+        ]);
+
+        const error = rejectionOf(() =>
+          notes.apply({
+            type: "updateRecord",
+            recordId: id,
+            expectedVersion: seq.parse(999),
+            values: { title: "x" },
+          }),
+        );
+
+        expect(error).toBeInstanceOf(ConflictError);
+        expect(error).toMatchObject({ conflict: { reason: "version", recordId: id } });
+        expect(notes.read(id)).toMatchObject({ version: 999, title: "a" });
+      } finally {
+        doc.close();
+      }
+    });
   });
 });

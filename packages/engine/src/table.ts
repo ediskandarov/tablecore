@@ -94,7 +94,8 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
       case "updateRecord": {
         const version = versionOf(db, table, op.recordId);
         const before = versionsBefore.get(op.recordId) ?? version;
-        if (op.expectedVersion !== before) {
+        const hadVersionBefore = before < seq;
+        if (!hadVersionBefore || op.expectedVersion !== before) {
           throw new ConflictError({ reason: "version", recordId: op.recordId, version: before });
         }
         versionsBefore.set(op.recordId, before);
