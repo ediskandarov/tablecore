@@ -1933,7 +1933,11 @@ const linkStarts = {
 
 const startReading = Date.parse("2026-03-01T00:00:00.000Z");
 
-const modelRun = (start: Command[], arbs: fc.Arbitrary<Command>[], numRuns?: number) =>
+const deep = process.env["TABLECORE_DEEP_TESTS"] === "1";
+
+const runs = deep ? { start: 100, linkStart: 50 } : { start: 25, linkStart: 10 };
+
+const modelRun = (start: Command[], arbs: fc.Arbitrary<Command>[], numRuns: number) =>
   fc.assert(
     fc.property(fc.commands(arbs, { maxCommands: 30, size: "medium" }), (commands) =>
       withTempFile((path) => {
@@ -1964,7 +1968,7 @@ const modelRun = (start: Command[], arbs: fc.Arbitrary<Command>[], numRuns?: num
         }
       }),
     ),
-    numRuns === undefined ? {} : { numRuns },
+    { numRuns },
   );
 
 const invariantsHold =
@@ -1973,13 +1977,13 @@ const invariantsHold =
 describe("schema and Record Operations, undo and prune against a model", () => {
   test.each(Object.entries(starts))(
     `from %s: ${invariantsHold}`,
-    (_, start) => modelRun(start, commands),
+    (_, start) => modelRun(start, commands, runs.start),
     30_000,
   );
 
   test.each(Object.entries(linkStarts))(
     `from %s, mostly Link writes, deletes and undo: ${invariantsHold}`,
-    (_, start) => modelRun(start, linkCommands, 50),
+    (_, start) => modelRun(start, linkCommands, runs.linkStart),
     30_000,
   );
 });
