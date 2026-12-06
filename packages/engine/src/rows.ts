@@ -10,7 +10,7 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { codecs } from "./codecs.ts";
+import { codecs, isCheckedOnRead } from "./codecs.ts";
 import { isColumnField, isLinkField } from "./links.ts";
 import { joinSql, quote, type SqlRow, type SqlValue } from "./sqlite.ts";
 
@@ -38,8 +38,12 @@ export const storedRowDecoderOf = <F extends FieldShapes>(fields: readonly Field
       ...fields.filter(isLinkField).map(({ name }) => [name, z.unknown()]),
     ]),
   );
+  const uncheckedValues = fields
+    .filter(isColumnField)
+    .filter(({ fieldType }) => !isCheckedOnRead(fieldType))
+    .map(({ name }) => [name, z.unknown()]);
   const decoder: z.ZodType = storage
-    .pipe(recordSchemaOf(fields))
+    .pipe(recordSchemaOf(fields).extend(Object.fromEntries(uncheckedValues)))
     .transform(({ id, version, created_at, updated_at, ...values }) => ({
       id,
       version,

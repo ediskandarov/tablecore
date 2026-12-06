@@ -12,6 +12,7 @@ type Codec<T extends ColumnFieldType> = {
   encode: z.ZodType<SqlValue, FieldValueInput<T>>;
   decode: z.ZodType<FieldValueInput<T>, SqlValue>;
   placeholder?: Sql;
+  checkedOnRead?: false;
 };
 
 export const codecs = {
@@ -28,9 +29,21 @@ export const codecs = {
     decode: z.literal([0, 1]).transform((stored) => stored === 1),
   },
   date: { storageClass: "text", encode: fieldValue.date, decode: z.string() },
+  url: { storageClass: "text", encode: fieldValue.url, decode: z.string(), checkedOnRead: false },
+  email: {
+    storageClass: "text",
+    encode: fieldValue.email,
+    decode: z.string(),
+    checkedOnRead: false,
+  },
 } satisfies { [T in ColumnFieldType]: Codec<T> };
 
 export const placeholderOf = (fieldType: ColumnFieldType) => {
   const codec: Codec<ColumnFieldType> = codecs[fieldType];
   return codec.placeholder ?? sql`?`;
+};
+
+export const isCheckedOnRead = (fieldType: ColumnFieldType) => {
+  const codec: Codec<ColumnFieldType> = codecs[fieldType];
+  return codec.checkedOnRead ?? true;
 };

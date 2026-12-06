@@ -12,6 +12,8 @@ const valueOf = {
   number: fc.integer(),
   checkbox: fc.boolean(),
   date: fc.constantFrom("2026-01-31", "0001-01-01", "9999-12-31"),
+  url: fc.constantFrom("https://example.com", "http://localhost:3000/a?b=1"),
+  email: fc.constantFrom("someone@example.com", "first.last@example.co.uk"),
 } as const;
 
 const addedValues = fc
