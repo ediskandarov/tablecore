@@ -96,6 +96,44 @@ describe("an Operation that fails after writing Metadata changes nothing", () =>
   });
 });
 
+const metadataContents = (path: string) => {
+  const raw = new Database(path, { readonly: true });
+  try {
+    return ["sqlite_schema", "_tables", "_fields", "_journal"].map((table) =>
+      raw.query(`SELECT * FROM "${table}" ORDER BY 1, 2`).all(),
+    );
+  } finally {
+    raw.close();
+  }
+};
+
+describe("an undo that fails half-way changes nothing", () => {
+  test("undo of a batch whose second reversal fails after the first restored the Table", () => {
+    const path = notesDocument();
+    const doc = openDocument(path);
+    const { seq } = doc.apply({
+      type: "batch",
+      operations: [
+        { type: "renameField", fieldId: title, name: "heading" },
+        { type: "deleteTable", tableId: notes },
+      ],
+    });
+    doc.close();
+    const raw = new Database(path);
+    raw.run('ALTER TABLE "_table_1" ADD COLUMN "title"');
+    raw.close();
+
+    const reopened = openDocument(path);
+    try {
+      const before = { schema: reopened.schema(), file: metadataContents(path) };
+      expect(() => reopened.apply({ type: "undo", seq })).toThrow();
+      expect({ schema: reopened.schema(), file: metadataContents(path) }).toEqual(before);
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
 describe("write lock", () => {
   test("an Operation on a file another connection is writing fails before writing anything", () => {
     const path = notesDocument();
