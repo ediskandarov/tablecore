@@ -5,6 +5,7 @@ import {
   type FieldMetadata,
   fieldMetadata,
   type Name,
+  type Seq,
   type TableId,
   tableId,
   type TableMetadata,
@@ -23,7 +24,7 @@ export const createMetadata = (db: Sqlite) => {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       label TEXT NOT NULL,
-      deleted INTEGER NOT NULL DEFAULT 0
+      deleted_seq INTEGER
     )`,
   );
   db.run(
@@ -33,7 +34,7 @@ export const createMetadata = (db: Sqlite) => {
       name TEXT NOT NULL,
       label TEXT NOT NULL,
       field_type TEXT NOT NULL,
-      deleted INTEGER NOT NULL DEFAULT 0
+      deleted_seq INTEGER
     )`,
   );
 };
@@ -70,13 +71,16 @@ export const updateField = (db: Sqlite, field: FieldId, update: { name: Name; la
 
 type Lifecycle = "live" | "deleted";
 
-const deletedFlag: Record<Lifecycle, number> = { live: 0, deleted: 1 };
+const lifecycleIs: Record<Lifecycle, string> = {
+  live: "deleted_seq IS NULL",
+  deleted: "deleted_seq IS NOT NULL",
+};
 
 const fieldsIn = (db: Sqlite, table: TableId, lifecycle: Lifecycle) =>
   db
     .all(
-      `SELECT id, name, label, field_type AS fieldType FROM ${fields} WHERE table_id = ? AND deleted = ? ORDER BY id`,
-      [table, deletedFlag[lifecycle]],
+      `SELECT id, name, label, field_type AS fieldType FROM ${fields} WHERE table_id = ? AND ${lifecycleIs[lifecycle]} ORDER BY id`,
+      [table],
     )
     .map((row) => fieldMetadata.parse(row));
 
@@ -89,38 +93,35 @@ const tableMetadataOf = (db: Sqlite, row: SqlRow): TableMetadata =>
 
 const tablesIn = (db: Sqlite, lifecycle: Lifecycle) =>
   db
-    .all(`SELECT id, name, label FROM ${tables} WHERE deleted = ? ORDER BY id`, [
-      deletedFlag[lifecycle],
-    ])
+    .all(`SELECT id, name, label FROM ${tables} WHERE ${lifecycleIs[lifecycle]} ORDER BY id`)
     .map((row) => tableMetadataOf(db, row));
 
 export const listTables = (db: Sqlite) => tablesIn(db, "live");
 
 export const listDeletedTables = (db: Sqlite) => tablesIn(db, "deleted");
 
-const liveTable = (db: Sqlite, table: TableId): TableMetadata | undefined => {
-  const [row] = db.all(`SELECT id, name, label FROM ${tables} WHERE id = ? AND deleted = ?`, [
-    table,
-    deletedFlag.live,
-  ]);
+const tableIn = (db: Sqlite, table: TableId, lifecycle: Lifecycle) => {
+  const [row] = db.all(
+    `SELECT id, name, label FROM ${tables} WHERE id = ? AND ${lifecycleIs[lifecycle]}`,
+    [table],
+  );
   return row === undefined ? undefined : tableMetadataOf(db, row);
 };
+
+const liveTable = (db: Sqlite, table: TableId) => tableIn(db, table, "live");
 
 export const isTableLive = (db: Sqlite, table: TableId) => liveTable(db, table) !== undefined;
 
 export const isFieldLive = (db: Sqlite, field: FieldId) =>
-  db.all(`SELECT 1 FROM ${fields} WHERE id = ? AND deleted = ?`, [field, deletedFlag.live]).length >
-  0;
+  db.all(`SELECT 1 FROM ${fields} WHERE id = ? AND ${lifecycleIs.live}`, [field]).length > 0;
 
 export const isTableNameTaken = (db: Sqlite, name: Name) =>
-  db.all(`SELECT 1 FROM ${tables} WHERE name = ? AND deleted = ?`, [name, deletedFlag.live])
-    .length > 0;
+  db.all(`SELECT 1 FROM ${tables} WHERE name = ? AND ${lifecycleIs.live}`, [name]).length > 0;
 
 export const isFieldNameTaken = (db: Sqlite, table: TableId, name: Name) =>
-  db.all(`SELECT 1 FROM ${fields} WHERE table_id = ? AND name = ? AND deleted = ?`, [
+  db.all(`SELECT 1 FROM ${fields} WHERE table_id = ? AND name = ? AND ${lifecycleIs.live}`, [
     table,
     name,
-    deletedFlag.live,
   ]).length > 0;
 
 export const findTable = (db: Sqlite, table: TableId): TableMetadata => {
@@ -140,11 +141,23 @@ export const findField = (
   return { table, field: found };
 };
 
-export const markTableDeleted = (db: Sqlite, table: TableId) =>
-  db.run(`UPDATE ${tables} SET deleted = ? WHERE id = ?`, [deletedFlag.deleted, table]);
+export const findDeletedTable = (db: Sqlite, table: TableId): TableMetadata => {
+  const found = tableIn(db, table, "deleted");
+  if (found === undefined) throw new UnknownIdError("table", table);
+  return found;
+};
 
-export const markFieldDeleted = (db: Sqlite, field: FieldId) =>
-  db.run(`UPDATE ${fields} SET deleted = ? WHERE id = ?`, [deletedFlag.deleted, field]);
+export const findDeletedField = (db: Sqlite, table: TableId, field: FieldId) => {
+  const found = deletedFieldsOf(db, table).find(({ id }) => id === field);
+  if (found === undefined) throw new UnknownIdError("field", field);
+  return found;
+};
+
+export const markTableDeleted = (db: Sqlite, table: TableId, seq: Seq | null) =>
+  db.run(`UPDATE ${tables} SET deleted_seq = ? WHERE id = ?`, [seq, table]);
+
+export const markFieldDeleted = (db: Sqlite, field: FieldId, seq: Seq | null) =>
+  db.run(`UPDATE ${fields} SET deleted_seq = ? WHERE id = ?`, [seq, field]);
 
 export type DeletedTableName = `_table_${number}`;
 

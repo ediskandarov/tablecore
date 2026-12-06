@@ -13,6 +13,14 @@ import { ConflictError, UnknownIdError } from "./errors.ts";
 import { type Change, entriesBetween, type Entry, findEntry } from "./journal.ts";
 import { fieldColumnsOf, findTable, isFieldLive, isTableLive } from "./metadata.ts";
 import { deleteRow, insertRow, readValues, writeValues } from "./records.ts";
+import {
+  deleteField,
+  deleteTable,
+  renameField,
+  renameTable,
+  restoreField,
+  restoreTable,
+} from "./schemaOperations.ts";
 import type { Sqlite } from "./sqlite.ts";
 
 const isLive = (db: Sqlite, requirement: Requirement) => {
@@ -47,8 +55,22 @@ const writeValuesBack = (db: Sqlite, action: ActionOf<"writeValues">): Action =>
   return inverse;
 };
 
-const run = (db: Sqlite, action: Action): Action => {
+const run = (db: Sqlite, seq: Seq, action: Action): Action => {
   switch (action.type) {
+    case "deleteTable":
+      return deleteTable(db, seq, action.tableId).change.inverse;
+    case "restoreTable":
+      restoreTable(db, action.tableId);
+      return { type: "deleteTable", tableId: action.tableId };
+    case "renameTable":
+      return renameTable(db, action).change.inverse;
+    case "deleteField":
+      return deleteField(db, seq, action.fieldId).change.inverse;
+    case "restoreField":
+      restoreField(db, action.tableId, action.fieldId);
+      return { type: "deleteField", tableId: action.tableId, fieldId: action.fieldId };
+    case "renameField":
+      return renameField(db, action).change.inverse;
     case "writeValues":
       return writeValuesBack(db, action);
     case "deleteRecord": {
@@ -78,7 +100,7 @@ export const undo = (db: Sqlite, seq: Seq, target: Seq) => {
         throw new ConflictError(removed.seq, [requirement]);
       }
     }
-    return { inverse: run(db, action), touches: touchesOf(action) };
+    return { inverse: run(db, seq, action), touches: touchesOf(action) };
   });
   return { result: undoResult.parse({}), changes };
 };

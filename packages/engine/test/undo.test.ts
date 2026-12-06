@@ -151,3 +151,160 @@ describe("redo", () => {
     });
   });
 });
+
+describe("undo of schema Operations", () => {
+  test("of createTable soft deletes the Table, and redo brings it back with its Records", () => {
+    withNotes((notes, doc) => {
+      const created = doc.apply({ type: "createTable", name: "tasks", label: "Tasks", fields: [] });
+      const tasks = doc.table(created.result.tableId);
+      const { recordId } = tasks.apply({ type: "createRecord", values: {} }).result;
+      const before = doc.schema();
+
+      const undone = doc.apply({ type: "undo", seq: created.seq });
+
+      expect(doc.schema().tables.map(({ name }) => name)).toEqual<string[]>(["notes"]);
+      expect(() => doc.table(created.result.tableId)).toThrow(UnknownIdError);
+      expect(doc.checkInvariants()).toEqual([]);
+
+      doc.apply({ type: "undo", seq: undone.seq });
+
+      expect(doc.schema()).toEqual(before);
+      expect(tasks.read(recordId)).toEqual<unknown>({ id: recordId });
+      expect(notes.recordSchema().shape).toHaveProperty("title");
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("of addField soft deletes the Field, and redo brings it back with its Values", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      if (table === undefined) throw new Error("notes is described");
+      const added = doc.apply({
+        type: "addField",
+        tableId: table.id,
+        name: "due",
+        label: "Due",
+        fieldType: "date",
+      });
+      const { recordId } = doc.table(table.id).apply({
+        type: "createRecord",
+        values: { title: "a", due: "2026-01-01" },
+      }).result;
+
+      const undone = doc.apply({ type: "undo", seq: added.seq });
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.checkInvariants()).toEqual([]);
+
+      doc.apply({ type: "undo", seq: undone.seq });
+
+      expect(doc.table(table.id).read(recordId)).toEqual({
+        id: recordId,
+        title: "a",
+        body: null,
+        due: "2026-01-01",
+      });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("of deleteTable and deleteField restores their Names with Values intact", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      const title = table?.fields[0];
+      if (table === undefined || title === undefined) throw new Error("notes is described");
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const before = doc.schema();
+
+      const deletedField = doc.apply({ type: "deleteField", fieldId: title.id });
+      const deletedTable = doc.apply({ type: "deleteTable", tableId: table.id });
+      doc.apply({ type: "undo", seq: deletedTable.seq });
+      doc.apply({ type: "undo", seq: deletedField.seq });
+
+      expect(doc.schema()).toEqual(before);
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("of renameTable and renameField restores the previous Name and Label", () => {
+    withNotes((_, doc) => {
+      const before = doc.schema();
+      const [table] = before.tables;
+      const title = table?.fields[0];
+      if (table === undefined || title === undefined) throw new Error("notes is described");
+
+      const table_ = doc.apply({ type: "renameTable", tableId: table.id, name: "memos" });
+      const field = doc.apply({ type: "renameField", fieldId: title.id, label: "Heading" });
+      doc.apply({ type: "undo", seq: table_.seq });
+      doc.apply({ type: "undo", seq: field.seq });
+
+      expect(doc.schema()).toEqual(before);
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("is refused with a Conflict when a later entry took the Name it would restore", () => {
+    withNotes((_, doc) => {
+      const [table] = doc.schema().tables;
+      const title = table?.fields[0];
+      if (table === undefined || title === undefined) throw new Error("notes is described");
+      const deleted = doc.apply({ type: "deleteField", fieldId: title.id });
+      const added = doc.apply({
+        type: "addField",
+        tableId: table.id,
+        name: "title",
+        label: "Title",
+        fieldType: "number",
+      });
+      const before = doc.schema();
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: deleted.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        seq: added.seq,
+        touched: [{ kind: "fieldName", tableId: table.id, name: "title" }],
+      });
+      expect(doc.schema()).toEqual(before);
+    });
+  });
+
+  test("is refused with a Conflict when a later entry renamed the same Table", () => {
+    withNotes((_, doc) => {
+      const [table] = doc.schema().tables;
+      if (table === undefined) throw new Error("notes is described");
+      const first = doc.apply({ type: "renameTable", tableId: table.id, name: "memos" });
+      const second = doc.apply({ type: "renameTable", tableId: table.id, label: "Memos" });
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: first.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({ seq: second.seq });
+      expect(error).toHaveProperty(
+        "touched",
+        expect.arrayContaining([{ kind: "table", tableId: table.id }]),
+      );
+    });
+  });
+
+  test("of a Record write is refused with a Conflict when a later entry deleted its Field", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      const title = table?.fields[0];
+      if (table === undefined || title === undefined) throw new Error("notes is described");
+      const { recordId } = notes.apply({ type: "createRecord", values: {} }).result;
+      const updated = notes.apply({ type: "updateRecord", recordId, values: { title: "a" } });
+      const deleted = doc.apply({ type: "deleteField", fieldId: title.id });
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: updated.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        seq: deleted.seq,
+        touched: [{ kind: "field", tableId: table.id, fieldId: title.id }],
+      });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+});
