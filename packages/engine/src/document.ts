@@ -72,7 +72,7 @@ export const openDocument = (path: string): Document => {
   function apply(op: UndoInput): Applied<UndoResult>;
   function apply(input: unknown) {
     return hasType(input, "undo")
-      ? journaled(db, (seq) => undo(db, seq, undoOperation.parse(input).seq))
+      ? journaled(db, (undoSeq) => undo(db, undoSeq, undoOperation.parse(input).seq))
       : applySchemaOperation(db, input);
   }
 

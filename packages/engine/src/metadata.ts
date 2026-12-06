@@ -156,11 +156,20 @@ export const findDeletedField = (db: Sqlite, table: TableId, field: FieldId) => 
   return found;
 };
 
-export const markTableDeleted = (db: Sqlite, table: TableId, seq: Seq | null) =>
-  db.run(`UPDATE ${tables} SET deleted_seq = ? WHERE id = ?`, [seq, table]);
+const setDeletedSeq = (db: Sqlite, metadata: string, id: TableId | FieldId, seq: Seq | null) =>
+  db.run(`UPDATE ${metadata} SET deleted_seq = ? WHERE id = ?`, [seq, id]);
 
-export const markFieldDeleted = (db: Sqlite, field: FieldId, seq: Seq | null) =>
-  db.run(`UPDATE ${fields} SET deleted_seq = ? WHERE id = ?`, [seq, field]);
+export const markTableDeleted = (db: Sqlite, table: TableId, seq: Seq) =>
+  setDeletedSeq(db, tables, table, seq);
+
+export const markTableRestored = (db: Sqlite, table: TableId) =>
+  setDeletedSeq(db, tables, table, null);
+
+export const markFieldDeleted = (db: Sqlite, field: FieldId, seq: Seq) =>
+  setDeletedSeq(db, fields, field, seq);
+
+export const markFieldRestored = (db: Sqlite, field: FieldId) =>
+  setDeletedSeq(db, fields, field, null);
 
 export type DeletedTableName = `_table_${number}`;
 
@@ -170,7 +179,7 @@ export const deletedTableName = (table: TableId): DeletedTableName => `_table_${
 
 export const deletedColumnName = (field: FieldId): DeletedColumnName => `_field_${field}`;
 
-export type FieldColumn = { field: FieldMetadata; column: Name | DeletedColumnName };
+type FieldColumn = { field: FieldMetadata; column: Name | DeletedColumnName };
 
 export const fieldColumnsOf = (db: Sqlite, table: TableMetadata): FieldColumn[] => [
   ...table.fields.map((field) => ({ field, column: field.name })),

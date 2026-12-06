@@ -30,7 +30,9 @@ import {
   isFieldNameTaken,
   isTableNameTaken,
   markFieldDeleted,
+  markFieldRestored,
   markTableDeleted,
+  markTableRestored,
   updateField,
   updateTable,
 } from "./metadata.ts";
@@ -38,6 +40,10 @@ import { idColumn } from "./records.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 type SchemaOperationOf<T extends SchemaOperation["type"]> = Extract<SchemaOperation, { type: T }>;
+
+type TableRename = Omit<SchemaOperationOf<"renameTable">, "type">;
+
+type FieldRename = Omit<SchemaOperationOf<"renameField">, "type">;
 
 const nameTakenError = (name: Name, owner: Parameters<typeof nameTaken>[2]) =>
   new ZodError([nameTaken(["name"], name, owner)]);
@@ -74,10 +80,7 @@ const addField = (db: Sqlite, op: SchemaOperationOf<"addField">) => {
   } satisfies Changed<unknown>;
 };
 
-export const renameTable = (
-  db: Sqlite,
-  op: { tableId: TableId; name?: Name | undefined; label?: string | undefined },
-) => {
+export const renameTable = (db: Sqlite, op: TableRename) => {
   const table = findTable(db, op.tableId);
   const name = op.name ?? table.name;
   if (name !== table.name) {
@@ -94,10 +97,7 @@ export const renameTable = (
   } satisfies Changed<unknown>;
 };
 
-export const renameField = (
-  db: Sqlite,
-  op: { fieldId: FieldId; name?: Name | undefined; label?: string | undefined },
-) => {
+export const renameField = (db: Sqlite, op: FieldRename) => {
   const { table, field } = findField(db, op.fieldId);
   const name = op.name ?? field.name;
   if (name !== field.name) {
@@ -151,8 +151,15 @@ export const deleteField = (db: Sqlite, seq: Seq, fieldId: FieldId) => {
 export const restoreTable = (db: Sqlite, tableId: TableId) => {
   const table = findDeletedTable(db, tableId);
   if (isTableNameTaken(db, table.name)) throw nameTakenError(table.name, "Table");
-  markTableDeleted(db, table.id, null);
+  markTableRestored(db, table.id);
   db.run(`ALTER TABLE ${quote(deletedTableName(table.id))} RENAME TO ${quote(table.name)}`);
+  return {
+    result: undefined,
+    change: {
+      inverse: { type: "deleteTable", tableId: table.id },
+      touches: touched.table(table.id, table.name),
+    },
+  } satisfies Changed<undefined>;
 };
 
 export const restoreField = (db: Sqlite, tableId: TableId, fieldId: FieldId) => {
@@ -161,10 +168,17 @@ export const restoreField = (db: Sqlite, tableId: TableId, fieldId: FieldId) => 
   if (isFieldNameTaken(db, table.id, field.name)) {
     throw nameTakenError(field.name, "Field of the Table");
   }
-  markFieldDeleted(db, field.id, null);
+  markFieldRestored(db, field.id);
   db.run(
     `ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(deletedColumnName(field.id))} TO ${quote(field.name)}`,
   );
+  return {
+    result: undefined,
+    change: {
+      inverse: { type: "deleteField", tableId: table.id, fieldId: field.id },
+      touches: touched.field(table.id, field.id, field.name),
+    },
+  } satisfies Changed<undefined>;
 };
 
 const runSchemaOperation = (db: Sqlite, seq: Seq, op: SchemaOperation): Changed<unknown> => {

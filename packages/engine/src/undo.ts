@@ -48,20 +48,18 @@ const conflictIn = (later: Entry[], inverse: Action[]) => {
   return undefined;
 };
 
-const run = (db: Sqlite, seq: Seq, action: Action): Action => {
+const run = (db: Sqlite, undoSeq: Seq, action: Action): Action => {
   switch (action.type) {
     case "deleteTable":
-      return deleteTable(db, seq, action.tableId).change.inverse;
+      return deleteTable(db, undoSeq, action.tableId).change.inverse;
     case "restoreTable":
-      restoreTable(db, action.tableId);
-      return { type: "deleteTable", tableId: action.tableId };
+      return restoreTable(db, action.tableId).change.inverse;
     case "renameTable":
       return renameTable(db, action).change.inverse;
     case "deleteField":
-      return deleteField(db, seq, action.fieldId).change.inverse;
+      return deleteField(db, undoSeq, action.fieldId).change.inverse;
     case "restoreField":
-      restoreField(db, action.tableId, action.fieldId);
-      return { type: "deleteField", tableId: action.tableId, fieldId: action.fieldId };
+      return restoreField(db, action.tableId, action.fieldId).change.inverse;
     case "renameField":
       return renameField(db, action).change.inverse;
     case "writeValues":
@@ -82,10 +80,10 @@ const run = (db: Sqlite, seq: Seq, action: Action): Action => {
   }
 };
 
-export const undo = (db: Sqlite, seq: Seq, target: Seq) => {
-  const entry = findEntry(db, target, seq);
+export const undo = (db: Sqlite, undoSeq: Seq, target: Seq) => {
+  const entry = findEntry(db, target, undoSeq);
   if (entry === undefined) throw new UnknownIdError("seq", target);
-  const later = inEffect(entriesBetween(db, target, seq));
+  const later = inEffect(entriesBetween(db, target, undoSeq));
   const conflict = conflictIn(later, entry.inverse);
   if (conflict !== undefined) throw conflict;
   const changes = entry.inverse.map((action): Change => {
@@ -96,7 +94,7 @@ export const undo = (db: Sqlite, seq: Seq, target: Seq) => {
         throw new ConflictError(removed.seq, [requirement]);
       }
     }
-    return { inverse: run(db, seq, action), touches: touchesOf(action) };
+    return { inverse: run(db, undoSeq, action), touches: touchesOf(action) };
   });
   return { result: undoResult.parse({}), changes, undoes: target };
 };
