@@ -1,6 +1,6 @@
 import type { DocumentSchema, FieldShapes, TableId } from "@tablecore/schema";
 
-import { checkStorageClasses, type Violation } from "./invariants.ts";
+import { checkInvariants, type Violation } from "./invariants.ts";
 import { createMetadata, listTables } from "./metadata.ts";
 import { schemaApply } from "./schemaOperations.ts";
 import { openSqlite } from "./sqlite.ts";
@@ -22,7 +22,7 @@ export const openDocument = (path: string): Document => {
     apply: schemaApply(db),
     table: (tableId) => openTable(db, tableId),
     schema: () => ({ tables: listTables(db) }),
-    checkInvariants: () => checkStorageClasses(db),
+    checkInvariants: () => checkInvariants(db),
     close: () => db.close(),
   };
 };
