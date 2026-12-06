@@ -12,6 +12,7 @@ import {
 } from "./actions.ts";
 import type { Entry } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
+import { goneTargetConflict, linkHolderConflict } from "./linkConflicts.ts";
 import { findTable } from "./metadata.ts";
 import {
   deleteRow,
@@ -142,7 +143,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
       { kind: "table", tableId },
       ...values.map(([fieldId]): Requirement => ({ kind: "field", tableId, fieldId })),
     ],
-    conflict: (undoing, action) => recordConflict(undoing, action, action.expectedVersion),
+    conflict: (undoing, action) =>
+      recordConflict(undoing, action, action.expectedVersion) ??
+      goneTargetConflict(undoing, action, action.values),
     run: (db, _, action) => {
       const table = findTable(db, action.tableId);
       const values = replaceValues(db, table, action.recordId, action.values);
@@ -159,7 +162,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     kind: "record",
     record: itsRecord,
     requirements: itsTable,
-    conflict: (undoing, action) => recordConflict(undoing, action, action.expectedVersion),
+    conflict: (undoing, action) =>
+      recordConflict(undoing, action, action.expectedVersion) ??
+      linkHolderConflict(undoing, action),
     run: (db, _, { tableId, recordId }) => ({
       type: "insertRecord",
       tableId,
@@ -171,7 +176,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     kind: "record",
     record: itsRecord,
     requirements: itsTable,
-    conflict: (undoing, action) => recordConflict(undoing, action, undefined),
+    conflict: (undoing, action) =>
+      recordConflict(undoing, action, undefined) ??
+      goneTargetConflict(undoing, action, action.values),
     run: (db, _, { tableId, recordId, version, values }) => {
       insertRow(db, findTable(db, tableId), recordId, version, values);
       return { type: "deleteRecord", tableId, recordId, expectedVersion: version };

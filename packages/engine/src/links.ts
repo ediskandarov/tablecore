@@ -97,3 +97,10 @@ export const storedLinks = (db: Sqlite, field: FieldId): StoredLink[] =>
     );
 
 export type LinkOwner = { tableId: TableId; field: LinkField };
+
+export const holdersOf = (db: Sqlite, field: FieldId, target: RecordId): RecordId[] =>
+  db
+    .all(sql`SELECT record_id FROM ${linkTable(field)} WHERE target_id = ? ORDER BY record_id`, [
+      target,
+    ])
+    .map((row) => recordId.parse(row["record_id"]));
