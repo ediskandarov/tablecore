@@ -51,8 +51,15 @@ type Inverse =
   | { do: "deleteField"; tableId: TableId; fieldId: FieldId }
   | { do: "restoreField"; tableId: TableId; fieldId: FieldId; name: string }
   | { do: "renameField"; tableId: TableId; fieldId: FieldId; name: string; label: string }
-  | { do: "writeValues"; tableId: TableId; recordId: RecordId; version: number; values: Values }
-  | { do: "deleteRecord"; tableId: TableId; recordId: RecordId }
+  | {
+      do: "writeValues";
+      tableId: TableId;
+      recordId: RecordId;
+      expectedVersion: number;
+      version: number;
+      values: Values;
+    }
+  | { do: "deleteRecord"; tableId: TableId; recordId: RecordId; expectedVersion: number }
   | { do: "insertRecord"; tableId: TableId; recordId: RecordId; version: number; values: Values };
 type Effect = { inverse: Inverse; touches: Touch[] };
 type Entry = {
@@ -276,13 +283,6 @@ const touches = {
       ? []
       : [{ kind: "fieldName", tableId, name: name.parse(fieldName) } as const]),
   ],
-  record: (tableId: TableId, recordId: RecordId): Touch[] => [
-    { kind: "record", tableId, recordId },
-  ],
-  values: (tableId: TableId, recordId: RecordId, values: Values): Touch[] =>
-    values.length === 0
-      ? [{ kind: "record", tableId, recordId }]
-      : values.map(([fieldId]) => ({ kind: "value", tableId, recordId, fieldId })),
 };
 
 const pick = <T>(items: T[], target: number | null) =>
@@ -644,8 +644,13 @@ class CreateRecord implements Step<TableModel> {
           write(record);
           table.records.push(record);
           return {
-            inverse: { do: "deleteRecord", tableId: table.id, recordId: record.id },
-            touches: touches.record(table.id, record.id),
+            inverse: {
+              do: "deleteRecord",
+              tableId: table.id,
+              recordId: record.id,
+              expectedVersion: seq,
+            },
+            touches: [],
           };
         },
         (placeholderId, seq) => ({ recordId: placeholderId(), version: seq }),
@@ -709,8 +714,15 @@ class UpdateRecord implements Step<TableModel> {
           write(record);
           record.version = seq;
           return {
-            inverse: { do: "writeValues", tableId: table.id, recordId: id, version, values: old },
-            touches: touches.values(table.id, id, old),
+            inverse: {
+              do: "writeValues",
+              tableId: table.id,
+              recordId: id,
+              expectedVersion: seq,
+              version,
+              values: old,
+            },
+            touches: [],
           };
         },
         (_, seq) => ({ version: seq }),
@@ -980,10 +992,9 @@ const touchesOfInverse = (inverse: Inverse): Touch[] => {
     case "renameField":
       return touches.field(inverse.tableId, inverse.fieldId, inverse.name);
     case "writeValues":
-      return touches.values(inverse.tableId, inverse.recordId, inverse.values);
     case "deleteRecord":
     case "insertRecord":
-      return touches.record(inverse.tableId, inverse.recordId);
+      return [];
   }
 };
 
@@ -1019,35 +1030,14 @@ const isLive = (model: Model, requirement: Requirement) => {
   return table?.fields.some(({ id }) => id === requirement.fieldId) === true;
 };
 
-const recordOf = (touch: Touch) =>
-  touch.kind === "record" || touch.kind === "value"
-    ? `${touch.tableId}:${touch.recordId}`
-    : undefined;
+const inTable = (container: Touch, touch: Touch) =>
+  container.kind === "table" && "tableId" in touch && touch.tableId === container.tableId;
 
-const overlap = (need: Touch, touch: Touch) => {
-  const kinds = new Set([need.kind, touch.kind]);
-  if (kinds.has("record") && kinds.has("value")) return recordOf(need) === recordOf(touch);
-  return touchKey(need) === touchKey(touch);
-};
-
-const inside = (container: Touch, touch: Touch) => {
-  if (container.kind === "table") return "tableId" in touch && touch.tableId === container.tableId;
-  if (container.kind === "field") {
-    return (
-      touch.kind === "value" &&
-      touch.tableId === container.tableId &&
-      touch.fieldId === container.fieldId
-    );
-  }
-  return false;
-};
-
-const blockedBy = (touch: Touch) => (inverse: Inverse) => {
-  const removes = inverse.do === "deleteTable" || inverse.do === "deleteField";
-  return touchesOfInverse(inverse).some(
-    (need) => overlap(need, touch) || (removes && inside(need, touch)),
+const blockedBy = (touch: Touch) => (inverse: Inverse) =>
+  touchesOfInverse(inverse).some(
+    (need) =>
+      touchKey(need) === touchKey(touch) || (inverse.do === "deleteTable" && inTable(need, touch)),
   );
-};
 
 const liveTable = (model: Model, id: TableId) => {
   const table = model.tables.find((table) => table.id === id);
@@ -1126,14 +1116,18 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
         record.values.get(fieldId) ?? null,
       ]);
       for (const [fieldId, value] of inverse.values) record.values.set(fieldId, value);
-      const { version } = record;
       record.version = inverse.version;
-      return { ...inverse, version, values: old };
+      return {
+        ...inverse,
+        expectedVersion: inverse.version,
+        version: inverse.expectedVersion,
+        values: old,
+      };
     }
     case "deleteRecord": {
       const table = liveTable(model, inverse.tableId);
-      const { version, values } = take(table.records, inverse.recordId);
-      return { ...inverse, do: "insertRecord", version, values: [...values] };
+      const { id, version, values } = take(table.records, inverse.recordId);
+      return { do: "insertRecord", tableId: table.id, recordId: id, version, values: [...values] };
     }
     case "insertRecord": {
       const table = liveTable(model, inverse.tableId);
@@ -1142,12 +1136,57 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
         if (!values.has(id)) values.set(id, null);
       }
       table.records.push({ id: inverse.recordId, version: inverse.version, values });
-      return { do: "deleteRecord", tableId: table.id, recordId: inverse.recordId };
+      return {
+        do: "deleteRecord",
+        tableId: table.id,
+        recordId: inverse.recordId,
+        expectedVersion: inverse.version,
+      };
     }
   }
 };
 
 const conflict = (seq: number, touched: Touch[]): Rejection => ({ by: "conflict", seq, touched });
+
+const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
+  kind: "record",
+  tableId,
+  recordId,
+});
+
+const versionConflict = (
+  model: Model,
+  target: number,
+  later: Entry[],
+  inverse: Inverse,
+): Rejection | undefined => {
+  if (inverse.do === "deleteTable" || inverse.do === "deleteField") {
+    const changed = liveTable(model, inverse.tableId).records.filter(
+      ({ version }) => version > target,
+    );
+    const latest = changed.toSorted((a, b) => b.version - a.version)[0]?.version;
+    if (latest === undefined) return undefined;
+    return conflict(
+      latest,
+      changed
+        .filter(({ version }) => version === latest)
+        .map(({ id }) => recordTouch(inverse.tableId, id)),
+    );
+  }
+  if (!("recordId" in inverse)) return undefined;
+  const { tableId, recordId } = inverse;
+  const version = liveTable(model, tableId).records.find(({ id }) => id === recordId)?.version;
+  if (version === ("expectedVersion" in inverse ? inverse.expectedVersion : undefined)) {
+    return undefined;
+  }
+  const changer = later.find((entry) =>
+    entry.inverse.some(
+      (other) => "recordId" in other && other.tableId === tableId && other.recordId === recordId,
+    ),
+  );
+  if (changer === undefined) throw new Error("only a later entry changes what undo restores");
+  return conflict(changer.seq, [recordTouch(tableId, recordId)]);
+};
 
 const planUndo = (
   model: Model,
@@ -1176,6 +1215,8 @@ const planUndo = (
       if (remover === undefined) throw new Error("only a later entry removes what undo needs");
       return conflict(remover.seq, [requirement]);
     }
+    const refused = versionConflict(next, target, later, inverse);
+    if (refused !== undefined) return refused;
     effects.push({ inverse: runInverse(next, inverse), touches: touchesOfInverse(inverse) });
   }
   return { next, effects, schema: entry.schema };

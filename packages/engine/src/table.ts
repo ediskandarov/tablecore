@@ -22,7 +22,7 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { storedValue, type StoredValues, touched } from "./actions.ts";
+import { storedValue, type StoredValues } from "./actions.ts";
 import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
@@ -86,8 +86,8 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
         return {
           result: createRecordResult.parse({ recordId, version: seq }),
           change: {
-            inverse: { type: "deleteRecord", tableId: table.id, recordId },
-            touches: touched.record(table.id, recordId),
+            inverse: { type: "deleteRecord", tableId: table.id, recordId, expectedVersion: seq },
+            touches: [],
           },
         };
       }
@@ -107,10 +107,11 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
               type: "writeValues",
               tableId: table.id,
               recordId: op.recordId,
+              expectedVersion: seq,
               version,
               values: old,
             },
-            touches: touched.values(table.id, op.recordId, values),
+            touches: [],
           },
         };
       }

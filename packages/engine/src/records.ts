@@ -18,13 +18,30 @@ export const idColumn = quote("id");
 
 export const versionColumn = quote("version");
 
-export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Seq => {
+export const findVersion = (
+  db: Sqlite,
+  table: TableMetadata,
+  recordId: RecordId,
+): Seq | undefined => {
   const [row] = db.all(`SELECT ${versionColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [
     recordId,
   ]);
-  if (row === undefined) throw new UnknownIdError("record", recordId);
-  return seq.parse(row["version"]);
+  return row === undefined ? undefined : seq.parse(row["version"]);
 };
+
+export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Seq => {
+  const version = findVersion(db, table, recordId);
+  if (version === undefined) throw new UnknownIdError("record", recordId);
+  return version;
+};
+
+export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq) =>
+  db
+    .all(
+      `SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} WHERE ${versionColumn} > ? ORDER BY ${idColumn}`,
+      [after],
+    )
+    .map((row) => ({ recordId: recordId.parse(row["id"]), version: seq.parse(row["version"]) }));
 
 export const setVersion = (db: Sqlite, table: TableMetadata, recordId: RecordId, version: Seq) =>
   db.run(`UPDATE ${quote(table.name)} SET ${versionColumn} = ? WHERE ${idColumn} = ?`, [

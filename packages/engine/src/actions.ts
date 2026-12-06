@@ -30,10 +30,11 @@ export const action = z.discriminatedUnion("type", [
     type: z.literal("writeValues"),
     tableId,
     recordId,
+    expectedVersion: seq,
     version: seq,
     values: storedValues,
   }),
-  z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId }),
+  z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId, expectedVersion: seq }),
   z.strictObject({
     type: z.literal("insertRecord"),
     tableId,
@@ -60,13 +61,7 @@ export const touched = {
     { kind: "field", tableId, fieldId },
     ...(name === undefined ? [] : [{ kind: "fieldName", tableId, name } as const]),
   ],
-  record: (tableId: TableId, recordId: RecordId): Touch[] => [
-    { kind: "record", tableId, recordId },
-  ],
-  values: (tableId: TableId, recordId: RecordId, values: StoredValues): Touch[] =>
-    values.length === 0
-      ? touched.record(tableId, recordId)
-      : values.map(([fieldId]) => ({ kind: "value", tableId, recordId, fieldId })),
+  record: (tableId: TableId, recordId: RecordId): Touch => ({ kind: "record", tableId, recordId }),
 };
 
 export type Requirement = Extract<Touch, { kind: "table" | "field" }>;
@@ -76,18 +71,5 @@ const keyOf = (touch: Touch) =>
 
 export const sameTouch = (a: Touch, b: Touch) => keyOf(a) === keyOf(b);
 
-const sameRecord = (a: { tableId: TableId; recordId: RecordId }, b: typeof a) =>
-  a.tableId === b.tableId && a.recordId === b.recordId;
-
-export const overlaps = (need: Touch, touch: Touch) => {
-  if (need.kind === "record" && touch.kind === "value") return sameRecord(need, touch);
-  if (need.kind === "value" && touch.kind === "record") return sameRecord(need, touch);
-  return sameTouch(need, touch);
-};
-
-export const inside = (container: Touch, touch: Touch) => {
-  if (container.kind === "table") return "tableId" in touch && touch.tableId === container.tableId;
-  if (container.kind === "field")
-    return touch.kind === "value" && touch.fieldId === container.fieldId;
-  return false;
-};
+export const inside = (container: Touch, touch: Touch) =>
+  container.kind === "table" && "tableId" in touch && touch.tableId === container.tableId;
