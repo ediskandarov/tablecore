@@ -56,12 +56,15 @@ export const violation = z.discriminatedUnion("invariant", [
 
 export type Violation = z.output<typeof violation>;
 
-const engineTables = new Set(["_tables", "_fields", "sqlite_sequence"]);
+const metadataTables = new Set(["_tables", "_fields"]);
+
+const isEngineTable = (name: string) => metadataTables.has(name) || name.startsWith("sqlite_");
 
 const sqlTables = (db: Sqlite) =>
   db
     .all(`SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name`)
-    .map((row) => z.string().parse(row["name"]));
+    .map((row) => z.string().parse(row["name"]))
+    .filter((name) => !isEngineTable(name));
 
 const sqlColumn = z.object({ name: z.string(), type: z.string() });
 
@@ -161,7 +164,7 @@ export const checkInvariants = (db: Sqlite): Violation[] => {
   const expected = tables.map((table) => table.name);
   return [
     ...missingFrom(present, expected).map(tableViolation("missingTable")),
-    ...missingFrom([...expected, ...engineTables], present).map(tableViolation("extraTable")),
+    ...missingFrom(expected, present).map(tableViolation("extraTable")),
     ...tables
       .filter((table) => present.includes(table.name))
       .flatMap((table) => checkTable(db, table)),

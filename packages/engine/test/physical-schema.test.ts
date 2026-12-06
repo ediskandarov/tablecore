@@ -51,6 +51,10 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
     ]);
   });
 
+  test("SQLite's own tables, such as the statistics ANALYZE writes, are no violation", () => {
+    expect(corruptedNotes(`INSERT INTO notes (title) VALUES ('a')`, `ANALYZE`)).toEqual([]);
+  });
+
   test("a missing SQL table", () => {
     expect(corruptedNotes(`DROP TABLE notes`)).toEqual([
       { invariant: "physicalSchema", problem: "missingTable", table: "notes" },
