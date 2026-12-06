@@ -23,8 +23,8 @@ import type {
   UndoResult,
 } from "@tablecore/schema";
 import { pruneOptions, undo as undoOperation } from "@tablecore/schema";
-import { z } from "zod";
 
+import { hasType } from "./batch.ts";
 import { checkInvariants, type Violation } from "./invariants.ts";
 import { type Applied, createJournal, journaled, pruneJournal } from "./journal.ts";
 import { createMetadata, listTables, removeSoftDeletesOutsideJournal } from "./metadata.ts";
@@ -53,8 +53,6 @@ export type Document = {
   close(): void;
 };
 
-const isUndo = (input: unknown) => z.object({ type: z.literal("undo") }).safeParse(input).success;
-
 export const openDocument = (path: string): Document => {
   const db = openSqlite(path);
   createMetadata(db);
@@ -73,7 +71,7 @@ export const openDocument = (path: string): Document => {
   ): Applied<SchemaBatchResult<Ops>>;
   function apply(op: UndoInput): Applied<UndoResult>;
   function apply(input: unknown) {
-    return isUndo(input)
+    return hasType(input, "undo")
       ? journaled(db, (seq) => undo(db, seq, undoOperation.parse(input).seq))
       : applySchemaOperation(db, input);
   }

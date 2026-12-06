@@ -5,7 +5,8 @@ import { UnknownIdError } from "./errors.ts";
 
 const batch = batchOf(z.unknown());
 
-const isBatch = (input: unknown) => z.object({ type: z.literal("batch") }).safeParse(input).success;
+export const hasType = (input: unknown, type: string) =>
+  z.object({ type: z.literal(type) }).safeParse(input).success;
 
 const atOperation = (index: number, error: unknown) => {
   const prefix = ["operations", index];
@@ -25,7 +26,7 @@ export const applyOneOrBatch = <Op, R>(
   operation: z.ZodType<Op>,
   apply: (op: Op) => R,
 ): R | R[] => {
-  if (!isBatch(input)) return apply(operation.parse(input));
+  if (!hasType(input, "batch")) return apply(operation.parse(input));
   return batch.parse(input).operations.map((op, index) => {
     try {
       return apply(operation.parse(op));
