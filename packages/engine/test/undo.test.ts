@@ -195,11 +195,9 @@ describe("cancelled pairs", () => {
 });
 
 describe("undo of schema Operations", () => {
-  test("of createTable soft deletes the Table, and redo brings it back with its Records", () => {
+  test("of createTable soft deletes the Table, and redo brings it back", () => {
     withNotes((notes, doc) => {
       const created = doc.apply({ type: "createTable", name: "tasks", label: "Tasks", fields: [] });
-      const tasks = doc.table(created.result.tableId);
-      const { recordId } = tasks.apply({ type: "createRecord", values: {} }).result;
       const before = doc.schema();
 
       const undone = doc.apply({ type: "undo", seq: created.seq });
@@ -211,16 +209,16 @@ describe("undo of schema Operations", () => {
       doc.apply({ type: "undo", seq: undone.seq });
 
       expect(doc.schema()).toEqual(before);
-      expect(tasks.read(recordId)).toEqual<unknown>({ id: recordId });
       expect(notes.recordSchema().shape).toHaveProperty("title");
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("of addField soft deletes the Field, and redo brings it back with its Values", () => {
+  test("of addField soft deletes the Field, and redo brings it back", () => {
     withNotes((notes, doc) => {
       const [table] = doc.schema().tables;
       if (table === undefined) throw new Error("notes is described");
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
       const added = doc.apply({
         type: "addField",
         tableId: table.id,
@@ -228,10 +226,6 @@ describe("undo of schema Operations", () => {
         label: "Due",
         fieldType: "date",
       });
-      const { recordId } = doc.table(table.id).apply({
-        type: "createRecord",
-        values: { title: "a", due: "2026-01-01" },
-      }).result;
 
       const undone = doc.apply({ type: "undo", seq: added.seq });
 
@@ -244,8 +238,142 @@ describe("undo of schema Operations", () => {
         id: recordId,
         title: "a",
         body: null,
-        due: "2026-01-01",
+        due: null,
       });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("of addField is refused with a Conflict when a later entry wrote a Value in that Field", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      if (table === undefined) throw new Error("notes is described");
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const added = doc.apply({
+        type: "addField",
+        tableId: table.id,
+        name: "due",
+        label: "Due",
+        fieldType: "date",
+      });
+      const updated = doc.table(table.id).apply({
+        type: "updateRecord",
+        recordId,
+        values: { title: "b", due: "2026-01-01" },
+      });
+      const before = doc.schema();
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: added.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        seq: updated.seq,
+        touched: [{ kind: "value", tableId: table.id, recordId, fieldId: added.result.fieldId }],
+      });
+      expect(doc.schema()).toEqual(before);
+    });
+  });
+
+  test("of addField is allowed when the later write to that Field stands undone", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      if (table === undefined) throw new Error("notes is described");
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const added = doc.apply({
+        type: "addField",
+        tableId: table.id,
+        name: "due",
+        label: "Due",
+        fieldType: "date",
+      });
+      const updated = doc
+        .table(table.id)
+        .apply({ type: "updateRecord", recordId, values: { due: "2026-01-01" } });
+      doc.apply({ type: "undo", seq: updated.seq });
+
+      doc.apply({ type: "undo", seq: added.seq });
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("of createTable is refused with a Conflict when a later entry created a Record in it", () => {
+    withNotes((_, doc) => {
+      const created = doc.apply({ type: "createTable", name: "tasks", label: "Tasks", fields: [] });
+      const { tableId } = created.result;
+      const record = doc.table(tableId).apply({ type: "createRecord", values: {} });
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        seq: record.seq,
+        touched: [{ kind: "record", tableId, recordId: record.result.recordId }],
+      });
+      expect(doc.table(tableId).read(record.result.recordId)).toEqual<unknown>({
+        id: record.result.recordId,
+      });
+    });
+  });
+
+  test("of createTable is refused with a Conflict when a later entry wrote a Value in it", () => {
+    withNotes((_, doc) => {
+      const created = doc.apply({
+        type: "createTable",
+        name: "tasks",
+        label: "Tasks",
+        fields: [{ name: "title", label: "Title", fieldType: "text" }],
+      });
+      const { tableId, fieldIds } = created.result;
+      const tasks = doc.table(tableId);
+      const { recordId } = tasks.apply({ type: "createRecord", values: {} }).result;
+      const updated = tasks.apply({ type: "updateRecord", recordId, values: { title: "a" } });
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        seq: updated.seq,
+        touched: [{ kind: "value", tableId, recordId, fieldId: fieldIds[0] }],
+      });
+    });
+  });
+
+  test("of createTable is refused with a Conflict when a later entry added a Field to it", () => {
+    withNotes((_, doc) => {
+      const created = doc.apply({ type: "createTable", name: "tasks", label: "Tasks", fields: [] });
+      const { tableId } = created.result;
+      const added = doc.apply({
+        type: "addField",
+        tableId,
+        name: "due",
+        label: "Due",
+        fieldType: "date",
+      });
+      const before = doc.schema();
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({ seq: added.seq });
+      expect(error).toHaveProperty(
+        "touched",
+        expect.arrayContaining([{ kind: "field", tableId, fieldId: added.result.fieldId }]),
+      );
+      expect(doc.schema()).toEqual(before);
+    });
+  });
+
+  test("of createTable is allowed when the later Record entries in that Table stand undone", () => {
+    withNotes((_, doc) => {
+      const created = doc.apply({ type: "createTable", name: "tasks", label: "Tasks", fields: [] });
+      const record = doc.table(created.result.tableId).apply({ type: "createRecord", values: {} });
+      doc.apply({ type: "undo", seq: record.seq });
+
+      doc.apply({ type: "undo", seq: created.seq });
+
+      expect(doc.schema().tables.map(({ name }) => name)).toEqual<string[]>(["notes"]);
       expect(doc.checkInvariants()).toEqual([]);
     });
   });

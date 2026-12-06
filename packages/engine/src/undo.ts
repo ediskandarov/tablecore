@@ -1,9 +1,9 @@
-import { type Seq, type Touch, undoResult } from "@tablecore/schema";
+import { type Seq, undoResult } from "@tablecore/schema";
 
 import {
   type Action,
   type ActionOf,
-  overlaps,
+  blockedBy,
   type Requirement,
   requirementsOf,
   sameTouch,
@@ -41,9 +41,9 @@ const inEffect = (later: Entry[]) => {
   return later.filter(({ seq }) => !ignored.has(seq));
 };
 
-const conflictIn = (later: Entry[], needs: Touch[]) => {
+const conflictIn = (later: Entry[], inverse: Action[]) => {
   for (const entry of later) {
-    const touched = entry.touches.filter((t) => needs.some((need) => overlaps(need, t)));
+    const touched = entry.touches.filter((t) => inverse.some((action) => blockedBy(action)(t)));
     if (touched.length > 0) return new ConflictError(entry.seq, touched);
   }
   return undefined;
@@ -99,7 +99,7 @@ export const undo = (db: Sqlite, seq: Seq, target: Seq) => {
   const entry = findEntry(db, target, seq);
   if (entry === undefined) throw new UnknownIdError("seq", target);
   const later = inEffect(entriesBetween(db, target, seq));
-  const conflict = conflictIn(later, entry.inverse.flatMap(touchesOf));
+  const conflict = conflictIn(later, entry.inverse);
   if (conflict !== undefined) throw conflict;
   const changes = entry.inverse.map((action): Change => {
     for (const requirement of requirementsOf(action)) {

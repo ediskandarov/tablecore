@@ -49,6 +49,7 @@ Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any 
   - changed, deleted or renamed the same Table or Field;
   - took a Name the undo would restore.
 - Other Fields of the same Record do not conflict.
+- **A Table or Field covers what is inside it**: an undo that soft deletes a Table or Field, such as the undo of `createTable` or `addField`, conflicts when a later entry created or changed a Record, added a Field or wrote a Value in that Table, or wrote a Value in that Field.
 - **Cancelled pairs do not count**: when checking an undo of `seq` N, a later entry M is ignored while it stands undone, and so is the undo that undid it, provided M is also later than N; together they change nothing. Undoing that undo (a redo) puts M back in effect, so it conflicts again.
   - Set `price` at seq 1 and at seq 2, undo seq 2 as seq 3: undo of seq 1 is allowed, because seq 2 and seq 3 cancel.
   - Redo seq 3 as seq 4: undo of seq 1 conflicts with seq 2 again.
@@ -73,6 +74,6 @@ Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any 
 
 ## Out of Scope
 
-- A version per Record and `expectedVersion` for optimistic updates: a candidate future guarantee against lost updates. Until then concurrent writes to one Record are last write wins.
+- A version per Record and `expectedVersion` for optimistic updates: Guarantee 6, which also moves the Conflict check for Record Operations to Record versions. Until then concurrent writes to one Record are last write wins.
 - How undo moves the Revision: Guarantee 6.
 - Undo inside a batch, and atomic undo of several entries.

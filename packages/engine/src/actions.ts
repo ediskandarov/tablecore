@@ -104,8 +104,22 @@ export const sameTouch = (a: Touch, b: Touch) => keyOf(a) === keyOf(b);
 const sameRecord = (a: { tableId: number; recordId: number }, b: typeof a) =>
   a.tableId === b.tableId && a.recordId === b.recordId;
 
-export const overlaps = (need: Touch, touch: Touch) => {
+const overlaps = (need: Touch, touch: Touch) => {
   if (need.kind === "record" && touch.kind === "value") return sameRecord(need, touch);
   if (need.kind === "value" && touch.kind === "record") return sameRecord(need, touch);
   return sameTouch(need, touch);
 };
+
+const inside = (container: Touch, touch: Touch) => {
+  if (container.kind === "table") return "tableId" in touch && touch.tableId === container.tableId;
+  if (container.kind === "field")
+    return touch.kind === "value" && touch.fieldId === container.fieldId;
+  return false;
+};
+
+const removes = (action: Action) => action.type === "deleteTable" || action.type === "deleteField";
+
+export const blockedBy = (action: Action) => (touch: Touch) =>
+  touchesOf(action).some(
+    (need) => overlaps(need, touch) || (removes(action) && inside(need, touch)),
+  );

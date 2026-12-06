@@ -884,6 +884,25 @@ const overlap = (need: Touch, touch: Touch) => {
   return touchKey(need) === touchKey(touch);
 };
 
+const inside = (container: Touch, touch: Touch) => {
+  if (container.kind === "table") return "tableId" in touch && touch.tableId === container.tableId;
+  if (container.kind === "field") {
+    return (
+      touch.kind === "value" &&
+      touch.tableId === container.tableId &&
+      touch.fieldId === container.fieldId
+    );
+  }
+  return false;
+};
+
+const blockedBy = (touch: Touch) => (inverse: Inverse) => {
+  const removes = inverse.do === "deleteTable" || inverse.do === "deleteField";
+  return touchesOfInverse(inverse).some(
+    (need) => overlap(need, touch) || (removes && inside(need, touch)),
+  );
+};
+
 const liveTable = (model: Model, id: TableId) => {
   const table = model.tables.find((table) => table.id === id);
   if (table === undefined) throw new Error(`the model has no live Table ${id}`);
@@ -991,9 +1010,8 @@ const planUndo = (model: Model, target: number): Rejection | { next: Model; effe
     .filter(({ seq }) => seq > target)
     .filter(({ seq, undoes }) => !standsUndone(seq) && !(undoes !== undefined && undoes > target))
     .toReversed();
-  const needs = entry.inverse.flatMap(touchesOfInverse);
   for (const { seq, touches } of later) {
-    const touched = touches.filter((touch) => needs.some((need) => overlap(need, touch)));
+    const touched = touches.filter((touch) => entry.inverse.some(blockedBy(touch)));
     if (touched.length > 0) return conflict(seq, touched);
   }
   const next = structuredClone(model);
