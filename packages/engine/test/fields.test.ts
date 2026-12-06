@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { UnknownIdError } from "@tablecore/engine";
-import { fieldType, tableId } from "@tablecore/schema";
+import { columnFieldType, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
@@ -15,7 +15,7 @@ const valueOf = {
 } as const;
 
 const addedValues = fc
-  .constantFrom(...fieldType.options)
+  .constantFrom(...columnFieldType.options)
   .chain((type) => fc.tuple(fc.constant(type), valueOf[type], valueOf[type]));
 
 describe("addField", () => {
@@ -49,7 +49,7 @@ describe("addField", () => {
     fc.assert(
       fc.property(
         fc.array(fc.option(wellFormedText), { maxLength: 5 }),
-        fc.constantFrom(...fieldType.options),
+        fc.constantFrom(...columnFieldType.options),
         (titles, type) => {
           withNotes((notes, doc) => {
             const records = titles.map((title) => {

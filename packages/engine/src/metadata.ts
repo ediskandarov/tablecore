@@ -15,6 +15,13 @@ import {
 import { z } from "zod";
 
 import { UnknownIdError } from "./errors.ts";
+import {
+  type ColumnField,
+  dropLinkTable,
+  isColumnField,
+  isLinkField,
+  type LinkField,
+} from "./links.ts";
 import { quote, type Sql, sql, type Sqlite, type SqlRow } from "./sqlite.ts";
 
 const tables = quote("_tables");
@@ -36,6 +43,7 @@ export const createMetadata = (db: Sqlite) => {
       name TEXT NOT NULL,
       label TEXT NOT NULL,
       field_type TEXT NOT NULL,
+      target_table_id INTEGER REFERENCES ${tables} (id),
       deleted_seq INTEGER
     )`,
   );
@@ -49,12 +57,16 @@ export const insertTable = (db: Sqlite, table: { name: Name; label: string }) =>
 
 export const insertField = (db: Sqlite, table: TableId, field: FieldInput) =>
   fieldId.parse(
-    db.run(sql`INSERT INTO ${fields} (table_id, name, label, field_type) VALUES (?, ?, ?, ?)`, [
-      table,
-      field.name,
-      field.label,
-      field.fieldType,
-    ]).lastInsertRowid,
+    db.run(
+      sql`INSERT INTO ${fields} (table_id, name, label, field_type, target_table_id) VALUES (?, ?, ?, ?, ?)`,
+      [
+        table,
+        field.name,
+        field.label,
+        field.fieldType,
+        field.fieldType === "link" ? field.targetTableId : null,
+      ],
+    ).lastInsertRowid,
   );
 
 export const updateTable = (db: Sqlite, table: TableId, update: { name: Name; label: string }) =>
@@ -78,13 +90,29 @@ const lifecycleIs: Record<Lifecycle, Sql> = {
   deleted: sql`deleted_seq IS NOT NULL`,
 };
 
+const fieldColumns = sql`id, name, label, field_type AS fieldType, target_table_id AS targetTableId`;
+
+const fieldMetadataOf = ({ targetTableId, ...row }: SqlRow) =>
+  fieldMetadata.parse(targetTableId === null ? row : { ...row, targetTableId });
+
 const fieldsIn = (db: Sqlite, table: TableId, lifecycle: Lifecycle) =>
   db
     .all(
-      sql`SELECT id, name, label, field_type AS fieldType FROM ${fields} WHERE table_id = ? AND ${lifecycleIs[lifecycle]} ORDER BY id`,
+      sql`SELECT ${fieldColumns} FROM ${fields} WHERE table_id = ? AND ${lifecycleIs[lifecycle]} ORDER BY id`,
       [table],
     )
-    .map((row) => fieldMetadata.parse(row));
+    .map(fieldMetadataOf);
+
+export const listLinkFields = (db: Sqlite) =>
+  db
+    .all(
+      sql`SELECT ${fieldColumns}, table_id AS tableId, deleted_seq IS NULL AND table_id IN (SELECT id FROM ${tables} WHERE ${lifecycleIs.live}) AS live
+        FROM ${fields} WHERE field_type = 'link' ORDER BY id`,
+    )
+    .flatMap(({ tableId: table, live, ...row }) => {
+      const field = fieldMetadataOf(row);
+      return isLinkField(field) ? [{ tableId: tableId.parse(table), field, live: live === 1 }] : [];
+    });
 
 const liveFieldsOf = (db: Sqlite, table: TableId) => fieldsIn(db, table, "live");
 
@@ -113,6 +141,8 @@ const tableIn = (db: Sqlite, table: TableId, lifecycle: Lifecycle) => {
 const liveTable = (db: Sqlite, table: TableId) => tableIn(db, table, "live");
 
 export const isTableLive = (db: Sqlite, table: TableId) => liveTable(db, table) !== undefined;
+
+export const findLiveTable = liveTable;
 
 export const isFieldLive = (db: Sqlite, field: FieldId) =>
   db.all(sql`SELECT 1 FROM ${fields} WHERE id = ? AND ${lifecycleIs.live}`, [field]).length > 0;
@@ -178,12 +208,24 @@ export const deletedTableName = (table: TableId): DeletedTableName => `_table_${
 
 export const deletedColumnName = (field: FieldId): DeletedColumnName => `_field_${field}`;
 
-type FieldColumn = { field: FieldMetadata; column: Name | DeletedColumnName };
+type FieldColumn = { field: ColumnField; column: Name | DeletedColumnName };
 
 export const fieldColumnsOf = (db: Sqlite, table: TableMetadata): FieldColumn[] => [
-  ...table.fields.map((field) => ({ field, column: field.name })),
-  ...deletedFieldsOf(db, table.id).map((field) => ({ field, column: deletedColumnName(field.id) })),
+  ...table.fields.filter(isColumnField).map((field) => ({ field, column: field.name })),
+  ...deletedFieldsOf(db, table.id)
+    .filter(isColumnField)
+    .map((field) => ({ field, column: deletedColumnName(field.id) })),
 ];
+
+export const linkFieldsOf = (db: Sqlite, table: TableMetadata): LinkField[] => [
+  ...table.fields.filter(isLinkField),
+  ...deletedFieldsOf(db, table.id).filter(isLinkField),
+];
+
+const linkFieldIdsIn = (db: Sqlite, condition: Sql, id: TableId | FieldId) =>
+  db
+    .all(sql`SELECT id FROM ${fields} WHERE field_type = 'link' AND ${condition}`, [id])
+    .map((row) => fieldId.parse(row["id"]));
 
 const softDelete = z.object({ tableId, fieldId: fieldId.nullable(), seq });
 
@@ -207,13 +249,18 @@ const physicalTableName = (db: Sqlite, table: TableId) =>
 export const removeSoftDeletes = (db: Sqlite, softDeletes: readonly SoftDelete[]) => {
   for (const { tableId, fieldId } of softDeletes) {
     if (fieldId === null) {
+      for (const link of linkFieldIdsIn(db, sql`table_id = ?`, tableId)) dropLinkTable(db, link);
       db.run(sql`DROP TABLE ${quote(deletedTableName(tableId))}`);
       db.run(sql`DELETE FROM ${fields} WHERE table_id = ?`, [tableId]);
       db.run(sql`DELETE FROM ${tables} WHERE id = ?`, [tableId]);
     } else if (db.all(sql`SELECT 1 FROM ${tables} WHERE id = ?`, [tableId]).length > 0) {
-      db.run(
-        sql`ALTER TABLE ${quote(physicalTableName(db, tableId))} DROP COLUMN ${quote(deletedColumnName(fieldId))}`,
-      );
+      if (linkFieldIdsIn(db, sql`id = ?`, fieldId).length > 0) {
+        dropLinkTable(db, fieldId);
+      } else {
+        db.run(
+          sql`ALTER TABLE ${quote(physicalTableName(db, tableId))} DROP COLUMN ${quote(deletedColumnName(fieldId))}`,
+        );
+      }
       db.run(sql`DELETE FROM ${fields} WHERE id = ?`, [fieldId]);
     }
   }

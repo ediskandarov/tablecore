@@ -4,6 +4,7 @@ import {
   deleteFieldResult,
   deleteTableResult,
   type FieldId,
+  type FieldInput,
   type Name,
   nameTaken,
   renameFieldResult,
@@ -15,6 +16,8 @@ import {
 import { ZodError } from "zod";
 
 import { type Changed, type SchemaChange, touched } from "./actions.ts";
+import { UnknownIdError } from "./errors.ts";
+import { createLinkTable, isColumnField } from "./links.ts";
 import {
   deletedColumnName,
   deletedTableName,
@@ -25,6 +28,7 @@ import {
   insertField,
   insertTable,
   isFieldNameTaken,
+  isTableLive,
   isTableNameTaken,
   markFieldDeleted,
   markFieldRestored,
@@ -45,16 +49,29 @@ type FieldRename = Omit<SchemaOperationOf<"renameField">, "type">;
 const nameTakenError = (name: Name, owner: Parameters<typeof nameTaken>[2]) =>
   new ZodError([nameTaken(["name"], name, owner)]);
 
+const requireLiveTarget = (db: Sqlite, field: FieldInput, path: PropertyKey[]) => {
+  if (field.fieldType === "link" && !isTableLive(db, field.targetTableId)) {
+    throw new UnknownIdError("table", field.targetTableId, path);
+  }
+};
+
 const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   if (isTableNameTaken(db, op.name)) throw nameTakenError(op.name, "Table");
+  for (const [index, field] of op.fields.entries()) {
+    requireLiveTarget(db, field, ["fields", index, "targetTableId"]);
+  }
   const tableId = insertTable(db, op);
   const fieldIds = op.fields.map((field) => insertField(db, tableId, field));
   const columns = [
     sql`${idColumn} INTEGER PRIMARY KEY AUTOINCREMENT`,
     sql`${versionColumn} INTEGER`,
-    ...op.fields.map((f) => quote(f.name)),
+    ...op.fields.flatMap((f) => (f.fieldType === "link" ? [] : [quote(f.name)])),
   ];
   db.run(sql`CREATE TABLE ${quote(op.name)} (${joinSql(columns)})`);
+  for (const [index, field] of op.fields.entries()) {
+    const fieldId = fieldIds[index];
+    if (field.fieldType === "link" && fieldId !== undefined) createLinkTable(db, fieldId);
+  }
   return {
     result: createTableResult.parse({ tableId, fieldIds }),
     change: {
@@ -67,8 +84,10 @@ const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
 const addField = (db: Sqlite, op: SchemaOperationOf<"addField">) => {
   const table = findTable(db, op.tableId);
   if (isFieldNameTaken(db, table.id, op.name)) throw nameTakenError(op.name, "Field of the Table");
+  requireLiveTarget(db, op, ["targetTableId"]);
   const fieldId = insertField(db, table.id, op);
-  db.run(sql`ALTER TABLE ${quote(table.name)} ADD COLUMN ${quote(op.name)}`);
+  if (op.fieldType === "link") createLinkTable(db, fieldId);
+  else db.run(sql`ALTER TABLE ${quote(table.name)} ADD COLUMN ${quote(op.name)}`);
   return {
     result: addFieldResult.parse({ fieldId }),
     change: {
@@ -98,8 +117,10 @@ export const renameTable = (db: Sqlite, op: TableRename) => {
 export const renameField = (db: Sqlite, op: FieldRename) => {
   const { table, field } = findField(db, op.fieldId);
   const name = op.name ?? field.name;
-  if (name !== field.name) {
-    if (isFieldNameTaken(db, table.id, name)) throw nameTakenError(name, "Field of the Table");
+  if (name !== field.name && isFieldNameTaken(db, table.id, name)) {
+    throw nameTakenError(name, "Field of the Table");
+  }
+  if (name !== field.name && isColumnField(field)) {
     db.run(
       sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(name)}`,
     );
@@ -136,9 +157,11 @@ export const deleteTable = (db: Sqlite, seq: Seq, tableId: TableId) => {
 export const deleteField = (db: Sqlite, seq: Seq, fieldId: FieldId) => {
   const { table, field } = findField(db, fieldId);
   markFieldDeleted(db, field.id, seq);
-  db.run(
-    sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(deletedColumnName(field.id))}`,
-  );
+  if (isColumnField(field)) {
+    db.run(
+      sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(deletedColumnName(field.id))}`,
+    );
+  }
   return {
     result: deleteFieldResult.parse({}),
     change: {
@@ -169,9 +192,11 @@ export const restoreField = (db: Sqlite, tableId: TableId, fieldId: FieldId) => 
     throw nameTakenError(field.name, "Field of the Table");
   }
   markFieldRestored(db, field.id);
-  db.run(
-    sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(deletedColumnName(field.id))} TO ${quote(field.name)}`,
-  );
+  if (isColumnField(field)) {
+    db.run(
+      sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(deletedColumnName(field.id))} TO ${quote(field.name)}`,
+    );
+  }
   return {
     result: undefined,
     change: {

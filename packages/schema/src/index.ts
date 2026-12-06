@@ -1,6 +1,9 @@
 export {
+  columnFieldType,
   fieldType,
   fieldValue,
+  recordValue,
+  type ColumnFieldType,
   type FieldType,
   type FieldValue,
   type FieldValueInput,

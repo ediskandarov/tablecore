@@ -9,13 +9,13 @@ import {
 } from "@tablecore/engine";
 import {
   addFieldResult,
+  type ColumnFieldType,
+  columnFieldType,
   createRecordResult,
   createTableResult,
   type DocumentSchema,
   type FieldId,
   fieldId,
-  type FieldType,
-  fieldType,
   name,
   type RecordId,
   recordId,
@@ -33,7 +33,7 @@ import { rejectionOf, untyped, withTempFile } from "./support.ts";
 
 type Value = string | number | boolean;
 type Values = [FieldId, Value | null][];
-type FieldModel = { id: FieldId; name: string; label: string; fieldType: FieldType };
+type FieldModel = { id: FieldId; name: string; label: string; fieldType: ColumnFieldType };
 type Deleted<T> = T & { deletedSeq: number };
 type RecordModel = { id: RecordId; version: number; values: Map<FieldId, Value | null> };
 type TableModel = {
@@ -114,7 +114,7 @@ const labelArb = fc.oneof(
   { arbitrary: tagged(true, "A", " Label ", "\u{1f600}"), weight: 6 },
   { arbitrary: tagged(false, "", " ", "a\nb"), weight: 1 },
 );
-const fieldTypeArb = fc.constantFrom(...fieldType.options);
+const fieldTypeArb = fc.constantFrom(...columnFieldType.options);
 const targetArb = fc.option(fc.nat(), { freq: 6 });
 const renamedArb = <T>(arb: fc.Arbitrary<T>) => fc.option(arb, { freq: 2 });
 const mostly = (likely: boolean) =>
@@ -321,7 +321,7 @@ class CreateTable implements Step<Model> {
   constructor(
     readonly name: Tagged,
     readonly label: Tagged,
-    readonly fields: { name: string; label: string; fieldType: FieldType }[],
+    readonly fields: { name: string; label: string; fieldType: ColumnFieldType }[],
   ) {}
 
   plan(model: Model): Plan {
@@ -369,7 +369,7 @@ class AddField implements Step<Model> {
     readonly target: number | null,
     readonly name: Tagged,
     readonly label: Tagged,
-    readonly fieldType: FieldType,
+    readonly fieldType: ColumnFieldType,
   ) {}
 
   plan(model: Model, targets: Model): Plan {
@@ -557,7 +557,10 @@ const valid = (input: Value | null, stored: Value | null = input): ValueCandidat
 });
 const invalid = (input: unknown): ValueCandidate => ({ input, accepted: false });
 
-const valueCandidates: Record<FieldType, { valid: ValueCandidate[]; invalid: ValueCandidate[] }> = {
+const valueCandidates: Record<
+  ColumnFieldType,
+  { valid: ValueCandidate[]; invalid: ValueCandidate[] }
+> = {
   text: {
     valid: [null, "", "a", " A ", "\u{1f600}", "é"].map((value) => valid(value)),
     invalid: ["\ud800", 1, true].map(invalid),

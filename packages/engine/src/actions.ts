@@ -13,7 +13,9 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
-export const storedValue = z.union([z.string(), z.number(), z.null()]);
+export const storedValue = z.union([z.string(), z.number(), z.null(), z.array(recordId)]);
+
+export type StoredValue = z.output<typeof storedValue>;
 
 export const storedValues = z.array(z.tuple([fieldId, storedValue]));
 
