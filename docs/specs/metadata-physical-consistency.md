@@ -28,7 +28,7 @@ The schema Operations `addField`, `renameTable`, `renameField`, `deleteTable` an
 
 ### Metadata
 
-- A deleted Table or Field keeps its row in `_tables` or `_fields`, with its Name and Label, marked `deleted`. Guarantee 5 adds the `seq` of the deletion for `prune` and undo.
+- A deleted Table or Field keeps its row in `_tables` or `_fields`, with its Name and Label, marked with the `seq` of the entry that deleted it (Guarantee 5), so `prune` knows when to remove it for good.
 - A Name is unique among live Tables of the Document and live Fields of a Table only.
 
 ### Physical names

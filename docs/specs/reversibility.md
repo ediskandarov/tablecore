@@ -49,7 +49,9 @@ Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any 
   - changed, deleted or renamed the same Table or Field;
   - took a Name the undo would restore.
 - Other Fields of the same Record do not conflict.
-- Undos are entries too: an undo touches what it restores, so a later undo can conflict with it.
+- **Cancelled pairs do not count**: when checking an undo of `seq` N, a later entry M is ignored while it stands undone, and so is the undo that undid it, provided M is also later than N; together they change nothing. Undoing that undo (a redo) puts M back in effect, so it conflicts again.
+  - Set `price` at seq 1 and at seq 2, undo seq 2 as seq 3: undo of seq 1 is allowed, because seq 2 and seq 3 cancel.
+  - Redo seq 3 as seq 4: undo of seq 1 conflicts with seq 2 again.
 - The Journal records what each entry touched, not the new Values (ADR 0011).
 - `ConflictError` carries the `seq` of the conflicting entry and what it touched. It is distinct from `ZodError` and `UnknownIdError`.
 - An undo of a `seq` that does not exist or was pruned is an `UnknownIdError` with `kind: "seq"`.
