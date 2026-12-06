@@ -13,9 +13,9 @@ Undo for Links, as the spec's "Versions and the Journal" and the first two "Refu
 
 ## Acceptance criteria
 
-- [ ] Undo of `createRecord` or `updateRecord` that wrote a Link restores the earlier list exactly, and the Record's earlier Version; undo of that undo redoes it.
-- [ ] Undo of `createRecord` of a Record that a live Link Field points at is refused with `ConflictError` `reason: "undo"` and the `seq` of the entry that wrote the Link; the Document is unchanged.
-- [ ] Undo that would restore a Link to a Record removed since is refused with `ConflictError` `reason: "undo"` and the `seq` of the entry that removed it; the Document is unchanged.
-- [ ] Conflicts by Version on undo of Link writes work as for any other Field (Guarantee 6).
-- [ ] `checkInvariants()` is empty after every case.
-- [ ] `bun run verify` passes.
+- [x] Undo of `createRecord` or `updateRecord` that wrote a Link restores the earlier list exactly, and the Record's earlier Version; undo of that undo redoes it.
+- [x] Undo of `createRecord` of a Record that a live Link Field points at is refused with `ConflictError` `reason: "undo"` and the `seq` of the entry that wrote the Link; the Document is unchanged.
+- [x] Undo that would restore a Link to a Record removed since is refused with `ConflictError` `reason: "undo"` and the `seq` of the entry that removed it; the Document is unchanged.
+- [x] Conflicts by Version on undo of Link writes work as for any other Field (Guarantee 6).
+- [x] `checkInvariants()` is empty after every case.
+- [x] `bun run verify` passes.
