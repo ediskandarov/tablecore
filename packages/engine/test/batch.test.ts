@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
 import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
-import { type CreateTableResult, recordId, type Seq, seq } from "@tablecore/schema";
+import {
+  type CreateTableInput,
+  type CreateTableResult,
+  recordId,
+  type Seq,
+  seq,
+  type TableId,
+} from "@tablecore/schema";
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { notesTable, untyped, versionAt } from "./support.ts";
+import { notesTable, untyped, versionAt, wellFormedText } from "./support.ts";
 
 const unknownId = 999;
 
@@ -319,6 +326,202 @@ describe("a batch with one invalid Operation after valid ones", () => {
             expect(known.map((id) => table.read(id))).toEqual(before);
             expect(table.apply({ type: "createRecord", values: {} }).result.recordId).toBe(
               recordId.parse(3),
+            );
+            expect(doc.checkInvariants()).toEqual([]);
+          });
+        },
+      ),
+    );
+  });
+});
+
+const projectsTable = {
+  type: "createTable",
+  name: "projects",
+  label: "Projects",
+  fields: [{ name: "title", label: "Title", fieldType: "text" }],
+} as const satisfies CreateTableInput;
+
+const tasksTable = (projects: TableId) =>
+  ({
+    type: "createTable",
+    name: "tasks",
+    label: "Tasks",
+    fields: [
+      { name: "title", label: "Title", fieldType: "text" },
+      {
+        name: "projects",
+        label: "Projects",
+        fieldType: "link",
+        targetTableId: projects,
+      },
+    ],
+  }) as const satisfies CreateTableInput;
+
+type TasksFields = ReturnType<typeof tasksTable>["fields"];
+
+const projectCount = 3;
+
+const taskCount = 2;
+
+const withLinkedTasks = (run: (doc: Document, tasks: Table<TasksFields>) => void) => {
+  const doc = openDocument(":memory:");
+  try {
+    const projectsId = doc.apply(projectsTable).result.tableId;
+    const projects = doc.table(projectsId);
+    for (let i = 0; i < projectCount; i++) {
+      projects.apply({ type: "createRecord", values: { title: `p${i}` } });
+    }
+    const { tableId } = doc.apply(tasksTable(projectsId)).result;
+    doc.apply({
+      type: "addField",
+      tableId,
+      name: "parent",
+      label: "Parent",
+      fieldType: "link",
+      targetTableId: tableId,
+    });
+    const tasks = doc.table(tableId);
+    for (let i = 0; i < taskCount; i++) {
+      tasks.apply({ type: "createRecord", values: { title: `t${i}` } });
+    }
+    run(doc, tasks);
+  } finally {
+    doc.close();
+  }
+};
+
+const ids = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+
+const linkValue = (targets: number[]) =>
+  fc.oneof(
+    { arbitrary: fc.uniqueArray(fc.constantFrom(...targets), { maxLength: 3 }), weight: 4 },
+    { arbitrary: fc.constant(null), weight: 1 },
+    { arbitrary: fc.array(fc.constantFrom(...targets, unknownId), { maxLength: 3 }), weight: 1 },
+  );
+
+const linkedValues = fc.record(
+  {
+    title: fc.oneof({ arbitrary: wellFormedText, weight: 4 }, { arbitrary: value, weight: 1 }),
+    projects: linkValue(ids(projectCount)),
+    parent: linkValue(ids(taskCount)),
+  },
+  { requiredKeys: [] },
+);
+
+const linkedRecordOperation = fc.oneof(
+  linkedValues.map((values) => ({ type: "createRecord", values })),
+  fc
+    .record({
+      recordId: fc.constantFrom(...ids(taskCount), unknownId),
+      values: linkedValues,
+    })
+    .map((op) => ({ type: "updateRecord", ...op })),
+);
+
+const linkedVersionOf = (table: Table<TasksFields>, id: number) => {
+  try {
+    return table.read(recordId.parse(id)).version;
+  } catch (error) {
+    if (error instanceof UnknownIdError) return versionAt(1);
+    throw error;
+  }
+};
+
+const readAll = (table: Table<TasksFields>, count: number) =>
+  ids(count).map((id) => withoutVersion(table.read(recordId.parse(id))));
+
+describe("Record batch with Links", () => {
+  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", () => {
+    fc.assert(
+      fc.property(fc.array(linkedRecordOperation, { minLength: 1, maxLength: 6 }), (operations) => {
+        withLinkedTasks((batchDoc, batchTable) => {
+          withLinkedTasks((oneByOneDoc, oneByOneTable) => {
+            const before = ids(taskCount).map((id) => batchTable.read(recordId.parse(id)));
+            const batch = attempt(() =>
+              untyped(batchTable).apply({
+                type: "batch",
+                operations: operations.map(stating((id) => linkedVersionOf(batchTable, id))),
+              }),
+            );
+            const oneByOne = applyOneByOne(
+              untyped(oneByOneTable),
+              operations,
+              stating((id) => linkedVersionOf(oneByOneTable, id)),
+            );
+
+            if ("error" in oneByOne) {
+              expect("error" in batch).toBe(true);
+              if ("error" in batch) expectSameRejection(batch.error, oneByOne);
+              expect(ids(taskCount).map((id) => batchTable.read(recordId.parse(id)))).toEqual(
+                before,
+              );
+              const next = batchTable.apply({
+                type: "createRecord",
+                values: {},
+              }).result.recordId;
+              expect(next).toBe(recordId.parse(taskCount + 1));
+            } else {
+              const applied = z.object({ seq, result: z.array(z.unknown()) }).parse(batch.result);
+              const results = oneByOne.results.map((r) => resultOf(r));
+              expect(applied.result.map(withoutVersion)).toEqual(results.map(withoutVersion));
+              const count =
+                taskCount +
+                results.filter((r) => z.object({ recordId }).safeParse(r).success).length;
+              expect(readAll(batchTable, count)).toEqual(readAll(oneByOneTable, count));
+            }
+            expect(batchDoc.checkInvariants()).toEqual([]);
+            expect(oneByOneDoc.checkInvariants()).toEqual([]);
+          });
+        });
+      }),
+    );
+  });
+
+  test("a Link to a Record created earlier in the same batch is rejected with an UnknownIdError at its position, and changes nothing", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 4 }),
+        fc.nat(),
+        fc.array(fc.constantFrom(...ids(taskCount)), { maxLength: 2 }),
+        fc.nat(),
+        fc.boolean(),
+        (created, pick, existing, at, viaUpdate) => {
+          withLinkedTasks((doc, tasks) => {
+            const before = readAll(tasks, taskCount);
+            const versions = ids(taskCount).map((id) => linkedVersionOf(tasks, id));
+            const fresh = taskCount + 1 + (pick % created);
+            const valid = [...new Set(existing)];
+            const index = at % (valid.length + 1);
+            const parent = valid.toSpliced(index, 0, fresh);
+            const linking = viaUpdate
+              ? {
+                  type: "updateRecord",
+                  recordId: 1,
+                  expectedVersion: versions[0],
+                  values: { parent },
+                }
+              : { type: "createRecord", values: { parent } };
+            const operations = [
+              ...Array.from({ length: created }, (_, i) => ({
+                type: "createRecord",
+                values: { title: `new${i}`, parent: valid },
+              })),
+              linking,
+            ];
+
+            const { error } = attempt(() => untyped(tasks).apply({ type: "batch", operations }));
+
+            expect(error).toBeInstanceOf(UnknownIdError);
+            expect(error).toMatchObject({
+              kind: "record",
+              id: fresh,
+              path: ["operations", created, "values", "parent", index],
+            });
+            expect(readAll(tasks, taskCount)).toEqual(before);
+            expect(ids(taskCount).map((id) => linkedVersionOf(tasks, id))).toEqual(versions);
+            expect(tasks.apply({ type: "createRecord", values: {} }).result.recordId).toBe(
+              recordId.parse(taskCount + 1),
             );
             expect(doc.checkInvariants()).toEqual([]);
           });
