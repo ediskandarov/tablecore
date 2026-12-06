@@ -134,7 +134,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     covers: false,
     requirements: itsTable,
     conflict: (undoing, { tableId, fieldId }) =>
-      restoredFieldConflict(undoing, findDeletedField(undoing.db, tableId, fieldId)),
+      restoredFieldConflict(undoing, tableId, findDeletedField(undoing.db, tableId, fieldId)),
     run: (db, _, { tableId, fieldId }) => restoreField(db, tableId, fieldId).change.inverse,
   },
   renameField: {

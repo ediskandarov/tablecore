@@ -149,6 +149,12 @@ const linkViolation = z.discriminatedUnion("problem", [
   }),
   z.strictObject({
     invariant: linkInvariant,
+    problem: z.literal("missingTargetTable"),
+    fieldId,
+    targetTableId: tableId,
+  }),
+  z.strictObject({
+    invariant: linkInvariant,
     problem: z.literal("missingRecord"),
     fieldId,
     recordId: z.number(),
@@ -394,6 +400,14 @@ const checkLinkRows = (db: Sqlite, owner: LinkOwner): Violation[] => {
   });
 };
 
+const checkLiveLink = (db: Sqlite, owner: LinkOwner, readable: boolean): Violation[] => {
+  const { id: fieldId, targetTableId } = owner.field;
+  if (liveTable(db, targetTableId) === undefined) {
+    return [{ invariant: "link", problem: "missingTargetTable", fieldId, targetTableId }];
+  }
+  return readable ? checkLinkRows(db, owner) : [];
+};
+
 const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
   const owners = listLinkFields(db);
   const expected = new Set<string>(owners.map(({ field }) => linkTableName(field.id)));
@@ -417,7 +431,7 @@ const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
           table,
           column: name,
         })),
-        ...(live && differences.length === 0 ? checkLinkRows(db, owner) : []),
+        ...(live ? checkLiveLink(db, owner, differences.length === 0) : []),
       ];
     }),
   ];

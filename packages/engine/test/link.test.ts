@@ -590,6 +590,12 @@ describe("checkInvariants() detects a broken link table", () => {
     ]);
   });
 
+  test("a live Link Field whose target Table is not live", () => {
+    expect(corruptedLinks(`UPDATE _fields SET target_table_id = 9 WHERE id = 2`)).toEqual<unknown>([
+      { invariant: "link", problem: "missingTargetTable", fieldId: 2, targetTableId: 9 },
+    ]);
+  });
+
   test("a Link held by a missing Record", () => {
     expect(corruptedLinks(`UPDATE _link_2 SET record_id = 7`)).toEqual<unknown>([
       { invariant: "link", problem: "missingRecord", fieldId: 2, recordId: 7 },

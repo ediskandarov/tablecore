@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
 import { ConflictError, type Document, openDocument } from "@tablecore/engine";
-import { type FieldId, type RecordId, recordId, type Seq, type TableId } from "@tablecore/schema";
+import {
+  type FieldId,
+  type FieldInput,
+  type RecordId,
+  recordId,
+  type Seq,
+  type TableId,
+  type Touch,
+} from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
@@ -13,7 +21,7 @@ type Linked = {
   projectIds: RecordId[];
   projectSeqs: Seq[];
   lastSeq: Seq;
-  holders: { tableId: TableId; name: string; linkId: FieldId; linkName: string }[];
+  holders: { tableId: TableId; name: string; linkId: FieldId; linkName: string; seq: Seq }[];
 };
 
 const withLinked = (holderCount: number, run: (setup: Linked) => void) => {
@@ -273,6 +281,65 @@ describe("undo of deleting a Link Field or the Table holding one, once its targe
   });
 });
 
+describe("undo of deleting a Link Field whose Links came back to a Record removed before the delete", () => {
+  test("is refused with the seq of the later entry that brought back the Link", () => {
+    fc.assert(
+      fc.property(holderCountArb, fc.boolean(), (holderCount, reversed) => {
+        withLinked(holderCount, (setup) => {
+          const { doc, holders, projectSeqs } = setup;
+          const unwritten = holders
+            .toReversed()
+            .map(({ seq }) => doc.apply({ type: "undo", seq }).seq)
+            .toReversed();
+          const lastProject = projectSeqs.at(-1);
+          if (lastProject === undefined) throw new Error("projects exist");
+          doc.apply({ type: "undo", seq: lastProject });
+          const deletions = holders.map(
+            ({ linkId }) => doc.apply({ type: "deleteField", fieldId: linkId }).seq,
+          );
+          const order = reversed ? unwritten.toReversed() : unwritten;
+          const broughtBack = new Map(
+            order.map((seq) => [seq, doc.apply({ type: "undo", seq }).seq]),
+          );
+          expect(doc.checkInvariants()).toEqual([]);
+
+          for (const [index, deletion] of deletions.entries()) {
+            const blocker = broughtBack.get(unwritten[index] ?? lastProject);
+            if (blocker === undefined) throw new Error("the holding Record came back");
+            expectUndoConflict(setup, deletion, blocker);
+          }
+        });
+      }),
+    );
+  });
+});
+
+describe("undo of createRecord of a Record that a restored Link Field points at", () => {
+  test("is refused with the seq of the undo that made the Link Field live again", () => {
+    fc.assert(
+      fc.property(holderCountArb, fc.boolean(), (holderCount, wholeTable) => {
+        withLinked(holderCount, (setup) => {
+          const { doc, holders, projectSeqs } = setup;
+          const deletions = holders.map((holder) =>
+            wholeTable
+              ? doc.apply({ type: "deleteTable", tableId: holder.tableId }).seq
+              : doc.apply({ type: "deleteField", fieldId: holder.linkId }).seq,
+          );
+          const lastProject = projectSeqs.at(-1);
+          if (lastProject === undefined) throw new Error("projects exist");
+          const { seq: removed } = doc.apply({ type: "undo", seq: lastProject });
+          const { seq: back } = doc.apply({ type: "undo", seq: removed });
+          const [relinked] = deletions.map((seq) => doc.apply({ type: "undo", seq }).seq);
+          if (relinked === undefined) throw new Error("a Link Field came back");
+          expect(doc.checkInvariants()).toEqual([]);
+
+          expectUndoConflict(setup, back, relinked);
+        });
+      }),
+    );
+  });
+});
+
 describe("Links of a deleted Link Field", () => {
   test("block neither deleteTable of the target nor undo of createRecord of a linked Record", () => {
     fc.assert(
@@ -296,51 +363,97 @@ describe("Links of a deleted Link Field", () => {
   });
 });
 
+const linkedTableStateOf = (doc: Document, holders: readonly TableId[]) => ({
+  schema: doc.schema(),
+  records: holders.map((tableId) =>
+    [1, 2].map((id) => {
+      try {
+        return doc.table(tableId).read(recordId.parse(id));
+      } catch (error) {
+        return error;
+      }
+    }),
+  ),
+});
+
 describe("undo that would delete a Table that live Link Fields point at", () => {
-  test("is refused with a ConflictError naming the entry in effect that made the Link Field live", () => {
+  test("is refused with a ConflictError naming the entry in effect that made a Link Field live, and changes nothing", () => {
     fc.assert(
-      fc.property(fc.boolean(), (restored) => {
-        const doc = openDocument(":memory:");
-        try {
-          const created = doc.apply({ type: "createTable", name: "p", label: "P", fields: [] });
-          const projects = created.result.tableId;
-          const holder = doc.apply({ type: "createTable", name: "h", label: "H", fields: [] });
-          const added = doc.apply({
-            type: "addField",
-            tableId: holder.result.tableId,
-            name: "l",
-            label: "L",
-            fieldType: "link",
-            targetTableId: projects,
-          });
-          const { seq: deleted } = doc.apply({
-            type: "deleteField",
-            fieldId: added.result.fieldId,
-          });
-          const target = restored
-            ? doc.apply({
-                type: "undo",
-                seq: doc.apply({ type: "deleteTable", tableId: projects }).seq,
-              }).seq
-            : created.seq;
-          const { seq: relinked } = doc.apply({ type: "undo", seq: deleted });
-          const before = doc.schema();
-
-          const error = rejectionOf(() => doc.apply({ type: "undo", seq: target }));
-
-          expect(error).toBeInstanceOf(ConflictError);
-          if (error instanceof ConflictError) {
-            expect(error.conflict).toMatchObject({
-              reason: "undo",
-              seq: restored ? relinked : added.seq,
+      fc.property(
+        fc.array(fc.boolean(), { minLength: 1, maxLength: 3 }),
+        fc.boolean(),
+        fc.boolean(),
+        (byCreate, restored, reversed) => {
+          const doc = openDocument(":memory:");
+          try {
+            const created = doc.apply({ type: "createTable", name: "p", label: "P", fields: [] });
+            const projects = created.result.tableId;
+            const holders = byCreate.map((withLink, index) => {
+              const link = {
+                name: "l",
+                label: "L",
+                fieldType: "link",
+                targetTableId: projects,
+              } satisfies FieldInput;
+              const table = doc.apply({
+                type: "createTable",
+                name: `h${index}`,
+                label: `H${index}`,
+                fields: withLink ? [link] : [],
+              });
+              const { tableId } = table.result;
+              const added = withLink
+                ? undefined
+                : doc.apply({ type: "addField", tableId, ...link });
+              doc.table(tableId).apply({ type: "createRecord", values: {} });
+              const fieldId = added?.result.fieldId ?? table.result.fieldIds[0];
+              if (fieldId === undefined) throw new Error("the Link Field");
+              return { tableId, fieldId, madeLive: added?.seq ?? table.seq };
             });
+            const touchedBy = (seq: Seq) =>
+              holders
+                .filter(({ madeLive }) => madeLive === seq)
+                .map(
+                  ({ tableId, fieldId }) => ({ kind: "field", tableId, fieldId }) satisfies Touch,
+                );
+            let target = created.seq;
+            let blocker = holders.at(-1)?.madeLive;
+            if (restored) {
+              const deleted = holders.map(
+                ({ fieldId }) => doc.apply({ type: "deleteField", fieldId }).seq,
+              );
+              const removed = doc.apply({ type: "deleteTable", tableId: projects }).seq;
+              target = doc.apply({ type: "undo", seq: removed }).seq;
+              const relinked = (reversed ? deleted.toReversed() : deleted).map(
+                (seq) => doc.apply({ type: "undo", seq }).seq,
+              );
+              blocker = relinked.at(-1);
+              for (const [index, seq] of relinked.entries()) {
+                const holder = holders[reversed ? holders.length - 1 - index : index];
+                if (holder !== undefined) holder.madeLive = seq;
+              }
+            }
+            if (blocker === undefined) throw new Error("a Link Field was made live");
+            const holderIds = holders.map(({ tableId }) => tableId);
+            const before = linkedTableStateOf(doc, holderIds);
+
+            const error = rejectionOf(() => doc.apply({ type: "undo", seq: target }));
+
+            expect(error).toBeInstanceOf(ConflictError);
+            if (error instanceof ConflictError) {
+              expect(error.conflict).toEqual({
+                reason: "undo",
+                seq: blocker,
+                touched: touchedBy(blocker),
+              });
+            }
+            expect(linkedTableStateOf(doc, holderIds)).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
           }
-          expect(doc.schema()).toEqual(before);
-          expect(doc.checkInvariants()).toEqual([]);
-        } finally {
-          doc.close();
-        }
-      }),
+        },
+      ),
     );
   });
 });
