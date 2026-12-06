@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 import { type Seq, type TableId, type Touch, undoResult } from "@tablecore/schema";
 
 import {
@@ -153,7 +155,7 @@ export const undo = (db: Sqlite, undoSeq: Seq, target: Seq) => {
     for (const requirement of handling.requirements(action)) {
       if (!isLive(db, requirement)) {
         const removed = later.find(({ touches }) => touches.some((t) => sameTouch(t, requirement)));
-        if (removed === undefined) throw new Error(`Undo of ${target} needs a removed object`);
+        assert(removed !== undefined, "a later entry in effect removed what the undo needs");
         throw new ConflictError(removed.seq, [requirement]);
       }
     }
