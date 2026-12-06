@@ -1,30 +1,35 @@
-import { createRecord, fieldValue, id, updateRecord, type Value } from "@tablecore/schema";
+import {
+  createRecord,
+  type CreateRecordInput,
+  type CreateRecordResult,
+  createRecordResult,
+  type FieldShapes,
+  type RecordId,
+  recordId,
+  type RecordOf,
+  type RecordSchema,
+  recordSchemaOf,
+  type TableId,
+  type TableMetadata,
+  updateRecord,
+  type UpdateRecordInput,
+  type UpdateRecordResult,
+  updateRecordResult,
+  valuesSchemaOf,
+} from "@tablecore/schema";
 import { z } from "zod";
 
 import { codecs, placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
-import { findTable, type TableMetadata } from "./metadata.ts";
+import { findTable } from "./metadata.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
-type RecordResult = {
-  createRecord: { recordId: number };
-  updateRecord: Record<string, never>;
+export type Table<F extends FieldShapes = FieldShapes> = {
+  apply(op: CreateRecordInput<F>): { result: CreateRecordResult };
+  apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
+  read(recordId: RecordId): RecordOf<F>;
+  recordSchema(): RecordSchema<F>;
 };
-
-type RecordOperationType = keyof RecordResult;
-
-export type Table = {
-  apply<T extends RecordOperationType>(op: { type: T }): { result: RecordResult[T] };
-  apply(op: unknown): { result: RecordResult[RecordOperationType] };
-  read(recordId: number): { id: number; [name: string]: Value | null };
-  recordSchema(): z.ZodObject;
-};
-
-const recordSchemaOf = ({ fields }: TableMetadata) =>
-  z.strictObject({
-    id,
-    ...Object.fromEntries(fields.map((f) => [f.name, fieldValue[f.fieldType].nullable()])),
-  });
 
 const recordOperationOf = ({ fields }: TableMetadata) => {
   const values = z
@@ -46,9 +51,11 @@ const writtenFields = (table: TableMetadata, values: Record<string, SqlValue | u
       : [{ column: quote(name), placeholder: placeholderOf(fieldType), value }];
   });
 
-export const openTable = (db: Sqlite, tableId: number): Table => {
+export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>): Table<F> => {
   const table = findTable(db, tableId);
-  const recordSchema = recordSchemaOf(table);
+  const fields = table.fields as FieldShapes as F;
+  const valuesSchema = valuesSchemaOf(fields);
+  const recordSchema = recordSchemaOf(fields);
   const recordOperation = recordOperationOf(table);
   const sqlTable = quote(table.name);
   const idColumn = quote("id");
@@ -58,9 +65,9 @@ export const openTable = (db: Sqlite, tableId: number): Table => {
     if (row === undefined) throw new UnknownIdError("record", recordId);
   };
 
-  function apply<T extends RecordOperationType>(op: { type: T }): { result: RecordResult[T] };
-  function apply(op: unknown): { result: RecordResult[RecordOperationType] };
-  function apply(input: unknown): { result: RecordResult[RecordOperationType] } {
+  function apply(op: CreateRecordInput<F>): { result: CreateRecordResult };
+  function apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
+  function apply(input: unknown): { result: CreateRecordResult | UpdateRecordResult } {
     const op = recordOperation.parse(input);
     const written = writtenFields(table, op.values);
     const params = written.map(({ value }) => value);
@@ -73,7 +80,8 @@ export const openTable = (db: Sqlite, tableId: number): Table => {
             written.length === 0
               ? `INSERT INTO ${sqlTable} DEFAULT VALUES`
               : `INSERT INTO ${sqlTable} (${columns}) VALUES (${placeholders})`;
-          return { result: { recordId: db.run(sql, params).lastInsertRowid } };
+          const recordId = db.run(sql, params).lastInsertRowid;
+          return { result: createRecordResult.parse({ recordId }) };
         }
         case "updateRecord": {
           assertRecordExists(op.recordId);
@@ -86,7 +94,7 @@ export const openTable = (db: Sqlite, tableId: number): Table => {
               op.recordId,
             ]);
           }
-          return { result: {} };
+          return { result: updateRecordResult.parse({}) };
         }
       }
     });
@@ -94,17 +102,17 @@ export const openTable = (db: Sqlite, tableId: number): Table => {
 
   return {
     apply,
-    read: (recordId) => {
+    read: (id) => {
       const columns = [idColumn, ...table.fields.map((f) => quote(f.name))].join(", ");
-      const [row] = db.all(`SELECT ${columns} FROM ${sqlTable} WHERE ${idColumn} = ?`, [recordId]);
-      if (row === undefined) throw new UnknownIdError("record", recordId);
+      const [row] = db.all(`SELECT ${columns} FROM ${sqlTable} WHERE ${idColumn} = ?`, [id]);
+      if (row === undefined) throw new UnknownIdError("record", id);
       const decoded = Object.fromEntries(
         table.fields.map((f) => {
           const stored = row[f.name] ?? null;
-          return [f.name, stored === null ? null : codecs[f.fieldType].decode(stored)];
+          return [f.name, stored === null ? null : codecs[f.fieldType].decode.parse(stored)];
         }),
       );
-      return recordSchema.parse({ id: row["id"], ...decoded });
+      return { id: recordId.parse(row["id"]), ...valuesSchema.parse(decoded) };
     },
     recordSchema: () => recordSchema,
   };

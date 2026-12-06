@@ -43,29 +43,35 @@ Two kinds of Operation, both plain data validated by Zod: schema Operations thro
 Type shape, trimmed to the decisions:
 
 ```ts
-// @tablecore/schema
+// @tablecore/schema: every type below is z.input or z.output of these schemas
 fieldType: z.ZodEnum<["text", "number", "checkbox", "date"]>
 fieldValue: { [T in FieldType]: z.ZodType }   // normalize_T, see Guarantee 1
-name, label: z.ZodType<string>
+name: z.ZodType<Name>                          // branded
+label: z.ZodType<string>
+tableId, fieldId, recordId: z.ZodType<TableId | FieldId | RecordId>  // branded; parse a plain number
 schemaOperation: z.ZodDiscriminatedUnion       // by "type"
 recordOperation: z.ZodDiscriminatedUnion       // by "type"
+documentSchema, tableMetadata, fieldMetadata   // what schema() returns
+recordSchemaOf(fields): RecordSchema<F>        // the same Record schema on client and engine
 
 // @tablecore/engine
 openDocument(path: string): Document           // ":memory:" for tests
 
 Document
-  apply(op: unknown, options?: { expectedRevision?: number }): { seq; revision; result }
-  table(tableId): Table
-  schema(): { revision; tables: { id; name; label; fields: { id; name; label; fieldType }[] }[] }
+  apply<F>(op: CreateTableInput<F>, options?: { expectedRevision?: number }): { seq; revision; result: { tableId: TableId<F>; fieldIds: FieldId[] } }
+  table<F>(tableId: TableId<F>): Table<F>      // F: the Fields createTable declared, or any Fields for an id from schema()
+  schema(): DocumentSchema & { revision }
   prune(seq): void
   checkInvariants(): Violation[]               // empty when every invariant holds
   close(): void
 
-Table
-  apply(op: unknown, options?: { expectedRevision?: number }): { seq; result }
-  read(recordId): { id; [name]: Value }
-  recordSchema(): z.ZodObject                  // strict; writes use .omit({ id: true }).partial()
+Table<F>
+  apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: number }): { seq; result }
+  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; [name]: Value | null }
+  recordSchema(): RecordSchema<F>              // strict; writes use .omit({ id: true }).partial()
 ```
+
+Each Operation has its own `apply` overload, so the compiler checks Field Names and Value types against the Table's Fields. The engine still validates every Operation at runtime.
 
 | Operation      | Through       | Shape                                                   | `result`              |
 | -------------- | ------------- | ------------------------------------------------------- | --------------------- |

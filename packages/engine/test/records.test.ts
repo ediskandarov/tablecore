@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
 import { UnknownIdError } from "@tablecore/engine";
+import { recordId, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { wellFormedText, withNotes } from "./support.ts";
+import { untyped, wellFormedText, withNotes } from "./support.ts";
 
 const rejection = (attempt: () => unknown) => {
   try {
@@ -46,7 +47,7 @@ describe("records", () => {
       const before = table.read(result.recordId);
 
       const error = rejection(() =>
-        table.apply({
+        untyped(table).apply({
           type: "updateRecord",
           recordId: result.recordId,
           values: { title: "lost", subtitle: "x" },
@@ -63,7 +64,7 @@ describe("records", () => {
 
   test("an unknown tableId is rejected with an error distinct from ZodError", () => {
     withNotes((_, doc) => {
-      const error = rejection(() => doc.table(999));
+      const error = rejection(() => doc.table(tableId.parse(999)));
 
       expect(error).toBeInstanceOf(UnknownIdError);
       expect(error).not.toBeInstanceOf(ZodError);
@@ -72,9 +73,13 @@ describe("records", () => {
 
   test("an unknown recordId is rejected with an error distinct from ZodError", () => {
     withNotes((table, doc) => {
-      const read = rejection(() => table.read(999));
+      const read = rejection(() => table.read(recordId.parse(999)));
       const update = rejection(() =>
-        table.apply({ type: "updateRecord", recordId: 999, values: { title: "x" } }),
+        table.apply({
+          type: "updateRecord",
+          recordId: recordId.parse(999),
+          values: { title: "x" },
+        }),
       );
 
       for (const error of [read, update]) {

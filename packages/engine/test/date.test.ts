@@ -1,29 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Document, openDocument, type Table } from "@tablecore/engine";
-import { fieldValue } from "@tablecore/schema";
+import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { nonString } from "./support.ts";
+import { nonString, untyped, withTable } from "./support.ts";
 
-const withEvents = (run: (table: Table, doc: Document) => void) => {
-  const doc = openDocument(":memory:");
-  try {
-    const { result } = doc.apply({
-      type: "createTable",
-      name: "events",
-      label: "Events",
-      fields: [
-        { name: "due", label: "Due", fieldType: "date" },
-        { name: "start", label: "Start", fieldType: "date" },
-      ],
-    });
-    run(doc.table(result.tableId), doc);
-  } finally {
-    doc.close();
-  }
-};
+const eventsTable = {
+  type: "createTable",
+  name: "events",
+  label: "Events",
+  fields: [
+    { name: "due", label: "Due", fieldType: "date" },
+    { name: "start", label: "Start", fieldType: "date" },
+  ],
+} as const satisfies CreateTableInput;
 
 const isRealDay = (text: string) => {
   const date = new Date(`${text}T00:00:00.000Z`);
@@ -115,7 +106,7 @@ const rejection = (write: () => unknown) => {
 
 describe("date", () => {
   test("a date Value written with createRecord reads back", () => {
-    withEvents((table, doc) => {
+    withTable(eventsTable, (table, doc) => {
       const { result } = table.apply({ type: "createRecord", values: { due: "2024-02-29" } });
 
       expect(table.read(result.recordId)).toEqual({
@@ -130,7 +121,7 @@ describe("date", () => {
   test("any real day of years 0001–9999, including leap days, reads back exactly", () => {
     fc.assert(
       fc.property(realDay, (day) => {
-        withEvents((table) => {
+        withTable(eventsTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: {} });
           table.apply({ type: "updateRecord", recordId: result.recordId, values: { due: day } });
 
@@ -143,12 +134,16 @@ describe("date", () => {
   test("an impossible day, a date-time, another format or a non-string is rejected, naming the Field", () => {
     fc.assert(
       fc.property(fc.option(realDay), notADate, (before, bad) => {
-        withEvents((table) => {
+        withTable(eventsTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: { due: before } });
           const read = table.read(result.recordId);
 
           const error = rejection(() =>
-            table.apply({ type: "updateRecord", recordId: result.recordId, values: { due: bad } }),
+            untyped(table).apply({
+              type: "updateRecord",
+              recordId: result.recordId,
+              values: { due: bad },
+            }),
           );
 
           expect(error).toBeInstanceOf(ZodError);
@@ -164,7 +159,7 @@ describe("date", () => {
   test("null clears a Value", () => {
     fc.assert(
       fc.property(realDay, (day) => {
-        withEvents((table) => {
+        withTable(eventsTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: { due: day } });
           table.apply({ type: "updateRecord", recordId: result.recordId, values: { due: null } });
 
@@ -180,14 +175,14 @@ describe("date", () => {
 
     fc.assert(
       fc.property(fc.option(realDay), anyInput, (before, input) => {
-        withEvents((table, doc) => {
+        withTable(eventsTable, (table, doc) => {
           const { result } = table.apply({ type: "createRecord", values: { due: before } });
           expect(doc.checkInvariants()).toEqual([]);
           const previous = table.read(result.recordId);
 
           let rejected = false;
           try {
-            table.apply({
+            untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               values: { due: input },

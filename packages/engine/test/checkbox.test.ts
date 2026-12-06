@@ -1,27 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Document, openDocument, type Table } from "@tablecore/engine";
-import { fieldValue } from "@tablecore/schema";
+import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-const withTasks = (run: (table: Table, doc: Document) => void) => {
-  const doc = openDocument(":memory:");
-  try {
-    const { result } = doc.apply({
-      type: "createTable",
-      name: "tasks",
-      label: "Tasks",
-      fields: [
-        { name: "done", label: "Done", fieldType: "checkbox" },
-        { name: "urgent", label: "Urgent", fieldType: "checkbox" },
-      ],
-    });
-    run(doc.table(result.tableId), doc);
-  } finally {
-    doc.close();
-  }
-};
+import { untyped, withTable } from "./support.ts";
+
+const tasksTable = {
+  type: "createTable",
+  name: "tasks",
+  label: "Tasks",
+  fields: [
+    { name: "done", label: "Done", fieldType: "checkbox" },
+    { name: "urgent", label: "Urgent", fieldType: "checkbox" },
+  ],
+} as const satisfies CreateTableInput;
 
 const nonBoolean = fc.oneof(
   fc.constantFrom(0, 1, -0, Number.NaN, "true", "false", "", "0", "1", 0n, 1n, [], {}),
@@ -41,7 +34,7 @@ const rejection = (write: () => unknown) => {
 
 describe("checkbox", () => {
   test("a checkbox Value written with createRecord reads back as a boolean", () => {
-    withTasks((table) => {
+    withTable(tasksTable, (table) => {
       const { result } = table.apply({ type: "createRecord", values: { done: true } });
 
       expect(table.read(result.recordId)).toEqual({
@@ -55,7 +48,7 @@ describe("checkbox", () => {
   test("true and false written with updateRecord read back as booleans", () => {
     fc.assert(
       fc.property(fc.boolean(), (checked) => {
-        withTasks((table) => {
+        withTable(tasksTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: {} });
           table.apply({
             type: "updateRecord",
@@ -72,12 +65,16 @@ describe("checkbox", () => {
   test("a non-boolean, including 0 and 1, is rejected naming the Field and changes nothing", () => {
     fc.assert(
       fc.property(fc.option(fc.boolean()), nonBoolean, (before, bad) => {
-        withTasks((table) => {
+        withTable(tasksTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: { done: before } });
           const read = table.read(result.recordId);
 
           const error = rejection(() =>
-            table.apply({ type: "updateRecord", recordId: result.recordId, values: { done: bad } }),
+            untyped(table).apply({
+              type: "updateRecord",
+              recordId: result.recordId,
+              values: { done: bad },
+            }),
           );
 
           expect(error).toBeInstanceOf(ZodError);
@@ -93,7 +90,7 @@ describe("checkbox", () => {
   test("null clears a Value", () => {
     fc.assert(
       fc.property(fc.boolean(), (checked) => {
-        withTasks((table) => {
+        withTable(tasksTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: { done: checked } });
           table.apply({ type: "updateRecord", recordId: result.recordId, values: { done: null } });
 
@@ -104,7 +101,7 @@ describe("checkbox", () => {
   });
 
   test("a Field never written has no Value, distinct from false", () => {
-    withTasks((table) => {
+    withTable(tasksTable, (table) => {
       const unwritten = table.apply({ type: "createRecord", values: {} }).result.recordId;
       const unchecked = table.apply({ type: "createRecord", values: { done: false } }).result
         .recordId;
@@ -120,14 +117,14 @@ describe("checkbox", () => {
 
     fc.assert(
       fc.property(fc.option(fc.boolean()), anyInput, (before, input) => {
-        withTasks((table, doc) => {
+        withTable(tasksTable, (table, doc) => {
           const { result } = table.apply({ type: "createRecord", values: { done: before } });
           expect(doc.checkInvariants()).toEqual([]);
           const previous = table.read(result.recordId);
 
           let rejected = false;
           try {
-            table.apply({
+            untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               values: { done: input },

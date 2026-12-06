@@ -1,24 +1,17 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Document, openDocument, type Table } from "@tablecore/engine";
-import { fieldValue } from "@tablecore/schema";
+import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-const withPrices = (run: (table: Table, doc: Document) => void) => {
-  const doc = openDocument(":memory:");
-  try {
-    const { result } = doc.apply({
-      type: "createTable",
-      name: "prices",
-      label: "Prices",
-      fields: [{ name: "amount", label: "Amount", fieldType: "number" }],
-    });
-    run(doc.table(result.tableId), doc);
-  } finally {
-    doc.close();
-  }
-};
+import { untyped, withTable } from "./support.ts";
+
+const pricesTable = {
+  type: "createTable",
+  name: "prices",
+  label: "Prices",
+  fields: [{ name: "amount", label: "Amount", fieldType: "number" }],
+} as const satisfies CreateTableInput;
 
 const limit = Number.MAX_SAFE_INTEGER;
 
@@ -40,7 +33,7 @@ const nonNumber = fc
 
 describe("number", () => {
   test("a number Value written with createRecord reads back", () => {
-    withPrices((table) => {
+    withTable(pricesTable, (table) => {
       const { result } = table.apply({ type: "createRecord", values: { amount: 1.5 } });
 
       expect(table.read(result.recordId)).toEqual({ id: result.recordId, amount: 1.5 });
@@ -48,7 +41,7 @@ describe("number", () => {
   });
 
   test("-0 reads back as 0", () => {
-    withPrices((table) => {
+    withTable(pricesTable, (table) => {
       const { result } = table.apply({ type: "createRecord", values: { amount: -0 } });
 
       expect(Object.is(table.read(result.recordId)["amount"], 0)).toBe(true);
@@ -56,7 +49,7 @@ describe("number", () => {
   });
 
   test("an integral number reads back as the same number, including ±(2^53−1)", () => {
-    withPrices((table) => {
+    withTable(pricesTable, (table) => {
       for (const amount of [0, 1, -1, 42, 9007199254740991, -9007199254740991]) {
         const { result } = table.apply({ type: "createRecord", values: { amount } });
 
@@ -68,13 +61,13 @@ describe("number", () => {
   test("NaN, ±Infinity, |v| > 2^53−1 and non-numbers are rejected, naming the Field", () => {
     fc.assert(
       fc.property(acceptedNumber, fc.oneof(rejectedNumber, nonNumber), (before, bad) => {
-        withPrices((table) => {
+        withTable(pricesTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: { amount: before } });
           const read = table.read(result.recordId);
 
           let error: unknown;
           try {
-            table.apply({
+            untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               values: { amount: bad },
@@ -94,10 +87,10 @@ describe("number", () => {
   });
 
   test("a numeric string is rejected, not converted", () => {
-    withPrices((table) => {
-      expect(() => table.apply({ type: "createRecord", values: { amount: "10" } })).toThrow(
-        ZodError,
-      );
+    withTable(pricesTable, (table) => {
+      expect(() =>
+        untyped(table).apply({ type: "createRecord", values: { amount: "10" } }),
+      ).toThrow(ZodError);
     });
   });
 
@@ -107,14 +100,14 @@ describe("number", () => {
 
     fc.assert(
       fc.property(fc.option(acceptedNumber), anyInput, (before, input) => {
-        withPrices((table, doc) => {
+        withTable(pricesTable, (table, doc) => {
           const { result } = table.apply({ type: "createRecord", values: { amount: before } });
           expect(doc.checkInvariants()).toEqual([]);
           const previous = table.read(result.recordId);
 
           let rejected = false;
           try {
-            table.apply({
+            untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               values: { amount: input },

@@ -1,14 +1,19 @@
-import { codecs, type StorageClass, storageClass } from "./codecs.ts";
+import { fieldId, tableId } from "@tablecore/schema";
+import { z } from "zod";
+
+import { codecs, storageClass } from "./codecs.ts";
 import { listTables } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
-export type Violation = {
-  invariant: "storageClass";
-  tableId: number;
-  fieldId: number;
-  expected: StorageClass;
-  found: StorageClass[];
-};
+export const violation = z.strictObject({
+  invariant: z.literal("storageClass"),
+  tableId,
+  fieldId,
+  expected: storageClass,
+  found: z.array(storageClass),
+});
+
+export type Violation = z.output<typeof violation>;
 
 export const checkStorageClasses = (db: Sqlite): Violation[] =>
   listTables(db).flatMap((table) =>

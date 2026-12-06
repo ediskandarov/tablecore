@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
 import { openDocument } from "@tablecore/engine";
+import type { CreateTableInput } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { notesTable, textWithLoneSurrogate } from "./support.ts";
+import { notesTable, textWithLoneSurrogate, untyped } from "./support.ts";
 
 const nameHead = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz");
 const nameTail = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_");
@@ -110,12 +111,12 @@ describe("Names and Labels", () => {
               name,
               label,
               fields: fields.map(([n, l]) => field(n, l)),
-            };
+            } satisfies CreateTableInput;
             const { result } = doc.apply(op);
 
             const { tables } = doc.schema();
 
-            expect(tables.map(({ id, name, label }) => ({ id, name, label }))).toEqual([
+            expect(tables.map(({ id, name, label }) => ({ id, name, label }))).toEqual<unknown>([
               { id: result.tableId, name, label },
             ]);
             expect(tables.flatMap(({ fields }) => fields.map(({ id }) => id))).toEqual(
@@ -125,7 +126,7 @@ describe("Names and Labels", () => {
               tables.flatMap(({ fields }) =>
                 fields.map(({ name, label, fieldType }) => ({ name, label, fieldType })),
               ),
-            ).toEqual(op.fields);
+            ).toEqual<unknown>(op.fields);
             expect(doc.checkInvariants()).toEqual([]);
           } finally {
             doc.close();
@@ -165,7 +166,7 @@ describe("Names and Labels", () => {
                     fields: op.fields.map((f, i) => (i === index ? { ...f, [fieldKey]: bad } : f)),
                   };
 
-            expect(issuePaths(() => doc.apply(attempt))).toEqual([[...path]]);
+            expect(issuePaths(() => untyped(doc).apply(attempt))).toEqual([[...path]]);
             expect(doc.schema()).toEqual(before);
             expect(doc.checkInvariants()).toEqual([]);
           } finally {
@@ -188,6 +189,7 @@ describe("Names and Labels", () => {
             for (const name of names) doc.apply({ type: "createTable", name, label, fields: [] });
             const before = doc.schema();
             const taken = names[pick % names.length];
+            if (taken === undefined) throw new Error("names is never empty");
 
             expect(
               issuePaths(() =>
@@ -259,7 +261,9 @@ describe("Names and Labels", () => {
                 label: table.label,
                 fields: table.fields.map((f) => [f.name, f.label]),
               })),
-            ).toEqual(names.map((name) => ({ name, label, fields: [[fieldName, label]] })));
+            ).toEqual<unknown>(
+              names.map((name) => ({ name, label, fields: [[fieldName, label]] })),
+            );
             expect(doc.checkInvariants()).toEqual([]);
           } finally {
             doc.close();

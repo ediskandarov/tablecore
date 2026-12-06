@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const fieldType = z.enum(["text", "number", "checkbox", "date"]);
 
-export type FieldType = z.infer<typeof fieldType>;
+export type FieldType = z.output<typeof fieldType>;
 
 export const fieldValue = {
   text: z.string().refine((value) => value.isWellFormed(), "Text must not contain lone surrogates"),
@@ -17,4 +17,6 @@ export const fieldValue = {
     .refine((value) => !value.startsWith("0000-"), "Date year must be 0001–9999"),
 } satisfies Record<FieldType, z.ZodType>;
 
-export type Value = z.output<(typeof fieldValue)[FieldType]>;
+export type FieldValue<T extends FieldType = FieldType> = z.output<(typeof fieldValue)[T]>;
+
+export type FieldValueInput<T extends FieldType = FieldType> = z.input<(typeof fieldValue)[T]>;

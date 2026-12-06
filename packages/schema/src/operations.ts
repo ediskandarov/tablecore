@@ -1,13 +1,15 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
+import { fieldId, recordId, tableId } from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
+import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
 
-export const id = z.int().positive();
+export const field = z.strictObject({ name, label, fieldType });
 
-const field = z.strictObject({ name, label, fieldType });
+export type FieldInput = z.input<typeof field>;
 
-const uniqueNames = (fields: { name: string }[], ctx: z.RefinementCtx) => {
+const uniqueNames = (fields: readonly { name: string }[], ctx: z.RefinementCtx) => {
   const seen = new Set<string>();
   for (const [index, { name }] of fields.entries()) {
     if (seen.has(name)) {
@@ -21,12 +23,24 @@ export const createTable = z.strictObject({
   type: z.literal("createTable"),
   name,
   label,
-  fields: z.array(field).superRefine(uniqueNames),
+  fields: z.array(field).superRefine(uniqueNames).readonly(),
 });
+
+export type CreateTableInput<F extends readonly FieldInput[] = readonly FieldInput[]> = Omit<
+  z.input<typeof createTable>,
+  "fields"
+> & { readonly fields: F };
+
+export const createTableResult = z.strictObject({ tableId, fieldIds: z.array(fieldId) });
+
+export type CreateTableResult<F extends FieldShapes = FieldShapes> = Omit<
+  z.output<typeof createTableResult>,
+  "tableId"
+> & { tableId: TableId<F> };
 
 export const schemaOperation = z.discriminatedUnion("type", [createTable]);
 
-export type SchemaOperation = z.infer<typeof schemaOperation>;
+export type SchemaOperation = z.output<typeof schemaOperation>;
 
 const values = z.record(name, z.unknown());
 
@@ -34,10 +48,28 @@ export const createRecord = z.strictObject({ type: z.literal("createRecord"), va
 
 export const updateRecord = z.strictObject({
   type: z.literal("updateRecord"),
-  recordId: id,
+  recordId,
   values,
 });
 
+export type CreateRecordInput<F extends FieldShapes = FieldShapes> = Omit<
+  z.input<typeof createRecord>,
+  "values"
+> & { readonly values: ValuesOf<F> };
+
+export type UpdateRecordInput<F extends FieldShapes = FieldShapes> = Omit<
+  z.input<typeof updateRecord>,
+  "recordId" | "values"
+> & { readonly recordId: z.output<typeof recordId>; readonly values: ValuesOf<F> };
+
+export const createRecordResult = z.strictObject({ recordId });
+
+export type CreateRecordResult = z.output<typeof createRecordResult>;
+
+export const updateRecordResult = z.strictObject({});
+
+export type UpdateRecordResult = z.output<typeof updateRecordResult>;
+
 export const recordOperation = z.discriminatedUnion("type", [createRecord, updateRecord]);
 
-export type RecordOperation = z.infer<typeof recordOperation>;
+export type RecordOperation = z.output<typeof recordOperation>;

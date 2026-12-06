@@ -4,7 +4,7 @@ import { fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { nonString, textWithLoneSurrogate, wellFormedText, withNotes } from "./support.ts";
+import { nonString, textWithLoneSurrogate, untyped, wellFormedText, withNotes } from "./support.ts";
 
 const rejection = (write: () => unknown) => {
   try {
@@ -49,7 +49,7 @@ describe("text", () => {
           const read = table.read(result.recordId);
 
           const error = rejection(() =>
-            table.apply({
+            untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               values: { title: bad },
@@ -102,7 +102,7 @@ describe("text", () => {
 
           let rejected = false;
           try {
-            table.apply({
+            untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               values: { title: input },

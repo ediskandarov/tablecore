@@ -1,5 +1,7 @@
 import { Database } from "bun:sqlite";
 
+import type { Name } from "@tablecore/schema";
+
 export type SqlValue = string | number | bigint | Uint8Array | null;
 
 export type SqlRow = Record<string, SqlValue>;
@@ -24,4 +26,7 @@ export const openSqlite = (path: string): Sqlite => {
   };
 };
 
-export const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+type EngineIdentifier = "id" | `_${string}`;
+
+export const quote = (identifier: Name | EngineIdentifier) =>
+  `"${identifier.replaceAll('"', '""')}"`;

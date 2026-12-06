@@ -22,7 +22,7 @@ describe("schema", () => {
 
     const { tables } = doc.schema();
 
-    expect(tables.map(({ id, name, label }) => ({ id, name, label }))).toEqual([
+    expect(tables.map(({ id, name, label }) => ({ id, name, label }))).toEqual<unknown>([
       { id: result.tableId, name: "notes", label: "Notes" },
     ]);
     expect(tables.flatMap(({ fields }) => fields.map(({ id }) => id))).toEqual(result.fieldIds);
@@ -30,7 +30,7 @@ describe("schema", () => {
       tables.flatMap(({ fields }) =>
         fields.map(({ name, label, fieldType }) => ({ name, label, fieldType })),
       ),
-    ).toEqual([...notesTable.fields]);
+    ).toEqual<unknown>([...notesTable.fields]);
     expect(doc.checkInvariants()).toEqual([]);
     doc.close();
   });
@@ -51,7 +51,7 @@ describe("schema", () => {
 
   test("createTable rejects an invalid Name, Label or duplicate Field Name and changes nothing", () => {
     const doc = openDocument(":memory:");
-    const field = { name: "title", label: "Title", fieldType: "text" };
+    const field = { name: "title", label: "Title", fieldType: "text" } as const;
 
     expect(issuePaths(() => doc.apply({ ...notesTable, name: "Notes" }))).toEqual([["name"]]);
     expect(issuePaths(() => doc.apply({ ...notesTable, label: " " }))).toEqual([["label"]]);

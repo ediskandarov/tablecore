@@ -9,7 +9,8 @@ export const name = z
     /^[a-z][a-z0-9_]*$/,
     "A Name is lowercase ASCII letters, digits and _, starting with a letter",
   )
-  .refine((value) => !reserved(value), "This Name is reserved");
+  .refine((value) => !reserved(value), "This Name is reserved")
+  .brand<"Name">();
 
 export const label = z
   .string()
@@ -29,3 +30,5 @@ export const nameTaken = (
     message: `This Name is already used by another ${owner}`,
     input,
   }) satisfies z.core.$ZodIssueCustom;
+
+export type Name = z.output<typeof name>;

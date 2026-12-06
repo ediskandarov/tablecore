@@ -1,4 +1,5 @@
 import { type Document, openDocument, type Table } from "@tablecore/engine";
+import type { CreateTableInput, FieldInput } from "@tablecore/schema";
 import fc from "fast-check";
 
 export const notesTable = {
@@ -9,17 +10,25 @@ export const notesTable = {
     { name: "title", label: "Title", fieldType: "text" },
     { name: "body", label: "Body", fieldType: "text" },
   ],
-} as const;
+} as const satisfies CreateTableInput;
 
-export const withNotes = (run: (table: Table, doc: Document) => void) => {
+export const withTable = <const F extends readonly FieldInput[]>(
+  op: CreateTableInput<F>,
+  run: (table: Table<F>, doc: Document) => void,
+) => {
   const doc = openDocument(":memory:");
   try {
-    const { result } = doc.apply(notesTable);
+    const { result } = doc.apply(op);
     run(doc.table(result.tableId), doc);
   } finally {
     doc.close();
   }
 };
+
+export const withNotes = (run: (table: Table<typeof notesTable.fields>, doc: Document) => void) =>
+  withTable(notesTable, run);
+
+export const untyped = (target: { apply(op: unknown): unknown }) => target;
 
 const anyCodePoints = fc.string({ unit: "binary" });
 

@@ -36,6 +36,12 @@ TypeScript monorepo with Bun workspaces.
   - Code quality checks run automatically upon commits with git hooks
   - Use Bun for package management
   - Produce idiomatic code with modern TypeScript v7 syntax
+- End-to-end types: every type a client or the engine sees derives from a Zod schema in `@tablecore/schema`, `z.input` for what a caller sends and `z.output` for what it gets back. The compiler carries a Table's Fields from `createTable` through `apply` to `read`.
+  - Brand ids and Names with `.brand()`. A brand comes only from `parse` or an engine result, so a plain number never stands in for an id.
+  - Give each Operation its own `apply` overload, so every call gets excess-property checks and its own result type.
+  - Validate with Zod at runtime as well: types guide the caller, Zod guards the engine.
+  - Assert types with `as` only where a schema is derived from runtime Metadata.
+  - Prove types in `packages/engine/test/types.test.ts` with `expectTypeOf` and `@ts-expect-error`. Tests that send invalid input on purpose go through `untyped()`.
 
 ## Agent skills
 

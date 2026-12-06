@@ -1,15 +1,17 @@
-import { type FieldType, fieldType, id } from "@tablecore/schema";
-import { z } from "zod";
+import {
+  type FieldInput,
+  fieldMetadata,
+  type Name,
+  type TableId,
+  type TableMetadata,
+  tableMetadata,
+} from "@tablecore/schema";
 
 import { UnknownIdError } from "./errors.ts";
-import { quote, type Sqlite, type SqlRow } from "./sqlite.ts";
+import { quote, type Sqlite } from "./sqlite.ts";
 
 const tables = quote("_tables");
 const fields = quote("_fields");
-
-export type FieldMetadata = { id: number; name: string; label: string; fieldType: FieldType };
-
-export type TableMetadata = { id: number; name: string; label: string; fields: FieldMetadata[] };
 
 export const createMetadata = (db: Sqlite) => {
   db.run(
@@ -30,14 +32,11 @@ export const createMetadata = (db: Sqlite) => {
   );
 };
 
-export const insertTable = (db: Sqlite, name: string, label: string) =>
-  db.run(`INSERT INTO ${tables} (name, label) VALUES (?, ?)`, [name, label]).lastInsertRowid;
+export const insertTable = (db: Sqlite, table: { name: Name; label: string }) =>
+  db.run(`INSERT INTO ${tables} (name, label) VALUES (?, ?)`, [table.name, table.label])
+    .lastInsertRowid;
 
-export const insertField = (
-  db: Sqlite,
-  tableId: number,
-  field: { name: string; label: string; fieldType: FieldType },
-) =>
+export const insertField = (db: Sqlite, tableId: number, field: FieldInput) =>
   db.run(`INSERT INTO ${fields} (table_id, name, label, field_type) VALUES (?, ?, ?, ?)`, [
     tableId,
     field.name,
@@ -45,32 +44,26 @@ export const insertField = (
     field.fieldType,
   ]).lastInsertRowid;
 
-const tableRow = z.object({ id, name: z.string(), label: z.string() });
-
-const fieldRow = z
-  .object({ id, name: z.string(), label: z.string(), field_type: fieldType })
-  .transform(({ field_type, ...field }): FieldMetadata => ({ ...field, fieldType: field_type }));
-
 const fieldsOf = (db: Sqlite, tableId: number) =>
   db
-    .all(`SELECT id, name, label, field_type FROM ${fields} WHERE table_id = ? ORDER BY id`, [
-      tableId,
-    ])
-    .map((row) => fieldRow.parse(row));
+    .all(
+      `SELECT id, name, label, field_type AS fieldType FROM ${fields} WHERE table_id = ? ORDER BY id`,
+      [tableId],
+    )
+    .map((row) => fieldMetadata.parse(row));
 
-const toTable = (db: Sqlite, row: SqlRow): TableMetadata => {
-  const table = tableRow.parse(row);
-  return { ...table, fields: fieldsOf(db, table.id) };
-};
+const tableRows = (db: Sqlite, where: string, params: number[]): TableMetadata[] =>
+  db
+    .all(`SELECT id, name, label FROM ${tables} ${where} ORDER BY id`, params)
+    .map((row) => tableMetadata.parse({ ...row, fields: fieldsOf(db, Number(row["id"])) }));
 
-export const listTables = (db: Sqlite): TableMetadata[] =>
-  db.all(`SELECT id, name, label FROM ${tables} ORDER BY id`).map((row) => toTable(db, row));
+export const listTables = (db: Sqlite) => tableRows(db, "", []);
 
-export const isTableNameTaken = (db: Sqlite, name: string) =>
+export const isTableNameTaken = (db: Sqlite, name: Name) =>
   db.all(`SELECT 1 FROM ${tables} WHERE name = ?`, [name]).length > 0;
 
-export const findTable = (db: Sqlite, tableId: number): TableMetadata => {
-  const [row] = db.all(`SELECT id, name, label FROM ${tables} WHERE id = ?`, [tableId]);
-  if (row === undefined) throw new UnknownIdError("table", tableId);
-  return toTable(db, row);
+export const findTable = (db: Sqlite, tableId: TableId): TableMetadata => {
+  const [table] = tableRows(db, "WHERE id = ?", [tableId]);
+  if (table === undefined) throw new UnknownIdError("table", tableId);
+  return table;
 };

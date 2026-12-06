@@ -1,0 +1,94 @@
+import { describe, expectTypeOf, test } from "bun:test";
+
+import { openDocument } from "@tablecore/engine";
+import {
+  type FieldId,
+  type Name,
+  type RecordId,
+  recordId,
+  type TableId,
+  tableId,
+} from "@tablecore/schema";
+
+import { withNotes } from "./support.ts";
+
+const tasksTable = {
+  type: "createTable",
+  name: "tasks",
+  label: "Tasks",
+  fields: [
+    { name: "title", label: "Title", fieldType: "text" },
+    { name: "estimate", label: "Estimate", fieldType: "number" },
+    { name: "done", label: "Done", fieldType: "checkbox" },
+    { name: "due", label: "Due", fieldType: "date" },
+  ],
+} as const;
+
+const compileOnly = (_check: () => void) => {};
+
+describe("end-to-end types", () => {
+  test("a created Table carries its Fields' types into writes and reads", () => {
+    const doc = openDocument(":memory:");
+    try {
+      const { result } = doc.apply(tasksTable);
+      expectTypeOf(result.fieldIds).toEqualTypeOf<FieldId[]>();
+      expectTypeOf(result.tableId).toExtend<TableId>();
+
+      const table = doc.table(result.tableId);
+      const created = table.apply({
+        type: "createRecord",
+        values: { title: "a", estimate: 1, done: false, due: "2026-01-01" },
+      });
+      expectTypeOf(created.result.recordId).toEqualTypeOf<RecordId>();
+
+      expectTypeOf(table.read(created.result.recordId)).toEqualTypeOf<{
+        id: RecordId;
+        title: string | null;
+        estimate: number | null;
+        done: boolean | null;
+        due: string | null;
+      }>();
+
+      compileOnly(() => {
+        // @ts-expect-error a number Field does not take text
+        table.apply({ type: "createRecord", values: { estimate: "1" } });
+        // @ts-expect-error an unknown Field Name does not compile
+        table.apply({ type: "createRecord", values: { titel: "a" } });
+        // @ts-expect-error updateRecord requires a RecordId, not a plain number
+        table.apply({ type: "updateRecord", recordId: 1, values: {} });
+      });
+    } finally {
+      doc.close();
+    }
+  });
+
+  test("ids and Names are branded; a plain value must be parsed first", () => {
+    withNotes((table, doc) => {
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a TableId
+        doc.table(1);
+        // @ts-expect-error a plain number is not a RecordId
+        table.read(1);
+      });
+
+      expectTypeOf(tableId.parse(1)).toExtend<TableId>();
+      expectTypeOf(recordId.parse(1)).toEqualTypeOf<RecordId>();
+      expectTypeOf(doc.schema().tables[0]?.name).toEqualTypeOf<Name | undefined>();
+      expectTypeOf<RecordId>().not.toExtend<TableId>();
+    });
+  });
+
+  test("a Table opened by an id from schema() has its Fields typed by Name only", () => {
+    withNotes((notes, doc) => {
+      const { result } = notes.apply({ type: "createRecord", values: { title: "a" } });
+      const [described] = doc.schema().tables;
+      if (described === undefined) throw new Error("the notes Table is described");
+
+      const record = doc.table(described.id).read(result.recordId);
+      expectTypeOf(record.id).toEqualTypeOf<RecordId>();
+      expectTypeOf(record["anything"]).toEqualTypeOf<
+        string | number | boolean | null | undefined
+      >();
+    });
+  });
+});
