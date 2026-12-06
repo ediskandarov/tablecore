@@ -9,6 +9,7 @@ import {
   UnknownIdError,
 } from "@tablecore/engine";
 import {
+  createRecordResult,
   type CreateTableResult,
   type RecordId,
   recordId,
@@ -204,7 +205,7 @@ describe("Record timestamps", () => {
   });
 
   test("a batch gives every Record it writes the batch's one time", () => {
-    withClock("2026-03-01T10:00:00.000Z", (doc, notes, clock) => {
+    withClock(settable("2026-03-01T10:00:00.000Z", { step: 1 }), (doc, notes, clock) => {
       const old = notes.apply({ type: "createRecord", values: {} }).result;
       const untouched = notes.apply({ type: "createRecord", values: {} }).result.recordId;
       clock.set("2026-03-09T12:00:00.000Z");
@@ -228,10 +229,10 @@ describe("Record timestamps", () => {
         [first.recordId, old.recordId, third.recordId].map((id) => timesOf(notes.read(id))),
       ).toEqual([
         { created_at: at("2026-03-09T12:00:00.000Z"), updated_at: at("2026-03-09T12:00:00.000Z") },
-        { created_at: at("2026-03-01T10:00:00.000Z"), updated_at: at("2026-03-09T12:00:00.000Z") },
+        { created_at: at("2026-03-01T10:00:00.001Z"), updated_at: at("2026-03-09T12:00:00.000Z") },
         { created_at: at("2026-03-09T12:00:00.000Z"), updated_at: at("2026-03-09T12:00:00.000Z") },
       ]);
-      expect(notes.read(untouched).updated_at).toBe(at("2026-03-01T10:00:00.000Z"));
+      expect(notes.read(untouched).updated_at).toBe(at("2026-03-01T10:00:00.002Z"));
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -273,6 +274,75 @@ describe("Record timestamps", () => {
   });
 });
 
+describe("a clock that advances on every read", () => {
+  test("is read once per Operation, batch or Undo", () => {
+    const clock = settable("2026-03-01T10:00:00.000Z", { step: 1000 });
+    withClock(clock, (doc, notes) => {
+      expect(clock.reads()).toBe(1);
+      const first = notes.apply({ type: "createRecord", values: { title: "a" } });
+      expect(clock.reads()).toBe(2);
+      const batch = notes.apply({
+        type: "batch",
+        operations: [
+          { type: "createRecord", values: {} },
+          {
+            type: "updateRecord",
+            recordId: first.result.recordId,
+            expectedVersion: first.result.version,
+            values: { title: "b" },
+          },
+          { type: "createRecord", values: { title: "c" } },
+        ],
+      });
+      expect(clock.reads()).toBe(3);
+      doc.apply({ type: "renameTable", tableId: notesIdOf(doc), label: "Memos" });
+      expect(clock.reads()).toBe(4);
+      doc.apply({ type: "undo", seq: batch.seq });
+      expect(clock.reads()).toBe(5);
+      const last = notes.apply({ type: "createRecord", values: {} });
+      expect(clock.reads()).toBe(6);
+
+      expect(timesOf(notes.read(first.result.recordId))).toEqual({
+        created_at: at("2026-03-01T10:00:01.000Z"),
+        updated_at: at("2026-03-01T10:00:01.000Z"),
+      });
+      expect(timesOf(notes.read(last.result.recordId))).toEqual({
+        created_at: at("2026-03-01T10:00:05.000Z"),
+        updated_at: at("2026-03-01T10:00:05.000Z"),
+      });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("gives every Record a batch writes the batch's one time", () => {
+    withClock(settable("2026-03-01T10:00:00.000Z", { step: 1000 }), (doc, notes) => {
+      const old = notes.apply({ type: "createRecord", values: {} }).result;
+      const batch = notes.apply({
+        type: "batch",
+        operations: [
+          { type: "createRecord", values: {} },
+          {
+            type: "updateRecord",
+            recordId: old.recordId,
+            expectedVersion: old.version,
+            values: { title: "b" },
+          },
+          { type: "createRecord", values: {} },
+          { type: "createRecord", values: {} },
+        ],
+      });
+      const [first, , third, fourth] = batch.result;
+
+      expect(
+        [first.recordId, old.recordId, third.recordId, fourth.recordId].map(
+          (id) => notes.read(id).updated_at,
+        ),
+      ).toEqual(Array.from({ length: 4 }, () => at("2026-03-01T10:00:02.000Z")));
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+});
+
 describe("a clock that jumps backwards or stands still", () => {
   test("yields the last time issued, so times never decrease", () => {
     withClock("2026-03-01T10:00:00.000Z", (doc, notes, clock) => {
@@ -305,7 +375,7 @@ describe("a clock that jumps backwards or stands still", () => {
     );
     fc.assert(
       fc.property(fc.array(step, { minLength: 1, maxLength: 25 }), (steps) => {
-        withClock("2026-03-01T00:00:00.000Z", (doc, notes, clock) => {
+        withClock(settable("2026-03-01T00:00:00.000Z", { step: 1 }), (doc, notes, clock) => {
           let last = base;
           const seqs: Seq[] = [];
           const ids: RecordId[] = [];
@@ -363,7 +433,7 @@ describe("a clock that jumps backwards or stands still", () => {
                         ]),
                   ],
                 });
-                const created = recordId.parse((batch.result[0] as { recordId: number }).recordId);
+                const created = createRecordResult.parse(batch.result[0]).recordId;
                 ids.push(created);
                 written = target === undefined ? [created] : [created, target];
                 applied = batch;
@@ -778,8 +848,28 @@ describe("checkInvariants() detects a wrong time", () => {
   });
 
   test("a time older than every kept entry is no violation, and pruning lowers no time", () => {
-    const { violations } = corrupt([], true);
+    withClock("2026-03-01T10:00:00.000Z", (doc, notes, clock) => {
+      const first = notes.apply({ type: "createRecord", values: {} }).result;
+      clock.set("2026-03-02T10:00:00.000Z");
+      const second = notes.apply({ type: "createRecord", values: {} }).result;
+      clock.set("2026-03-03T10:00:00.000Z");
+      notes.apply({
+        type: "updateRecord",
+        recordId: first.recordId,
+        expectedVersion: first.version,
+        values: { title: "b" },
+      });
 
-    expect(violations).toEqual([]);
+      doc.prune({ keepLast: 0 });
+      clock.set("2026-01-01T00:00:00.000Z");
+      const third = notes.apply({ type: "createRecord", values: {} }).result;
+
+      expect([first, second, third].map(({ recordId }) => timesOf(notes.read(recordId)))).toEqual([
+        { created_at: at("2026-03-01T10:00:00.000Z"), updated_at: at("2026-03-03T10:00:00.000Z") },
+        { created_at: at("2026-03-02T10:00:00.000Z"), updated_at: at("2026-03-02T10:00:00.000Z") },
+        { created_at: at("2026-03-03T10:00:00.000Z"), updated_at: at("2026-03-03T10:00:00.000Z") },
+      ]);
+      expect(doc.checkInvariants()).toEqual([]);
+    });
   });
 });
