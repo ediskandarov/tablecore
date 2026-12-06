@@ -78,7 +78,7 @@ An **Operation** that reverses one earlier entry of the **Journal**; it is appen
 _Avoid_: rollback, revert
 
 **Conflict**:
-The reason an **Undo** is refused: a later **Operation** changed the same **Field** of the same **Record**, changed the same **Table** or Field, or took a **Name** the Undo would restore.
+The reason an **Undo** is refused: a later **Operation** changed the same **Field** of the same **Record**, changed the same **Table** or Field, or took a **Name** the Undo would restore. A Table or Field covers what is inside it, so an Undo that removes one also conflicts with a later change to its Records, Fields or Values. A later Operation undone together with its Undo does not count.
 
 **Prune**:
 To drop all but the latest entries of the **Journal**; entries dropped can no longer be undone, and **Tables** and **Fields** they deleted are removed for good.

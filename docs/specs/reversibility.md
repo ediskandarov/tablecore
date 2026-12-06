@@ -54,7 +54,7 @@ Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any 
   - Set `price` at seq 1 and at seq 2, undo seq 2 as seq 3: undo of seq 1 is allowed, because seq 2 and seq 3 cancel.
   - Redo seq 3 as seq 4: undo of seq 1 conflicts with seq 2 again.
 - The Journal records what each entry touched, not the new Values (ADR 0011).
-- `ConflictError` carries the `seq` of the conflicting entry and what it touched. It is distinct from `ZodError` and `UnknownIdError`.
+- `ConflictError` carries the `seq` of the conflicting entry and, in `touched`, only those of its touches that overlap what the undo needs. It is distinct from `ZodError` and `UnknownIdError`.
 - An undo of a `seq` that does not exist or was pruned is an `UnknownIdError` with `kind: "seq"`.
 
 ### Prune
@@ -62,6 +62,7 @@ Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any 
 - `doc.prune({ keepLast: n })` with `n ≥ 0` keeps the latest `n` Journal entries and drops the rest. A batch counts as one entry. `prune` is not an Operation and is not journaled.
 - Tables and Fields soft-deleted by a dropped entry, including the soft deletes done by undoing `createTable` or `addField`, are removed with `DROP TABLE` or `ALTER TABLE … DROP COLUMN`.
 - Metadata records the `seq` that soft-deleted each object, replacing Guarantee 2's `deleted` mark. `physicalSchema` no longer expects objects removed by `prune`.
+- A new invariant, `softDelete`, reports a soft-deleted Table or Field whose deleting `seq` is no longer in the Journal: `prune` should have removed it.
 
 ## Testing Decisions
 
