@@ -43,7 +43,7 @@ The lowercase ASCII identifier a client gives a **Table** or **Field**; it is al
 _Avoid_: alias, slug, physical name
 
 **Engine name**:
-A name in SQL that the engine gives, not the client: its own tables, the tables that hold **Links**, the `id` and `version` **Columns**, and deleted **Tables** and **Columns**. It never equals a **Name**.
+A name in SQL that the engine gives, not the client: its own tables, the tables that hold **Links**, the `id`, `version`, `created_at` and `updated_at` **Columns**, and deleted **Tables** and **Columns**. It never equals a **Name**.
 _Avoid_: internal name, system name, physical name
 
 **Label**:
@@ -91,6 +91,10 @@ _Avoid_: truncate, compact
 **Version**:
 The mark of a **Record**'s last change; a write to a Record states the Version it was based on and is refused if the Record has changed since. An **Undo** gives the Record back its earlier Version.
 _Avoid_: revision (that is the schema's), etag
+
+**Timestamp**:
+The moment of a change, in UTC, from the **Document**'s clock; a **Record** has the Timestamp of the change that created it and of the change that gave it its current **Version**. Timestamps never go back as changes follow one another.
+_Avoid_: date (that is a **Field type**), datetime, mtime
 
 **Revision**:
 The version of a **Document**'s schema; it grows with every schema **Operation** and never decreases.

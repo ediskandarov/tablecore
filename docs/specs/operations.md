@@ -33,7 +33,7 @@ Two kinds of Operation, both plain data validated by Zod: schema Operations thro
 
 ### Names, Labels and ids
 
-- **Name**: `^[a-z][a-z0-9_]*$`, at most 64 characters, never `id`, `version` or `sqlite_*`, unique among live Tables of a Document or live Fields of a Table. Validated, never derived or repaired (ADR 0009).
+- **Name**: `^[a-z][a-z0-9_]*$`, at most 64 characters, never `id`, `version`, `created_at`, `updated_at` or `sqlite_*`, unique among live Tables of a Document or live Fields of a Table. Validated, never derived or repaired (ADR 0009).
 - **Label**: required string stored as given; rejected if empty, whitespace-only, longer than 255 characters, or containing control characters or lone surrogates. Not unique.
 - `tableId`, `fieldId`, `recordId`: `INTEGER PRIMARY KEY AUTOINCREMENT`, never reused.
 - All Columns are nullable; `NULL` means no Value. Field order is the client's concern.
@@ -57,7 +57,7 @@ documentSchema, tableMetadata, fieldMetadata   // what schema() returns; a link 
 recordSchemaOf(fields): RecordSchema<F>        // the same Record schema on client and engine
 
 // @tablecore/engine
-openDocument(path: string): Document           // ":memory:" for tests
+openDocument(path: string, options?: { clock?: () => number }): Document  // ":memory:" for tests; clock in epoch ms, system clock by default
 
 Document
   apply<F>(op: CreateTableInput<F>, options?: { expectedRevision?: Revision }): { seq; revision; result: { tableId: TableId<F>; fieldIds: FieldId[] } }
@@ -70,7 +70,7 @@ Document
 
 Table<F>
   apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): { seq; result }
-  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; version: Version; [name]: Value | null }; a link reads as RecordId[]
+  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; version: Version; created_at: Timestamp; updated_at: Timestamp; [name]: Value | null }; a link reads as RecordId[]
   recordSchema(): RecordSchema<F>              // strict; writes use .omit({ id: true }).partial()
 ```
 
@@ -132,6 +132,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Record Version, `expectedVersion`, undo conflicts by Version, Journal invariants               |
 | 7 Identifier safety            | `sql` tag and `Sql` type for every statement, quoting of every identifier, Values only as bound parameters                          |
 | 8 Referential integrity        | `link` Field type with `targetTableId`, Link Values, link tables, refusals that keep Links whole, Link invariant                    |
+| 9 Record timestamps            | clock option, `Timestamp`, `created_at` and `updated_at` on every Record, `at` on Journal entries, time invariant                   |
 
 ## Testing Decisions
 
