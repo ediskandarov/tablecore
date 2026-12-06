@@ -116,6 +116,44 @@ export const schemaOperation = z.discriminatedUnion("type", [
 
 export type SchemaOperation = z.output<typeof schemaOperation>;
 
+export const batchOf = <S extends z.ZodType>(operation: S) =>
+  z.strictObject({
+    type: z.literal("batch"),
+    operations: z.array(operation).min(1).readonly(),
+  });
+
+export const schemaBatch = batchOf(schemaOperation);
+
+export type SchemaOperationInput =
+  | CreateTableInput
+  | AddFieldInput
+  | RenameTableInput
+  | RenameFieldInput
+  | DeleteTableInput
+  | DeleteFieldInput;
+
+export type SchemaResultOf<Op> = Op extends {
+  readonly type: "createTable";
+  readonly fields: infer F extends FieldShapes;
+}
+  ? CreateTableResult<F>
+  : Op extends { readonly type: "addField" }
+    ? AddFieldResult
+    : Op extends { readonly type: "renameTable" }
+      ? RenameTableResult
+      : Op extends { readonly type: "renameField" }
+        ? RenameFieldResult
+        : Op extends { readonly type: "deleteTable" }
+          ? DeleteTableResult
+          : Op extends { readonly type: "deleteField" }
+            ? DeleteFieldResult
+            : never;
+
+export type BatchInput<Ops extends readonly unknown[]> = {
+  readonly type: "batch";
+  readonly operations: Ops;
+};
+
 const values = z.record(name, z.unknown());
 
 export const createRecord = z.strictObject({ type: z.literal("createRecord"), values });
@@ -147,3 +185,14 @@ export type UpdateRecordResult = z.output<typeof updateRecordResult>;
 export const recordOperation = z.discriminatedUnion("type", [createRecord, updateRecord]);
 
 export type RecordOperation = z.output<typeof recordOperation>;
+
+export const recordBatch = batchOf(recordOperation);
+
+export type RecordOperationInput<F extends FieldShapes = FieldShapes> =
+  CreateRecordInput<F> | UpdateRecordInput<F>;
+
+export type RecordResultOf<Op> = Op extends { readonly type: "createRecord" }
+  ? CreateRecordResult
+  : Op extends { readonly type: "updateRecord" }
+    ? UpdateRecordResult
+    : never;

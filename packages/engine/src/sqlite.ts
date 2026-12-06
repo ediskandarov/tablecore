@@ -21,7 +21,7 @@ export const openSqlite = (path: string): Sqlite => {
       return { lastInsertRowid: Number(lastInsertRowid) };
     },
     all: (sql, params = []) => db.prepare<SqlRow, SqlValue[]>(sql).all(...params),
-    transaction: (work) => db.transaction(work)(),
+    transaction: (work) => db.transaction(work).immediate(),
     close: () => db.close(),
   };
 };

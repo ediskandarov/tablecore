@@ -73,16 +73,17 @@ Table<F>
 
 Each Operation has its own `apply` overload, so the compiler checks Field Names and Value types against the Table's Fields. The engine still validates every Operation at runtime.
 
-| Operation      | Through       | Shape                                                   | `result`              |
-| -------------- | ------------- | ------------------------------------------------------- | --------------------- |
-| `createTable`  | `doc.apply`   | `name`, `label`, `fields: { name, label, fieldType }[]` | `tableId`, `fieldIds` |
-| `renameTable`  | `doc.apply`   | `tableId`, `name?`, `label?`                            |                       |
-| `deleteTable`  | `doc.apply`   | `tableId`                                               |                       |
-| `addField`     | `doc.apply`   | `tableId`, `name`, `label`, `fieldType`                 | `fieldId`             |
-| `renameField`  | `doc.apply`   | `fieldId`, `name?`, `label?`                            |                       |
-| `deleteField`  | `doc.apply`   | `fieldId`                                               |                       |
-| `createRecord` | `table.apply` | `values` (missing Fields have no Value)                 | `recordId`            |
-| `updateRecord` | `table.apply` | `recordId`, `values` (missing Fields unchanged)         |                       |
+| Operation      | Through                    | Shape                                                               | `result`              |
+| -------------- | -------------------------- | ------------------------------------------------------------------- | --------------------- |
+| `createTable`  | `doc.apply`                | `name`, `label`, `fields: { name, label, fieldType }[]`             | `tableId`, `fieldIds` |
+| `renameTable`  | `doc.apply`                | `tableId`, `name?`, `label?`                                        |                       |
+| `deleteTable`  | `doc.apply`                | `tableId`                                                           |                       |
+| `addField`     | `doc.apply`                | `tableId`, `name`, `label`, `fieldType`                             | `fieldId`             |
+| `renameField`  | `doc.apply`                | `fieldId`, `name?`, `label?`                                        |                       |
+| `deleteField`  | `doc.apply`                | `fieldId`                                                           |                       |
+| `createRecord` | `table.apply`              | `values` (missing Fields have no Value)                             | `recordId`            |
+| `updateRecord` | `table.apply`              | `recordId`, `values` (missing Fields unchanged)                     |                       |
+| `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table | tuple of results      |
 
 - An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision` and an unknown id are rejected with errors distinct from validation errors.
 - Changing a Field's type is not an Operation yet.
@@ -109,6 +110,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | 1 Round-trip fidelity          | `createTable`, `createRecord`, `updateRecord`, `read`, `recordSchema`, `schema`, storage-class invariant, Name and Label validation |
 | 2 Metadata and physical schema | `renameTable`, `deleteTable`, `addField`, `renameField`, `deleteField`, soft delete                                                 |
+| 3 Operation atomicity          | one `BEGIN IMMEDIATE` transaction per Operation, `batch`                                                                            |
 | 4 Schema conformance           | `recordSchema` and `read` follow the current Metadata after any Operation, record-conformance invariant                             |
 | 5 Reversibility                | Journal of inverses, undo, `prune`                                                                                                  |
 | 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Journal invariants                                                                             |

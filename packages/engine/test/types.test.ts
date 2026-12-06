@@ -1,6 +1,6 @@
 import { describe, expectTypeOf, test } from "bun:test";
 
-import { openDocument } from "@tablecore/engine";
+import { openDocument, type Table } from "@tablecore/engine";
 import {
   type FieldId,
   type Name,
@@ -175,6 +175,51 @@ describe("end-to-end types", () => {
         doc.apply({ type: "deleteTable", tableId: described.id, name: "notes" });
         // @ts-expect-error deleteField requires a fieldId
         doc.apply({ type: "deleteField" });
+      });
+    });
+  });
+
+  test("a batch returns a tuple of its Operations' results", () => {
+    withNotes((table, doc) => {
+      const [described] = doc.schema().tables;
+      if (described === undefined) throw new Error("notes is described");
+
+      const { result } = doc.apply({
+        type: "batch",
+        operations: [
+          tasksTable,
+          { type: "addField", tableId: described.id, name: "due", label: "Due", fieldType: "date" },
+          { type: "renameTable", tableId: described.id, label: "Notes" },
+        ],
+      });
+      expectTypeOf(result[0].fieldIds).toEqualTypeOf<FieldId[]>();
+      expectTypeOf(result[1]).toEqualTypeOf<{ fieldId: FieldId }>();
+      expectTypeOf(result[2]).toEqualTypeOf<Record<string, never>>();
+      expectTypeOf(doc.table(result[0].tableId)).toEqualTypeOf<Table<typeof tasksTable.fields>>();
+
+      const existing = table.apply({ type: "createRecord", values: {} }).result.recordId;
+      const created = table.apply({
+        type: "batch",
+        operations: [
+          { type: "createRecord", values: { title: "a" } },
+          { type: "updateRecord", recordId: existing, values: { body: null } },
+        ],
+      });
+      expectTypeOf(created.result).toEqualTypeOf<[{ recordId: RecordId }, Record<string, never>]>();
+
+      compileOnly(() => {
+        const nested = { type: "batch", operations: [] } as const;
+        const createRecord = { type: "createRecord", values: {} } as const;
+        const deleteNotes = { type: "deleteTable", tableId: described.id } as const;
+        const numericTitle = { type: "createRecord", values: { title: 1 } } as const;
+        // @ts-expect-error a batch holds no batch
+        doc.apply({ type: "batch", operations: [nested] });
+        // @ts-expect-error a schema batch holds no Record Operation
+        doc.apply({ type: "batch", operations: [createRecord] });
+        // @ts-expect-error a Record batch holds no schema Operation
+        table.apply({ type: "batch", operations: [deleteNotes] });
+        // @ts-expect-error a Record batch checks Values against the Table's Fields
+        table.apply({ type: "batch", operations: [numericTitle] });
       });
     });
   });

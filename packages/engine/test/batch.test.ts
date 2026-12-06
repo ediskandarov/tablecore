@@ -1,0 +1,190 @@
+import { describe, expect, test } from "bun:test";
+
+import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
+import { type CreateTableResult, recordId } from "@tablecore/schema";
+import fc from "fast-check";
+import { ZodError } from "zod";
+
+import { notesTable, untyped } from "./support.ts";
+
+const unknownId = 999;
+
+const pathOf = (error: unknown) => {
+  if (error instanceof ZodError) return error.issues.map((issue) => issue.path);
+  if (error instanceof UnknownIdError) return [error.path];
+  throw error;
+};
+
+const attempt = (work: () => unknown) => {
+  try {
+    return { result: work() };
+  } catch (error) {
+    return { error };
+  }
+};
+
+type OneByOne = { index: number; error: unknown } | { results: unknown[] };
+
+const applyOneByOne = (
+  target: { apply(op: unknown): unknown },
+  operations: unknown[],
+): OneByOne => {
+  const results: unknown[] = [];
+  for (const [index, op] of operations.entries()) {
+    const outcome = attempt(() => target.apply(op));
+    if ("error" in outcome) return { index, error: outcome.error };
+    results.push(outcome.result);
+  }
+  return { results };
+};
+
+const expectSameRejection = (batch: unknown, oneByOne: { index: number; error: unknown }) => {
+  expect(batch instanceof ZodError).toBe(oneByOne.error instanceof ZodError);
+  expect(batch instanceof UnknownIdError).toBe(oneByOne.error instanceof UnknownIdError);
+  expect(pathOf(batch)).toEqual(
+    pathOf(oneByOne.error).map((path) => ["operations", oneByOne.index, ...path]),
+  );
+};
+
+const withNotesDocument = (
+  run: (doc: Document, created: CreateTableResult<typeof notesTable.fields>) => void,
+) => {
+  const doc = openDocument(":memory:");
+  try {
+    const { result } = doc.apply(notesTable);
+    run(doc, result);
+  } finally {
+    doc.close();
+  }
+};
+
+const name = fc.constantFrom("notes", "tasks", "title", "body", "due", "Not a Name");
+
+const schemaOperation = (tableId: number, fieldIds: number[]) => {
+  const table = fc.constantFrom(tableId, unknownId);
+  const field = fc.constantFrom(...fieldIds, unknownId);
+  return fc.oneof(
+    name.map((name) => ({ type: "createTable", name, label: "Label", fields: [] })),
+    fc.record({ tableId: table, name }).map((op) => ({
+      type: "addField",
+      ...op,
+      label: "Label",
+      fieldType: "text",
+    })),
+    fc.record({ tableId: table, name }).map((op) => ({ type: "renameTable", ...op })),
+    fc.record({ fieldId: field, name }).map((op) => ({ type: "renameField", ...op })),
+    table.map((tableId) => ({ type: "deleteTable", tableId })),
+    field.map((fieldId) => ({ type: "deleteField", fieldId })),
+  );
+};
+
+describe("schema batch", () => {
+  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", () => {
+    fc.assert(
+      fc.property(
+        fc.array(schemaOperation(1, [1, 2]), { minLength: 1, maxLength: 6 }),
+        (operations) => {
+          withNotesDocument((batchDoc, ids) => {
+            expect(ids).toEqual<unknown>({ tableId: 1, fieldIds: [1, 2] });
+            withNotesDocument((oneByOneDoc) => {
+              const before = batchDoc.schema();
+              const batch = attempt(() => untyped(batchDoc).apply({ type: "batch", operations }));
+              const oneByOne = applyOneByOne(untyped(oneByOneDoc), operations);
+
+              if ("error" in oneByOne) {
+                expect("error" in batch).toBe(true);
+                if ("error" in batch) expectSameRejection(batch.error, oneByOne);
+                expect(batchDoc.schema()).toEqual(before);
+              } else {
+                expect(batch).toEqual({
+                  result: {
+                    result: oneByOne.results.map((r) => (r as { result: unknown }).result),
+                  },
+                });
+                expect(batchDoc.schema()).toEqual(oneByOneDoc.schema());
+              }
+              expect(batchDoc.checkInvariants()).toEqual([]);
+            });
+          });
+        },
+      ),
+    );
+  });
+
+  test("an empty batch and a batch inside a batch are rejected", () => {
+    withNotesDocument((doc) => {
+      const before = doc.schema();
+      expect(
+        pathOf(attempt(() => untyped(doc).apply({ type: "batch", operations: [] })).error),
+      ).toEqual([["operations"]]);
+      const nested = { type: "batch", operations: [{ type: "deleteTable", tableId: 1 }] };
+      expect(
+        attempt(() => untyped(doc).apply({ type: "batch", operations: [nested] })).error,
+      ).toBeInstanceOf(ZodError);
+      expect(doc.schema()).toEqual(before);
+    });
+  });
+});
+
+const value = fc.oneof(fc.string(), fc.constant(null), fc.integer(), fc.constant("\ud800"));
+
+const recordOperation = (recordIds: number[]) =>
+  fc.oneof(
+    value.map((title) => ({ type: "createRecord", values: { title } })),
+    fc
+      .record({ recordId: fc.constantFrom(...recordIds, unknownId), title: value })
+      .map(({ recordId, title }) => ({ type: "updateRecord", recordId, values: { title } })),
+  );
+
+const withRecords = (
+  run: (doc: Document, table: Table<typeof notesTable.fields>, recordIds: number[]) => void,
+) =>
+  withNotesDocument((doc, { tableId }) => {
+    const table = doc.table(tableId);
+    const recordIds = ["a", "b"].map(
+      (title) => table.apply({ type: "createRecord", values: { title } }).result.recordId,
+    );
+    run(doc, table, recordIds);
+  });
+
+describe("Record batch", () => {
+  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", () => {
+    fc.assert(
+      fc.property(
+        fc.array(recordOperation([1, 2]), { minLength: 1, maxLength: 6 }),
+        (operations) => {
+          withRecords((batchDoc, batchTable, recordIds) => {
+            expect(recordIds).toEqual([1, 2]);
+            withRecords((oneByOneDoc, oneByOneTable) => {
+              const known = recordIds.map((id) => recordId.parse(id));
+              const before = known.map((id) => batchTable.read(id));
+              const batch = attempt(() => untyped(batchTable).apply({ type: "batch", operations }));
+              const oneByOne = applyOneByOne(untyped(oneByOneTable), operations);
+
+              if ("error" in oneByOne) {
+                expect("error" in batch).toBe(true);
+                if ("error" in batch) expectSameRejection(batch.error, oneByOne);
+                expect(known.map((id) => batchTable.read(id))).toEqual(before);
+                const next = batchTable.apply({ type: "createRecord", values: {} }).result.recordId;
+                expect(next).toBe(recordId.parse(3));
+              } else {
+                const results = oneByOne.results.map((r) => (r as { result: unknown }).result);
+                expect(batch).toEqual({ result: { result: results } });
+                const created = results.flatMap((r) =>
+                  typeof r === "object" && r !== null && "recordId" in r
+                    ? [recordId.parse(r.recordId)]
+                    : [],
+                );
+                for (const id of [...known, ...created]) {
+                  expect(batchTable.read(id)).toEqual(oneByOneTable.read(id));
+                }
+              }
+              expect(batchDoc.checkInvariants()).toEqual([]);
+              expect(oneByOneDoc.checkInvariants()).toEqual([]);
+            });
+          });
+        },
+      ),
+    );
+  });
+});

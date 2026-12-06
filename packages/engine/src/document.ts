@@ -1,6 +1,7 @@
 import type {
   AddFieldInput,
   AddFieldResult,
+  BatchInput,
   CreateTableInput,
   CreateTableResult,
   DeleteFieldInput,
@@ -14,6 +15,8 @@ import type {
   RenameFieldResult,
   RenameTableInput,
   RenameTableResult,
+  SchemaOperationInput,
+  SchemaResultOf,
   TableId,
 } from "@tablecore/schema";
 
@@ -32,6 +35,9 @@ export type Document = {
   apply(op: RenameFieldInput): { result: RenameFieldResult };
   apply(op: DeleteTableInput): { result: DeleteTableResult };
   apply(op: DeleteFieldInput): { result: DeleteFieldResult };
+  apply<const Ops extends readonly SchemaOperationInput[]>(
+    op: BatchInput<Ops>,
+  ): { result: { -readonly [K in keyof Ops]: SchemaResultOf<Ops[K]> } };
   table<F extends FieldShapes>(tableId: TableId<F>): Table<F>;
   schema(): DocumentSchema;
   checkInvariants(): Violation[];
@@ -50,6 +56,9 @@ export const openDocument = (path: string): Document => {
   function apply(op: RenameFieldInput): { result: RenameFieldResult };
   function apply(op: DeleteTableInput): { result: DeleteTableResult };
   function apply(op: DeleteFieldInput): { result: DeleteFieldResult };
+  function apply<const Ops extends readonly SchemaOperationInput[]>(
+    op: BatchInput<Ops>,
+  ): { result: { -readonly [K in keyof Ops]: SchemaResultOf<Ops[K]> } };
   function apply(input: unknown) {
     return applySchemaOperation(db, input);
   }
