@@ -7,6 +7,7 @@ import {
   corruptDocument,
   notesTable,
   rejectionOf,
+  stamped,
   untypedPrune,
   versionAt,
   withNotes,
@@ -42,6 +43,7 @@ describe("prune", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(dropped.seq),
+        ...stamped,
         title: "b",
         body: null,
       });

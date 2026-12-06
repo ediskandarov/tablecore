@@ -5,6 +5,8 @@ import {
   recordId,
   type Seq,
   type TableMetadata,
+  type Timestamp,
+  timestamp,
   type Version,
   version,
 } from "@tablecore/schema";
@@ -19,6 +21,10 @@ import { joinSql, quote, sql, type Sqlite } from "./sqlite.ts";
 export const idColumn = quote("id");
 
 export const versionColumn = quote("version");
+
+export const createdAtColumn = quote("created_at");
+
+export const updatedAtColumn = quote("updated_at");
 
 export const versionAt = (seq: Seq): Version => version.parse(seq);
 
@@ -54,16 +60,31 @@ export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq
       version: version.parse(row["version"]),
     }));
 
+export type Times = { createdAt: Timestamp; updatedAt: Timestamp };
+
+export const timesOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Times => {
+  const [row] = db.all(
+    sql`SELECT ${createdAtColumn}, ${updatedAtColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    [recordId],
+  );
+  if (row === undefined) throw new UnknownIdError("record", recordId);
+  return {
+    createdAt: timestamp.parse(row["created_at"]),
+    updatedAt: timestamp.parse(row["updated_at"]),
+  };
+};
+
 export const setVersion = (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
   newVersion: Version,
+  updatedAt: Timestamp,
 ) =>
-  db.run(sql`UPDATE ${quote(table.name)} SET ${versionColumn} = ? WHERE ${idColumn} = ?`, [
-    newVersion,
-    recordId,
-  ]);
+  db.run(
+    sql`UPDATE ${quote(table.name)} SET ${versionColumn} = ?, ${updatedAtColumn} = ? WHERE ${idColumn} = ?`,
+    [newVersion, updatedAt, recordId],
+  );
 
 const fieldOf = (table: TableMetadata, fieldId: FieldId): FieldMetadata => {
   const field = table.fields.find(({ id }) => id === fieldId);
@@ -154,15 +175,26 @@ export const insertRecord = (
   db: Sqlite,
   table: TableMetadata,
   newVersion: Version,
+  at: Timestamp,
   values: StoredValues,
 ) => {
   const { columns, links } = splitWritten(writtenOf(table, values));
-  const names = [versionColumn, ...columns.map(({ field }) => quote(field.name))];
-  const placeholders = [sql`?`, ...columns.map(({ field }) => placeholderOf(field.fieldType))];
+  const names = [
+    versionColumn,
+    createdAtColumn,
+    updatedAtColumn,
+    ...columns.map(({ field }) => quote(field.name)),
+  ];
+  const placeholders = [
+    sql`?`,
+    sql`?`,
+    sql`?`,
+    ...columns.map(({ field }) => placeholderOf(field.fieldType)),
+  ];
   const created = recordId.parse(
     db.run(
       sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
-      [newVersion, ...columns.map(({ value }) => value)],
+      [newVersion, at, at, ...columns.map(({ value }) => value)],
     ).lastInsertRowid,
   );
   for (const { field, value } of links) writeLinks(db, field.id, created, value);
@@ -172,7 +204,7 @@ export const insertRecord = (
 export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
   const columns = fieldColumnsOf(db, table);
   const [row] = db.all(
-    sql`SELECT ${joinSql([versionColumn, ...columns.map(({ column }) => quote(column))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    sql`SELECT ${joinSql([versionColumn, createdAtColumn, updatedAtColumn, ...columns.map(({ column }) => quote(column))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
@@ -184,6 +216,8 @@ export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) 
   db.run(sql`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
   return {
     version: version.parse(row["version"]),
+    createdAt: timestamp.parse(row["created_at"]),
+    updatedAt: timestamp.parse(row["updated_at"]),
     values: [
       ...columns.map(({ field, column }): StoredValues[number] => [
         field.id,
@@ -199,6 +233,7 @@ export const insertRow = (
   table: TableMetadata,
   recordId: RecordId,
   restoredVersion: Version,
+  { createdAt, updatedAt }: Times,
   values: StoredValues,
 ) => {
   const columns = fieldColumnsOf(db, table);
@@ -207,15 +242,23 @@ export const insertRow = (
     const found = columns.find(({ field }) => field.id === fieldId);
     return found === undefined ? [] : [{ ...found, value: columnValue(value) }];
   });
-  const names = [idColumn, versionColumn, ...written.map(({ column }) => quote(column))];
+  const names = [
+    idColumn,
+    versionColumn,
+    createdAtColumn,
+    updatedAtColumn,
+    ...written.map(({ column }) => quote(column)),
+  ];
   const placeholders = [
+    sql`?`,
+    sql`?`,
     sql`?`,
     sql`?`,
     ...written.map(({ field }) => placeholderOf(field.fieldType)),
   ];
   db.run(
     sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
-    [recordId, restoredVersion, ...written.map(({ value }) => value)],
+    [recordId, restoredVersion, createdAt, updatedAt, ...written.map(({ value }) => value)],
   );
   for (const [fieldId, value] of values) {
     if (linkFields.some(({ id }) => id === fieldId)) {

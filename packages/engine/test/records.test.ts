@@ -5,7 +5,7 @@ import { recordId, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { untyped, versionAt, wellFormedText, withNotes } from "./support.ts";
+import { stamped, untyped, versionAt, wellFormedText, withNotes } from "./support.ts";
 
 const rejection = (attempt: () => unknown) => {
   try {
@@ -34,6 +34,7 @@ describe("records", () => {
           expect(table.read(result.recordId)).toEqual({
             id: result.recordId,
             version: versionAt(updated.seq),
+            ...stamped,
             title: newTitle,
             body,
           });
@@ -43,11 +44,18 @@ describe("records", () => {
     );
   });
 
-  test("read returns id and version first, then the Fields in their order", () => {
+  test("read returns id, version and the Record times first, then the Fields in their order", () => {
     withNotes((table) => {
       const { result } = table.apply({ type: "createRecord", values: { body: "b", title: "t" } });
 
-      expect(Object.keys(table.read(result.recordId))).toEqual(["id", "version", "title", "body"]);
+      expect(Object.keys(table.read(result.recordId))).toEqual([
+        "id",
+        "version",
+        "created_at",
+        "updated_at",
+        "title",
+        "body",
+      ]);
     });
   });
 

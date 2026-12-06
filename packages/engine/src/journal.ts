@@ -1,18 +1,23 @@
 import {
   type ApplyOptions,
   applyOptions,
+  clockReading,
+  earliestTimestamp,
   type Revised,
   type Revision,
   revision,
   type Seq,
   seq,
+  type Timestamp,
+  timestamp,
+  timestampAt,
   type Touch,
 } from "@tablecore/schema";
 import { z } from "zod";
 
 import { type Action, type Change, type Changed, sameTouch } from "./actions.ts";
 import { type Entry, entry, entryColumns } from "./entry.ts";
-import { ConflictError } from "./errors.ts";
+import { ClockError, ConflictError } from "./errors.ts";
 import { isSchemaAction } from "./handlings.ts";
 import { listSoftDeletes } from "./metadata.ts";
 import { quote, sql, type Sqlite } from "./sqlite.ts";
@@ -29,19 +34,37 @@ export const createJournal = (db: Sqlite) => {
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       undoes INTEGER,
       revision INTEGER NOT NULL DEFAULT 0,
+      at TEXT NOT NULL,
       inverse TEXT NOT NULL DEFAULT '[]',
       touches TEXT NOT NULL DEFAULT '[]'
     )`,
   );
-  db.run(sql`CREATE TABLE IF NOT EXISTS ${document} (revision INTEGER NOT NULL)`);
+  db.run(sql`CREATE TABLE IF NOT EXISTS ${document} (revision INTEGER NOT NULL, at TEXT NOT NULL)`);
   db.run(
-    sql`INSERT INTO ${document} (revision) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM ${document})`,
+    sql`INSERT INTO ${document} (revision, at) SELECT 0, ? WHERE NOT EXISTS (SELECT 1 FROM ${document})`,
+    [earliestTimestamp],
   );
 };
 
 export const currentRevision = (db: Sqlite): Revision => {
   const [row] = db.all(sql`SELECT revision FROM ${document}`);
   return revision.parse(row?.["revision"]);
+};
+
+export const lastTime = (db: Sqlite): Timestamp => {
+  const [row] = db.all(sql`SELECT at FROM ${document}`);
+  return timestamp.parse(row?.["at"]);
+};
+
+export type Clock = () => number;
+
+const issueTime = (db: Sqlite, clock: Clock): Timestamp => {
+  const reading: unknown = clock();
+  const parsed = clockReading.safeParse(reading);
+  if (!parsed.success) throw new ClockError(reading);
+  const read = timestampAt(parsed.data);
+  const last = lastTime(db);
+  return read > last ? read : last;
 };
 
 export const revisionAfter = (before: Revision, inverse: readonly Action[]): Revision =>
@@ -54,8 +77,9 @@ const uniqueTouches = (touches: Touch[]) =>
 
 export const journaled = <R>(
   db: Sqlite,
+  clock: Clock,
   options: ApplyOptions | undefined,
-  work: (seq: Seq) => { result: R; changes: Change[]; undoes?: Seq },
+  work: (seq: Seq, at: Timestamp) => { result: R; changes: Change[]; undoes?: Seq },
 ): Revised<R> =>
   db.transaction(() => {
     const { expectedRevision } = applyOptions.parse(options ?? {});
@@ -63,8 +87,11 @@ export const journaled = <R>(
     if (expectedRevision !== undefined && expectedRevision !== before) {
       throw new ConflictError({ reason: "revision", revision: before });
     }
-    const appended = seq.parse(db.run(sql`INSERT INTO ${journal} DEFAULT VALUES`).lastInsertRowid);
-    const { result, changes, undoes = null } = work(appended);
+    const at = issueTime(db, clock);
+    const appended = seq.parse(
+      db.run(sql`INSERT INTO ${journal} (at) VALUES (?)`, [at]).lastInsertRowid,
+    );
+    const { result, changes, undoes = null } = work(appended, at);
     const inverse = changes.map(({ inverse }) => inverse).toReversed();
     const after = revisionAfter(before, inverse);
     db.run(
@@ -77,7 +104,7 @@ export const journaled = <R>(
         appended,
       ],
     );
-    db.run(sql`UPDATE ${document} SET revision = ?`, [after]);
+    db.run(sql`UPDATE ${document} SET revision = ?, at = ?`, [after, at]);
     return { seq: appended, revision: after, result };
   });
 

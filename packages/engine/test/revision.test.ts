@@ -3,7 +3,14 @@ import { describe, expect, test } from "bun:test";
 import { ConflictError, type Document, openDocument } from "@tablecore/engine";
 import { type CreateTableResult, revision } from "@tablecore/schema";
 
-import { corruptDocument, notesTable, rejectionOf, withNotes } from "./support.ts";
+import {
+  corruptDocument,
+  notesTable,
+  rejectionOf,
+  stamped,
+  testClock,
+  withNotes,
+} from "./support.ts";
 
 const corruptWith =
   (setup: (doc: Document, result: CreateTableResult<typeof notesTable.fields>) => void) =>
@@ -12,7 +19,7 @@ const corruptWith =
 
 describe("the Revision", () => {
   test("a new Document is at Revision 0, and each schema Operation adds 1", () => {
-    const doc = openDocument(":memory:");
+    const doc = openDocument(":memory:", { clock: testClock });
     try {
       expect(doc.schema().revision).toBe(revision.parse(0));
       const created = doc.apply(notesTable);
@@ -164,6 +171,7 @@ describe("expectedRevision", () => {
       expect(notes.read(result.recordId)).toEqual({
         id: result.recordId,
         version: result.version,
+        ...stamped,
         title: "a",
         body: null,
       });

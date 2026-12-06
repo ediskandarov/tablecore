@@ -5,7 +5,7 @@ import { columnFieldType, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { versionAt, wellFormedText, withNotes } from "./support.ts";
+import { stamped, versionAt, wellFormedText, withNotes } from "./support.ts";
 
 const valueOf = {
   text: wellFormedText,
@@ -75,6 +75,7 @@ describe("addField", () => {
               records.map(({ id, version, title }) => ({
                 id,
                 version,
+                ...stamped,
                 title,
                 body: null,
                 added: null,
@@ -114,6 +115,7 @@ describe("addField", () => {
           expect(table.read(created.result.recordId)).toEqual({
             id: created.result.recordId,
             version: versionAt(created.seq),
+            ...stamped,
             title: null,
             body: null,
             added: first,
@@ -121,6 +123,7 @@ describe("addField", () => {
           expect(table.read(old.result.recordId)).toEqual({
             id: old.result.recordId,
             version: versionAt(updated.seq),
+            ...stamped,
             title: "old",
             body: null,
             added: second,
@@ -131,6 +134,8 @@ describe("addField", () => {
             "added",
             "id",
             "version",
+            "created_at",
+            "updated_at",
           ]);
           expect(doc.checkInvariants()).toEqual([]);
         });

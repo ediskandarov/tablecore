@@ -11,6 +11,7 @@ import {
   type TableId,
   tableId,
   type TableMetadata,
+  timestamp,
   version,
 } from "@tablecore/schema";
 import { z } from "zod";
@@ -19,6 +20,7 @@ import { codecs, storageClass } from "./codecs.ts";
 import type { Entry } from "./entry.ts";
 import {
   currentRevision,
+  lastTime,
   listEntries,
   revisionAfter,
   seqCounter,
@@ -47,6 +49,7 @@ import {
 import { recordIdsOf } from "./records.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, sql, type Sqlite } from "./sqlite.ts";
+import { checkJournalTimes, type TimeCheck, timeCheckOf } from "./times.ts";
 import { type VersionCheck, versionCheckOf } from "./versions.ts";
 
 const storageClassViolation = z.strictObject({
@@ -131,6 +134,49 @@ const revisionViolation = z.discriminatedUnion("problem", [
   }),
 ]);
 
+const timeInvariant = z.literal("time");
+
+const timeViolation = z.discriminatedUnion("problem", [
+  z.strictObject({
+    invariant: timeInvariant,
+    problem: z.literal("entry"),
+    seq,
+    at: timestamp,
+    previous: timestamp,
+  }),
+  z.strictObject({
+    invariant: timeInvariant,
+    problem: z.literal("document"),
+    expected: timestamp,
+    found: timestamp,
+  }),
+  z.strictObject({
+    invariant: timeInvariant,
+    problem: z.literal("createdAfterUpdated"),
+    tableId,
+    recordId,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  }),
+  z.strictObject({
+    invariant: timeInvariant,
+    problem: z.literal("afterDocument"),
+    tableId,
+    recordId,
+    updatedAt: timestamp,
+    document: timestamp,
+  }),
+  z.strictObject({
+    invariant: timeInvariant,
+    problem: z.literal("version"),
+    tableId,
+    recordId,
+    version,
+    expected: timestamp,
+    found: timestamp,
+  }),
+]);
+
 const linkInvariant = z.literal("link");
 
 const linkViolation = z.discriminatedUnion("problem", [
@@ -180,6 +226,7 @@ export const violation = z.discriminatedUnion("invariant", [
   versionViolation,
   seqViolation,
   revisionViolation,
+  timeViolation,
 ]);
 
 export type Violation = z.output<typeof violation>;
@@ -251,7 +298,9 @@ const expectedLayout = (db: Sqlite): SqlTable[] => {
   ];
 };
 
-const checkTable = (db: Sqlite, table: SqlTable, checkVersions: VersionCheck): Violation[] => {
+type RecordChecks = { versions: VersionCheck; times: TimeCheck };
+
+const checkTable = (db: Sqlite, table: SqlTable, checks: RecordChecks): Violation[] => {
   const sqlColumns = sqlColumnsOf(db, table.name);
   const columns = sqlColumns.map((column) => column.name);
   const expected = [...engineColumns, ...table.columns.map((column) => column.name)];
@@ -278,10 +327,13 @@ const checkTable = (db: Sqlite, table: SqlTable, checkVersions: VersionCheck): V
     ),
     ...checkRecords(db, table, columns),
     ...(table.kind === "live" && engineColumns.every((name) => columns.includes(name))
-      ? checkVersions(table.metadata).map((wrong): Violation => ({
-          invariant: "version",
-          ...wrong,
-        }))
+      ? [
+          ...checks.versions(table.metadata).map((wrong): Violation => ({
+            invariant: "version",
+            ...wrong,
+          })),
+          ...checks.times(table.metadata),
+        ]
       : []),
   ];
 };
@@ -346,8 +398,7 @@ const checkDocumentRevision = (last: Entry | undefined, found: Revision): Violat
     ? []
     : [{ invariant: "revision", problem: "document", expected: last.revision, found }];
 
-const checkJournal = (db: Sqlite): Violation[] => {
-  const entries = listEntries(db);
+const checkJournal = (db: Sqlite, entries: readonly Entry[]): Violation[] => {
   const counter = seqCounter(db);
   return [
     ...entries.flatMap((entry) => checkSeq(counter, entry)),
@@ -355,6 +406,7 @@ const checkJournal = (db: Sqlite): Violation[] => {
       checkRevisionStep(entry, entry.seq === 1 ? revision.parse(0) : entries[index - 1]?.revision),
     ),
     ...checkDocumentRevision(entries.at(-1), currentRevision(db)),
+    ...checkJournalTimes(entries, lastTime(db)),
   ];
 };
 
@@ -449,7 +501,8 @@ const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
 export const checkInvariants = (db: Sqlite): Violation[] => {
   const tables = expectedLayout(db);
   const present = sqlTables(db);
-  const checkVersions = versionCheckOf(db);
+  const entries = listEntries(db);
+  const checks = { versions: versionCheckOf(db), times: timeCheckOf(db, entries, lastTime(db)) };
   return [
     ...missingAndExtra(
       tables.map((table) => table.name),
@@ -461,12 +514,12 @@ export const checkInvariants = (db: Sqlite): Violation[] => {
     })),
     ...tables
       .filter((table) => present.includes(table.name))
-      .flatMap((table) => checkTable(db, table, checkVersions)),
+      .flatMap((table) => checkTable(db, table, checks)),
     ...checkLinks(db, allSqlTables(db)),
     ...softDeletesOutsideJournal(db).map((softDelete): Violation => ({
       invariant: "softDelete",
       ...softDelete,
     })),
-    ...checkJournal(db),
+    ...checkJournal(db, entries),
   ];
 };

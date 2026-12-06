@@ -10,6 +10,7 @@ import {
   type CreateTableResult,
   type FieldInput,
   isEngineColumn,
+  timestamp,
   version,
 } from "@tablecore/schema";
 import fc from "fast-check";
@@ -24,11 +25,17 @@ export const notesTable = {
   ],
 } as const satisfies CreateTableInput;
 
+export const testTime = timestamp.parse("2026-01-02T03:04:05.678Z");
+
+export const testClock = () => Date.parse(testTime);
+
+export const stamped = { created_at: testTime, updated_at: testTime };
+
 export const withTable = <const F extends readonly FieldInput[]>(
   op: CreateTableInput<F>,
   run: (table: Table<F>, doc: Document) => void,
 ) => {
-  const doc = openDocument(":memory:");
+  const doc = openDocument(":memory:", { clock: testClock });
   try {
     const { result } = doc.apply(op);
     run(doc.table(result.tableId), doc);
@@ -55,7 +62,7 @@ export const corruptDocument = <const F extends readonly FieldInput[]>(
   setup: (doc: Document, result: CreateTableResult<F>) => void = () => {},
 ) =>
   withTempFile((path) => {
-    const created = openDocument(path);
+    const created = openDocument(path, { clock: testClock });
     const { result } = created.apply(op);
     setup(created, result);
     expect(created.checkInvariants()).toEqual([]);
@@ -65,7 +72,7 @@ export const corruptDocument = <const F extends readonly FieldInput[]>(
     for (const sql of corruption) raw.run(sql);
     raw.close();
 
-    const reopened = openDocument(path);
+    const reopened = openDocument(path, { clock: testClock });
     try {
       return { result, violations: reopened.checkInvariants() };
     } finally {
@@ -217,3 +224,39 @@ const otherFormat = fc.oneof(
 );
 
 export const notADate = fc.oneof(impossibleDay, isoDateTime, otherFormat, nonString);
+
+export const earliestReading = Date.parse("0001-01-01T00:00:00.000Z");
+
+export const latestReading = Date.parse("9999-12-31T23:59:59.999Z");
+
+export const validReading = fc.oneof(
+  fc.integer({ min: earliestReading, max: latestReading }),
+  fc.constantFrom(earliestReading, latestReading, 0, -1, 951_782_400_000),
+);
+
+export const validTimestamp = fc.oneof(
+  validReading.map((reading) => new Date(reading).toISOString()),
+  fc.constantFrom("2024-02-29T23:59:59.999Z", "0001-01-01T00:00:00.000Z"),
+);
+
+export const notATimestamp = fc.oneof(
+  realDay,
+  fc.string(),
+  nonString,
+  fc.constantFrom(
+    "",
+    "2026-01-01T00:00:00Z",
+    "2026-01-01T00:00:00.0Z",
+    "2026-01-01T00:00:00.000",
+    "2026-01-01T00:00:00.000+00:00",
+    "2026-01-01 00:00:00.000Z",
+    "2026-02-30T00:00:00.000Z",
+    "2026-01-01T24:00:00.000Z",
+    "2026-01-01T23:60:00.000Z",
+    "0000-12-31T23:59:59.999Z",
+    "+010000-01-01T00:00:00.000Z",
+    "-000001-01-01T00:00:00.000Z",
+    " 2026-01-01T00:00:00.000Z",
+    "2026-01-01T00:00:00.000z",
+  ),
+);

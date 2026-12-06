@@ -4,7 +4,7 @@ import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { nonBoolean, untyped, withTable } from "./support.ts";
+import { nonBoolean, stamped, untyped, withTable } from "./support.ts";
 
 const tasksTable = {
   type: "createTable",
@@ -33,6 +33,7 @@ describe("checkbox", () => {
       expect(table.read(result.recordId)).toEqual({
         id: result.recordId,
         version: result.version,
+        ...stamped,
         done: true,
         urgent: null,
       });

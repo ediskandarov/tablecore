@@ -40,6 +40,12 @@ export const storedRowDecoderOf = <F extends FieldShapes>(fields: readonly Field
   );
   const decoder: z.ZodType = storage
     .pipe(recordSchemaOf(fields))
-    .transform(({ id, version, ...values }) => ({ id, version, ...values }));
+    .transform(({ id, version, created_at, updated_at, ...values }) => ({
+      id,
+      version,
+      created_at,
+      updated_at,
+      ...values,
+    }));
   return decoder as z.ZodType<RecordOf<F>, SqlRow | StoredRow>;
 };

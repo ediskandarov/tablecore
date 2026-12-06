@@ -4,7 +4,7 @@ import { ConflictError, UnknownIdError } from "@tablecore/engine";
 import { revision, type Seq, seq } from "@tablecore/schema";
 import { ZodError } from "zod";
 
-import { rejectionOf, untyped, versionAt, withNotes } from "./support.ts";
+import { rejectionOf, stamped, untyped, versionAt, withNotes } from "./support.ts";
 
 describe("Journal", () => {
   test("every apply, on the schema or on Records, returns the next seq", () => {
@@ -53,7 +53,13 @@ describe("undo of updateRecord", () => {
         revision: revision.parse(1),
         result: {},
       });
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: "b" });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: "b",
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -92,6 +98,7 @@ describe("undo of updateRecord", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(second),
+        ...stamped,
         title: "c",
         body: null,
       });
@@ -131,6 +138,7 @@ describe("undo of updateRecord", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(second),
+        ...stamped,
         title: "b",
         body: "c",
       });
@@ -163,6 +171,7 @@ describe("undo of createRecord", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(created.seq),
+        ...stamped,
         title: "a",
         body: "b",
       });
@@ -198,6 +207,7 @@ describe("undo of createRecord", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(updated),
+        ...stamped,
         title: "a",
         body: "b",
       });
@@ -225,6 +235,7 @@ describe("redo", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(updated.seq),
+        ...stamped,
         title: "b",
         body: null,
       });
@@ -255,7 +266,13 @@ describe("cancelled pairs", () => {
 
       doc.apply({ type: "undo", seq: first.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -296,7 +313,13 @@ describe("cancelled pairs", () => {
       doc.apply({ type: "undo", seq: redone.seq });
       doc.apply({ type: "undo", seq: first.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -340,7 +363,13 @@ describe("undo of schema Operations", () => {
 
       const undone = doc.apply({ type: "undo", seq: added.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
 
       doc.apply({ type: "undo", seq: undone.seq });
@@ -348,6 +377,7 @@ describe("undo of schema Operations", () => {
       expect(doc.table(table.id).read(recordId)).toEqual({
         id: recordId,
         version,
+        ...stamped,
         title: "a",
         body: null,
         due: null,
@@ -448,7 +478,13 @@ describe("undo of schema Operations", () => {
 
       doc.apply({ type: "undo", seq: added.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -472,6 +508,7 @@ describe("undo of schema Operations", () => {
       expect(doc.table(tableId).read(record.result.recordId)).toEqual<unknown>({
         id: record.result.recordId,
         version: versionAt(record.seq),
+        ...stamped,
       });
     });
   });
@@ -562,7 +599,13 @@ describe("undo of schema Operations", () => {
       doc.apply({ type: "undo", seq: deletedField.seq });
 
       expect(doc.schema().tables).toEqual(before.tables);
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -683,7 +726,13 @@ describe("undo of a batch", () => {
       doc.apply({ type: "undo", seq: batch.seq });
 
       expect(doc.schema().tables).toEqual(before.tables);
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -710,7 +759,13 @@ describe("undo of a batch", () => {
       });
       doc.apply({ type: "undo", seq: batch.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
       expect(() => notes.read(batch.result[0].recordId)).toThrow(UnknownIdError);
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -727,6 +782,7 @@ describe("undo of a batch", () => {
       expect(notes.read(created.result.recordId)).toEqual({
         id: created.result.recordId,
         version: versionAt(created.seq),
+        ...stamped,
         title: null,
         body: null,
       });
@@ -771,13 +827,20 @@ describe("host-side undo and redo stacks", () => {
       cmdZ();
       cmdZ();
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version,
+        ...stamped,
+        title: "a",
+        body: null,
+      });
 
       cmdShiftZ();
 
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(first.seq),
+        ...stamped,
         title: "b",
         body: null,
       });
@@ -787,6 +850,7 @@ describe("host-side undo and redo stacks", () => {
       expect(notes.read(recordId)).toEqual({
         id: recordId,
         version: versionAt(second.seq),
+        ...stamped,
         title: "c",
         body: "d",
       });

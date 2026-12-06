@@ -4,7 +4,14 @@ import { fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { nonString, textWithLoneSurrogate, untyped, wellFormedText, withNotes } from "./support.ts";
+import {
+  nonString,
+  stamped,
+  textWithLoneSurrogate,
+  untyped,
+  wellFormedText,
+  withNotes,
+} from "./support.ts";
 
 const rejection = (write: () => unknown) => {
   try {
@@ -23,6 +30,7 @@ describe("text", () => {
       expect(table.read(result.recordId)).toEqual({
         id: result.recordId,
         version: result.version,
+        ...stamped,
         title: "hello",
         body: null,
       });

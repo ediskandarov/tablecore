@@ -37,3 +37,11 @@ export class ConflictError extends Error {
     this.conflict = parsed;
   }
 }
+
+export class ClockError extends Error {
+  override name = "ClockError";
+
+  constructor(readonly reading: unknown) {
+    super(`The clock read ${String(reading)}, not milliseconds in years 0001–9999`);
+  }
+}

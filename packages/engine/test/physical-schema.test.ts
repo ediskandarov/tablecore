@@ -41,9 +41,14 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
   });
 
   test("a table without id", () => {
-    expect(corruptedNotes(`DROP TABLE notes`, `CREATE TABLE notes (version, title, body)`)).toEqual(
-      [{ invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "id" }],
-    );
+    expect(
+      corruptedNotes(
+        `DROP TABLE notes`,
+        `CREATE TABLE notes (version, created_at, updated_at, title, body)`,
+      ),
+    ).toEqual([
+      { invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "id" },
+    ]);
   });
 
   test("a table without version", () => {

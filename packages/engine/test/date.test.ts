@@ -4,7 +4,7 @@ import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { notADate, realDay, untyped, withTable } from "./support.ts";
+import { notADate, realDay, stamped, untyped, withTable } from "./support.ts";
 
 const eventsTable = {
   type: "createTable",
@@ -33,6 +33,7 @@ describe("date", () => {
       expect(table.read(result.recordId)).toEqual({
         id: result.recordId,
         version: result.version,
+        ...stamped,
         due: "2024-02-29",
         start: null,
       });
