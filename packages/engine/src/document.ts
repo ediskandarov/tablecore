@@ -71,7 +71,7 @@ export type Document = {
 };
 
 export const openDocument = (path: string, options?: DocumentOptions): Document => {
-  const { clock = Date.now } = documentOptions.parse(options ?? {});
+  const { clock } = documentOptions.parse(options ?? {});
   const db = openSqlite(path);
   createMetadata(db);
   createJournal(db);

@@ -1,4 +1,5 @@
 import {
+  engineColumn,
   engineColumns,
   fieldId,
   isEngineColumn,
@@ -46,10 +47,10 @@ import {
   listTables,
   liveTable,
 } from "./metadata.ts";
-import { recordIdsOf } from "./records.ts";
+import { idColumn, recordIdsOf } from "./records.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, sql, type Sqlite } from "./sqlite.ts";
-import { checkJournalTimes, type TimeCheck, timeCheckOf } from "./times.ts";
+import { checkJournalTimes, type TimeCheck, timeCheckOf } from "./timeCheck.ts";
 import { type VersionCheck, versionCheckOf } from "./versions.ts";
 
 const storageClassViolation = z.strictObject({
@@ -164,7 +165,7 @@ const timeViolation = z.discriminatedUnion("problem", [
     tableId,
     recordId,
     updatedAt: timestamp,
-    document: timestamp,
+    lastTime: timestamp,
   }),
   z.strictObject({
     invariant: timeInvariant,
@@ -346,7 +347,7 @@ const checkRecords = (db: Sqlite, table: SqlTable, columns: readonly string[]): 
   if (!rowColumnNamesOf(fields).every((name) => columns.includes(name))) return [];
   const decoder = storedRowDecoderOf(fields);
   return db
-    .all(sql`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${quote("id")}`)
+    .all(sql`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${idColumn}`)
     .flatMap((row): Violation[] => {
       const parsed = decoder.safeParse(row);
       return parsed.success
@@ -355,7 +356,7 @@ const checkRecords = (db: Sqlite, table: SqlTable, columns: readonly string[]): 
             {
               invariant: "recordConformance",
               tableId: table.tableId,
-              recordId: recordId.safeParse(row["id"]).data ?? null,
+              recordId: recordId.safeParse(row[engineColumn.id]).data ?? null,
               issues: parsed.error.issues.map((issue) => ({ ...issue })),
             },
           ];

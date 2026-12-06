@@ -22,6 +22,10 @@ export const storedValues = z.array(z.tuple([fieldId, storedValue]));
 
 export type StoredValues = z.output<typeof storedValues>;
 
+export const recordTimes = z.strictObject({ createdAt: timestamp, updatedAt: timestamp });
+
+export type RecordTimes = z.output<typeof recordTimes>;
+
 export const action = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("deleteTable"), tableId }),
   z.strictObject({ type: z.literal("restoreTable"), tableId, name }),
@@ -44,8 +48,7 @@ export const action = z.discriminatedUnion("type", [
     tableId,
     recordId,
     version,
-    createdAt: timestamp,
-    updatedAt: timestamp,
+    ...recordTimes.shape,
     values: storedValues,
   }),
 ]);

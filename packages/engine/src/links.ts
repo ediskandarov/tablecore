@@ -1,4 +1,5 @@
 import {
+  engineColumn,
   type FieldId,
   type FieldMetadata,
   type FieldType,
@@ -95,10 +96,10 @@ const missingTargets = (
   const found = new Set(
     db
       .all(
-        sql`SELECT ${quote("id")} AS id FROM ${quote(target.name)} WHERE ${quote("id")} IN (SELECT value FROM json_each(?))`,
+        sql`SELECT ${quote(engineColumn.id)} FROM ${quote(target.name)} WHERE ${quote(engineColumn.id)} IN (SELECT value FROM json_each(?))`,
         [JSON.stringify(ids)],
       )
-      .map((row) => recordId.parse(row["id"])),
+      .map((row) => recordId.parse(row[engineColumn.id])),
   );
   return new Set(ids.filter((id) => !found.has(id)));
 };

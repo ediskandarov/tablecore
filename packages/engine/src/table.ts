@@ -1,6 +1,7 @@
 import {
   type Applied,
   type ApplyOptions,
+  type Clock,
   createRecord,
   type CreateRecordInput,
   type CreateRecordResult,
@@ -31,15 +32,15 @@ import { type Changed, type RecordChange, storedValue, type StoredValues } from 
 import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
-import { changedOneOrBatch, type Clock, journaled } from "./journal.ts";
+import { changedOneOrBatch, journaled } from "./journal.ts";
 import { firstGoneTarget, isLinkField, linkValuesIn, readLinks } from "./links.ts";
 import { findTable, liveTable } from "./metadata.ts";
 import {
   idColumn,
   insertRecord,
+  markWritten,
   replaceValues,
-  setVersion,
-  timesOf,
+  updatedAtOf,
   versionAt,
   versionOf,
 } from "./records.ts";
@@ -153,9 +154,9 @@ export const openTable = <F extends FieldShapes>(
         }
         requireLiveTargets(db, table, values, createdInBatch);
         versionsBefore.set(op.recordId, before);
-        const { updatedAt } = timesOf(db, table, op.recordId);
+        const updatedAt = updatedAtOf(db, table, op.recordId);
         const old = replaceValues(db, table, op.recordId, values);
-        setVersion(db, table, op.recordId, written, at);
+        markWritten(db, table, op.recordId, written, at);
         return {
           result: updateRecordResult.parse({ version: written }),
           change: {

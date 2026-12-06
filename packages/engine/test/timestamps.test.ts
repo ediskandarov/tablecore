@@ -805,7 +805,7 @@ describe("checkInvariants() detects a wrong time", () => {
         tableId: result.tableId,
         recordId: recordId.parse(1),
         updatedAt: at("2999-01-01T00:00:00.000Z"),
-        document: testTime,
+        lastTime: testTime,
       },
     ]);
   });
@@ -836,7 +836,7 @@ describe("checkInvariants() detects a wrong time", () => {
         tableId: 1,
         recordId: id,
         updatedAt: testTime,
-        document: at("2000-01-01T00:00:00.000Z"),
+        lastTime: at("2000-01-01T00:00:00.000Z"),
       })),
       {
         invariant: "time",

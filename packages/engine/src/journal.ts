@@ -1,6 +1,7 @@
 import {
   type ApplyOptions,
   applyOptions,
+  type Clock,
   clockReading,
   earliestTimestamp,
   type Revised,
@@ -55,8 +56,6 @@ export const lastTime = (db: Sqlite): Timestamp => {
   const [row] = db.all(sql`SELECT at FROM ${document}`);
   return timestamp.parse(row?.["at"]);
 };
-
-export type Clock = () => number;
 
 const issueTime = (db: Sqlite, clock: Clock): Timestamp => {
   const reading: unknown = clock();
