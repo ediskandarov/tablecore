@@ -1,14 +1,7 @@
-import {
-  type FieldShapes,
-  type FieldType,
-  fieldValue,
-  type FieldValueInput,
-  type RecordOf,
-  recordSchemaOf,
-} from "@tablecore/schema";
+import { type FieldType, fieldValue, type FieldValueInput } from "@tablecore/schema";
 import { z } from "zod";
 
-import type { SqlRow, SqlValue } from "./sqlite.ts";
+import type { SqlValue } from "./sqlite.ts";
 
 export const storageClass = z.enum(["integer", "real", "text", "blob"]);
 
@@ -40,12 +33,4 @@ export const codecs = {
 export const placeholderOf = (fieldType: FieldType) => {
   const codec: Codec<FieldType> = codecs[fieldType];
   return codec.placeholder ?? "?";
-};
-
-export const storedRecordOf = <const F extends FieldShapes>(fields: F) => {
-  const decoded: z.ZodType = z.object({
-    id: z.unknown(),
-    ...Object.fromEntries(fields.map((f) => [f.name, codecs[f.fieldType].decode.nullable()])),
-  });
-  return decoded.pipe(recordSchemaOf(fields)) as z.ZodType<RecordOf<F>, SqlRow>;
 };

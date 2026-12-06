@@ -9,7 +9,7 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { codecs, storageClass, storedRecordOf } from "./codecs.ts";
+import { codecs, storageClass } from "./codecs.ts";
 import {
   type DeletedColumnName,
   deletedColumnName,
@@ -19,8 +19,8 @@ import {
   listDeletedTables,
   listTables,
 } from "./metadata.ts";
+import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
-import { recordColumnsOf } from "./table.ts";
 
 const storageClassViolation = z.strictObject({
   invariant: z.literal("storageClass"),
@@ -56,8 +56,14 @@ const physicalSchemaViolation = z.discriminatedUnion("problem", [
 const recordConformanceViolation = z.strictObject({
   invariant: z.literal("recordConformance"),
   tableId,
-  recordId,
-  issues: z.array(z.custom<z.core.$ZodIssue>()),
+  recordId: recordId.nullable(),
+  issues: z.array(
+    z.looseObject({
+      code: z.string(),
+      path: z.array(z.union([z.string(), z.number(), z.symbol()])),
+      message: z.string(),
+    }),
+  ),
 });
 
 export const violation = z.discriminatedUnion("invariant", [
@@ -98,18 +104,14 @@ const missingAndExtra = (expected: readonly string[], present: readonly string[]
   ];
 };
 
-type SqlTableName = Name | DeletedTableName;
-
 type SqlColumnName = Name | DeletedColumnName;
 
 type SqlColumn = { name: SqlColumnName; field: FieldMetadata };
 
-type SqlTable = {
-  tableId: TableId;
-  name: SqlTableName;
-  columns: SqlColumn[];
-  live: TableMetadata | undefined;
-};
+type SqlTable = { tableId: TableId; columns: SqlColumn[] } & (
+  | { kind: "live"; name: Name; metadata: TableMetadata }
+  | { kind: "deleted"; name: DeletedTableName }
+);
 
 const expectedLayout = (db: Sqlite): SqlTable[] => {
   const columnsOf = (table: TableMetadata): SqlColumn[] => [
@@ -117,17 +119,18 @@ const expectedLayout = (db: Sqlite): SqlTable[] => {
     ...deletedFieldsOf(db, table.id).map((field) => ({ name: deletedColumnName(field.id), field })),
   ];
   return [
-    ...listTables(db).map((table) => ({
+    ...listTables(db).map((table): SqlTable => ({
+      kind: "live",
       tableId: table.id,
       name: table.name,
       columns: columnsOf(table),
-      live: table,
+      metadata: table,
     })),
-    ...listDeletedTables(db).map((table) => ({
+    ...listDeletedTables(db).map((table): SqlTable => ({
+      kind: "deleted",
       tableId: table.id,
       name: deletedTableName(table.id),
       columns: columnsOf(table),
-      live: undefined,
     })),
   ];
 };
@@ -161,23 +164,23 @@ const checkTable = (db: Sqlite, table: SqlTable): Violation[] => {
   ];
 };
 
-const checkRecords = (db: Sqlite, { live }: SqlTable, columns: readonly string[]): Violation[] => {
-  const readable = (table: TableMetadata) =>
-    ["id", ...table.fields.map((field) => field.name)].every((name) => columns.includes(name));
-  if (live === undefined || !readable(live)) return [];
-  const stored = storedRecordOf(live.fields);
+const checkRecords = (db: Sqlite, table: SqlTable, columns: readonly string[]): Violation[] => {
+  if (table.kind === "deleted") return [];
+  const { fields } = table.metadata;
+  if (!rowColumnNamesOf(fields).every((name) => columns.includes(name))) return [];
+  const decoder = storedRowDecoderOf(fields);
   return db
-    .all(`SELECT ${recordColumnsOf(live)} FROM ${quote(live.name)} ORDER BY ${quote("id")}`)
+    .all(`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${quote("id")}`)
     .flatMap((row): Violation[] => {
-      const parsed = stored.safeParse(row);
+      const parsed = decoder.safeParse(row);
       return parsed.success
         ? []
         : [
             {
               invariant: "recordConformance",
-              tableId: live.id,
-              recordId: recordId.parse(row["id"]),
-              issues: parsed.error.issues,
+              tableId: table.tableId,
+              recordId: recordId.safeParse(row["id"]).data ?? null,
+              issues: parsed.error.issues.map((issue) => ({ ...issue })),
             },
           ];
     });

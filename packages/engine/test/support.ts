@@ -34,15 +34,21 @@ export const withTable = <const F extends readonly FieldInput[]>(
 export const withNotes = (run: (table: Table<typeof notesTable.fields>, doc: Document) => void) =>
   withTable(notesTable, run);
 
-export const corruptDocument = <const F extends readonly FieldInput[]>(
-  op: CreateTableInput<F>,
-  setup: (doc: Document, result: CreateTableResult<F>) => void,
-  ...corruption: string[]
-) => {
+export const withTempFile = <T>(run: (path: string) => T): T => {
   const directory = mkdtempSync(join(tmpdir(), "tablecore-"));
   try {
-    const path = join(directory, "document.sqlite");
+    return run(join(directory, "document.sqlite"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
 
+export const corruptDocument = <const F extends readonly FieldInput[]>(
+  op: CreateTableInput<F>,
+  corruption: readonly string[],
+  setup: (doc: Document, result: CreateTableResult<F>) => void = () => {},
+) =>
+  withTempFile((path) => {
     const created = openDocument(path);
     const { result } = created.apply(op);
     setup(created, result);
@@ -59,10 +65,7 @@ export const corruptDocument = <const F extends readonly FieldInput[]>(
     } finally {
       reopened.close();
     }
-  } finally {
-    rmSync(directory, { recursive: true });
-  }
-};
+  });
 
 export const untyped = (target: { apply(op: unknown): unknown }) => target;
 
@@ -78,9 +81,12 @@ export const textWithLoneSurrogate = fc
   .tuple(anyCodePoints, fc.integer({ min: 0xd800, max: 0xdfff }), anyCodePoints)
   .map(([before, unit, after]) => before + String.fromCharCode(unit) + after);
 
-export const nonString = fc
-  .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
-  .filter((value) => typeof value !== "string" && value !== null && value !== undefined);
+const notOfType = (type: "string" | "number" | "boolean") =>
+  fc
+    .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
+    .filter((value) => typeof value !== type && value !== null && value !== undefined);
+
+export const nonString = notOfType("string");
 
 const nameHead = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz");
 export const nameTail = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_");
@@ -107,15 +113,11 @@ export const rejectedNumber = fc.oneof(
   fc.double({ max: -(limit + 1), noNaN: true }),
 );
 
-export const nonNumber = fc
-  .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
-  .filter((value) => typeof value !== "number" && value !== null && value !== undefined);
+export const nonNumber = notOfType("number");
 
 export const nonBoolean = fc.oneof(
   fc.constantFrom(0, 1, -0, Number.NaN, "true", "false", "", "0", "1", 0n, 1n, [], {}),
-  fc
-    .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
-    .filter((value) => typeof value !== "boolean" && value !== null && value !== undefined),
+  notOfType("boolean"),
 );
 
 const isRealDay = (text: string) => {

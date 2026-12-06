@@ -41,6 +41,14 @@ describe("records", () => {
     );
   });
 
+  test("read returns id first, then the Fields in their order", () => {
+    withNotes((table) => {
+      const { result } = table.apply({ type: "createRecord", values: { body: "b", title: "t" } });
+
+      expect(Object.keys(table.read(result.recordId))).toEqual(["id", "title", "body"]);
+    });
+  });
+
   test("an unknown Field name is rejected and the Record is unchanged", () => {
     withNotes((table) => {
       const { result } = table.apply({ type: "createRecord", values: { title: "kept" } });
