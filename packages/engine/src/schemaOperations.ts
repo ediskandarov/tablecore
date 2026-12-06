@@ -7,12 +7,24 @@ import {
   createTableResult,
   type FieldInput,
   nameTaken,
+  type RenameFieldInput,
+  type RenameResult,
+  renameResult,
+  type RenameTableInput,
   type SchemaOperation,
   schemaOperation,
 } from "@tablecore/schema";
 import { ZodError } from "zod";
 
-import { findTable, insertField, insertTable, isTableNameTaken } from "./metadata.ts";
+import {
+  findField,
+  findTable,
+  insertField,
+  insertTable,
+  isTableNameTaken,
+  updateField,
+  updateTable,
+} from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 type Applied<R> = { result: R };
@@ -43,12 +55,40 @@ const addField = (db: Sqlite, op: Operation<"addField">) => {
   return addFieldResult.parse({ fieldId });
 };
 
+const renameTable = (db: Sqlite, op: Operation<"renameTable">) => {
+  const table = findTable(db, op.tableId);
+  const name = op.name ?? table.name;
+  if (name !== table.name) {
+    if (isTableNameTaken(db, name)) throw new ZodError([nameTaken(["name"], name, "Table")]);
+    db.run(`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(name)}`);
+  }
+  updateTable(db, table.id, { name, label: op.label ?? table.label });
+  return renameResult.parse({});
+};
+
+const renameField = (db: Sqlite, op: Operation<"renameField">) => {
+  const { table, field } = findField(db, op.fieldId);
+  const name = op.name ?? field.name;
+  if (name !== field.name) {
+    if (table.fields.some((other) => other.name === name)) {
+      throw new ZodError([nameTaken(["name"], name, "Field of the Table")]);
+    }
+    db.run(`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(name)}`);
+  }
+  updateField(db, field.id, { name, label: op.label ?? field.label });
+  return renameResult.parse({});
+};
+
 const run = (db: Sqlite, op: SchemaOperation) => {
   switch (op.type) {
     case "createTable":
       return createTable(db, op);
     case "addField":
       return addField(db, op);
+    case "renameTable":
+      return renameTable(db, op);
+    case "renameField":
+      return renameField(db, op);
   }
 };
 
@@ -57,7 +97,9 @@ export const schemaApply = (db: Sqlite) => {
     op: CreateTableInput<F>,
   ): Applied<CreateTableResult<F>>;
   function apply(op: AddFieldInput): Applied<AddFieldResult>;
-  function apply(input: unknown): Applied<CreateTableResult | AddFieldResult> {
+  function apply(op: RenameTableInput): Applied<RenameResult>;
+  function apply(op: RenameFieldInput): Applied<RenameResult>;
+  function apply(input: unknown): Applied<CreateTableResult | AddFieldResult | RenameResult> {
     const op = schemaOperation.parse(input);
     return db.transaction(() => ({ result: run(db, op) }));
   }

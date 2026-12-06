@@ -1,8 +1,11 @@
 import {
+  type FieldId,
   type FieldInput,
+  type FieldMetadata,
   fieldMetadata,
   type Name,
   type TableId,
+  tableId,
   type TableMetadata,
   tableMetadata,
 } from "@tablecore/schema";
@@ -44,6 +47,20 @@ export const insertField = (db: Sqlite, tableId: number, field: FieldInput) =>
     field.fieldType,
   ]).lastInsertRowid;
 
+export const updateTable = (db: Sqlite, tableId: TableId, table: { name: Name; label: string }) =>
+  db.run(`UPDATE ${tables} SET name = ?, label = ? WHERE id = ?`, [
+    table.name,
+    table.label,
+    tableId,
+  ]);
+
+export const updateField = (db: Sqlite, fieldId: FieldId, field: { name: Name; label: string }) =>
+  db.run(`UPDATE ${fields} SET name = ?, label = ? WHERE id = ?`, [
+    field.name,
+    field.label,
+    fieldId,
+  ]);
+
 const fieldsOf = (db: Sqlite, tableId: number) =>
   db
     .all(
@@ -66,4 +83,16 @@ export const findTable = (db: Sqlite, tableId: TableId): TableMetadata => {
   const [table] = tableRows(db, "WHERE id = ?", [tableId]);
   if (table === undefined) throw new UnknownIdError("table", tableId);
   return table;
+};
+
+export const findField = (
+  db: Sqlite,
+  fieldId: FieldId,
+): { table: TableMetadata; field: FieldMetadata } => {
+  const [row] = db.all(`SELECT table_id AS tableId FROM ${fields} WHERE id = ?`, [fieldId]);
+  if (row === undefined) throw new UnknownIdError("field", fieldId);
+  const table = findTable(db, tableId.parse(row["tableId"]));
+  const field = table.fields.find(({ id }) => id === fieldId);
+  if (field === undefined) throw new UnknownIdError("field", fieldId);
+  return { table, field };
 };

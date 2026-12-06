@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
-import { fieldId, recordId, tableId } from "./ids.ts";
+import { type FieldId, fieldId, recordId, tableId } from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
 import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
 
@@ -54,7 +54,47 @@ export const addFieldResult = z.strictObject({ fieldId });
 
 export type AddFieldResult = z.output<typeof addFieldResult>;
 
-export const schemaOperation = z.discriminatedUnion("type", [createTable, addField]);
+const nameOrLabel = (op: { name?: unknown; label?: unknown }) =>
+  op.name !== undefined || op.label !== undefined;
+
+const needsNameOrLabel = "A rename needs a name or a label";
+
+export const renameTable = z
+  .strictObject({
+    type: z.literal("renameTable"),
+    tableId,
+    name: name.optional(),
+    label: label.optional(),
+  })
+  .refine(nameOrLabel, needsNameOrLabel);
+
+export type RenameTableInput = Omit<z.input<typeof renameTable>, "tableId"> & {
+  readonly tableId: TableId;
+};
+
+export const renameField = z
+  .strictObject({
+    type: z.literal("renameField"),
+    fieldId,
+    name: name.optional(),
+    label: label.optional(),
+  })
+  .refine(nameOrLabel, needsNameOrLabel);
+
+export type RenameFieldInput = Omit<z.input<typeof renameField>, "fieldId"> & {
+  readonly fieldId: FieldId;
+};
+
+export const renameResult = z.strictObject({});
+
+export type RenameResult = z.output<typeof renameResult>;
+
+export const schemaOperation = z.discriminatedUnion("type", [
+  createTable,
+  addField,
+  renameTable,
+  renameField,
+]);
 
 export type SchemaOperation = z.output<typeof schemaOperation>;
 
