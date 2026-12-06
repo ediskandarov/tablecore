@@ -34,7 +34,7 @@ import {
   updateTable,
 } from "./metadata.ts";
 import { idColumn, versionColumn } from "./records.ts";
-import { quote, type Sqlite } from "./sqlite.ts";
+import { joinSql, quote, sql, type Sqlite } from "./sqlite.ts";
 
 type SchemaOperationOf<T extends SchemaOperation["type"]> = Extract<SchemaOperation, { type: T }>;
 
@@ -50,11 +50,11 @@ const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   const tableId = insertTable(db, op);
   const fieldIds = op.fields.map((field) => insertField(db, tableId, field));
   const columns = [
-    `${idColumn} INTEGER PRIMARY KEY AUTOINCREMENT`,
-    `${versionColumn} INTEGER`,
+    sql`${idColumn} INTEGER PRIMARY KEY AUTOINCREMENT`,
+    sql`${versionColumn} INTEGER`,
     ...op.fields.map((f) => quote(f.name)),
   ];
-  db.run(`CREATE TABLE ${quote(op.name)} (${columns.join(", ")})`);
+  db.run(sql`CREATE TABLE ${quote(op.name)} (${joinSql(columns)})`);
   return {
     result: createTableResult.parse({ tableId, fieldIds }),
     change: {
@@ -68,7 +68,7 @@ const addField = (db: Sqlite, op: SchemaOperationOf<"addField">) => {
   const table = findTable(db, op.tableId);
   if (isFieldNameTaken(db, table.id, op.name)) throw nameTakenError(op.name, "Field of the Table");
   const fieldId = insertField(db, table.id, op);
-  db.run(`ALTER TABLE ${quote(table.name)} ADD COLUMN ${quote(op.name)}`);
+  db.run(sql`ALTER TABLE ${quote(table.name)} ADD COLUMN ${quote(op.name)}`);
   return {
     result: addFieldResult.parse({ fieldId }),
     change: {
@@ -83,7 +83,7 @@ export const renameTable = (db: Sqlite, op: TableRename) => {
   const name = op.name ?? table.name;
   if (name !== table.name) {
     if (isTableNameTaken(db, name)) throw nameTakenError(name, "Table");
-    db.run(`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(name)}`);
+    db.run(sql`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(name)}`);
   }
   updateTable(db, table.id, { name, label: op.label ?? table.label });
   return {
@@ -100,7 +100,9 @@ export const renameField = (db: Sqlite, op: FieldRename) => {
   const name = op.name ?? field.name;
   if (name !== field.name) {
     if (isFieldNameTaken(db, table.id, name)) throw nameTakenError(name, "Field of the Table");
-    db.run(`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(name)}`);
+    db.run(
+      sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(name)}`,
+    );
   }
   updateField(db, field.id, { name, label: op.label ?? field.label });
   return {
@@ -121,7 +123,7 @@ export const renameField = (db: Sqlite, op: FieldRename) => {
 export const deleteTable = (db: Sqlite, seq: Seq, tableId: TableId) => {
   const table = findTable(db, tableId);
   markTableDeleted(db, table.id, seq);
-  db.run(`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(deletedTableName(table.id))}`);
+  db.run(sql`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(deletedTableName(table.id))}`);
   return {
     result: deleteTableResult.parse({}),
     change: {
@@ -135,7 +137,7 @@ export const deleteField = (db: Sqlite, seq: Seq, fieldId: FieldId) => {
   const { table, field } = findField(db, fieldId);
   markFieldDeleted(db, field.id, seq);
   db.run(
-    `ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(deletedColumnName(field.id))}`,
+    sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(deletedColumnName(field.id))}`,
   );
   return {
     result: deleteFieldResult.parse({}),
@@ -150,7 +152,7 @@ export const restoreTable = (db: Sqlite, tableId: TableId) => {
   const table = findDeletedTable(db, tableId);
   if (isTableNameTaken(db, table.name)) throw nameTakenError(table.name, "Table");
   markTableRestored(db, table.id);
-  db.run(`ALTER TABLE ${quote(deletedTableName(table.id))} RENAME TO ${quote(table.name)}`);
+  db.run(sql`ALTER TABLE ${quote(deletedTableName(table.id))} RENAME TO ${quote(table.name)}`);
   return {
     result: undefined,
     change: {
@@ -168,7 +170,7 @@ export const restoreField = (db: Sqlite, tableId: TableId, fieldId: FieldId) => 
   }
   markFieldRestored(db, field.id);
   db.run(
-    `ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(deletedColumnName(field.id))} TO ${quote(field.name)}`,
+    sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(deletedColumnName(field.id))} TO ${quote(field.name)}`,
   );
   return {
     result: undefined,

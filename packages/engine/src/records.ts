@@ -13,7 +13,7 @@ import { storedValue, type StoredValues } from "./actions.ts";
 import { placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
 import { fieldColumnsOf } from "./metadata.ts";
-import { quote, type Sqlite } from "./sqlite.ts";
+import { joinSql, quote, sql, type Sqlite } from "./sqlite.ts";
 
 export const idColumn = quote("id");
 
@@ -26,9 +26,10 @@ export const findVersion = (
   table: TableMetadata,
   recordId: RecordId,
 ): Version | undefined => {
-  const [row] = db.all(`SELECT ${versionColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [
-    recordId,
-  ]);
+  const [row] = db.all(
+    sql`SELECT ${versionColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    [recordId],
+  );
   return row === undefined ? undefined : version.parse(row["version"]);
 };
 
@@ -41,7 +42,7 @@ export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId):
 export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq) =>
   db
     .all(
-      `SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} WHERE ${versionColumn} > ? ORDER BY ${idColumn}`,
+      sql`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} WHERE ${versionColumn} > ? ORDER BY ${idColumn}`,
       [after],
     )
     .map((row) => ({
@@ -55,7 +56,7 @@ export const setVersion = (
   recordId: RecordId,
   newVersion: Version,
 ) =>
-  db.run(`UPDATE ${quote(table.name)} SET ${versionColumn} = ? WHERE ${idColumn} = ?`, [
+  db.run(sql`UPDATE ${quote(table.name)} SET ${versionColumn} = ? WHERE ${idColumn} = ?`, [
     newVersion,
     recordId,
   ]);
@@ -75,7 +76,7 @@ const readValues = (
   const fields = fieldIds.map((fieldId) => fieldOf(table, fieldId));
   if (fields.length === 0) return [];
   const [row] = db.all(
-    `SELECT ${fields.map(({ name }) => quote(name)).join(", ")} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    sql`SELECT ${joinSql(fields.map(({ name }) => quote(name)))} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
@@ -91,9 +92,9 @@ const writeValues = (
   if (values.length === 0) return;
   const assignments = values.map(([fieldId]) => {
     const field = fieldOf(table, fieldId);
-    return `${quote(field.name)} = ${placeholderOf(field.fieldType)}`;
+    return sql`${quote(field.name)} = ${placeholderOf(field.fieldType)}`;
   });
-  db.run(`UPDATE ${quote(table.name)} SET ${assignments.join(", ")} WHERE ${idColumn} = ?`, [
+  db.run(sql`UPDATE ${quote(table.name)} SET ${joinSql(assignments)} WHERE ${idColumn} = ?`, [
     ...values.map(([, value]) => value),
     recordId,
   ]);
@@ -123,10 +124,10 @@ export const insertRecord = (
 ) => {
   const fields = values.map(([fieldId]) => fieldOf(table, fieldId));
   const names = [versionColumn, ...fields.map(({ name }) => quote(name))];
-  const placeholders = ["?", ...fields.map(({ fieldType }) => placeholderOf(fieldType))];
+  const placeholders = [sql`?`, ...fields.map(({ fieldType }) => placeholderOf(fieldType))];
   return recordId.parse(
     db.run(
-      `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${placeholders.join(", ")})`,
+      sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
       [newVersion, ...values.map(([, value]) => value)],
     ).lastInsertRowid,
   );
@@ -135,11 +136,11 @@ export const insertRecord = (
 export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
   const columns = fieldColumnsOf(db, table);
   const [row] = db.all(
-    `SELECT ${[versionColumn, ...columns.map(({ column }) => quote(column))].join(", ")} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    sql`SELECT ${joinSql([versionColumn, ...columns.map(({ column }) => quote(column))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
-  db.run(`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
+  db.run(sql`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
   return {
     version: version.parse(row["version"]),
     values: columns.map(({ field, column }): StoredValues[number] => [
@@ -162,9 +163,13 @@ export const insertRow = (
     return found === undefined ? [] : [{ ...found, value }];
   });
   const names = [idColumn, versionColumn, ...written.map(({ column }) => quote(column))];
-  const placeholders = ["?", "?", ...written.map(({ field }) => placeholderOf(field.fieldType))];
+  const placeholders = [
+    sql`?`,
+    sql`?`,
+    ...written.map(({ field }) => placeholderOf(field.fieldType)),
+  ];
   db.run(
-    `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${placeholders.join(", ")})`,
+    sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
     [recordId, restoredVersion, ...written.map(({ value }) => value)],
   );
 };

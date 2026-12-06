@@ -1,6 +1,6 @@
 # Guarantee 7: Identifier safety
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 

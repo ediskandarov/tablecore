@@ -1,7 +1,7 @@
 import { type FieldType, fieldValue, type FieldValueInput } from "@tablecore/schema";
 import { z } from "zod";
 
-import type { SqlValue } from "./sqlite.ts";
+import { type Sql, sql, type SqlValue } from "./sqlite.ts";
 
 export const storageClass = z.enum(["integer", "real", "text", "blob"]);
 
@@ -11,7 +11,7 @@ type Codec<T extends FieldType> = {
   storageClass: StorageClass;
   encode: z.ZodType<SqlValue, FieldValueInput<T>>;
   decode: z.ZodType<FieldValueInput<T>, SqlValue>;
-  placeholder?: string;
+  placeholder?: Sql;
 };
 
 export const codecs = {
@@ -20,7 +20,7 @@ export const codecs = {
     storageClass: "real",
     encode: fieldValue.number,
     decode: z.number(),
-    placeholder: "CAST(? AS REAL)",
+    placeholder: sql`CAST(? AS REAL)`,
   },
   checkbox: {
     storageClass: "integer",
@@ -32,5 +32,5 @@ export const codecs = {
 
 export const placeholderOf = (fieldType: FieldType) => {
   const codec: Codec<FieldType> = codecs[fieldType];
-  return codec.placeholder ?? "?";
+  return codec.placeholder ?? sql`?`;
 };

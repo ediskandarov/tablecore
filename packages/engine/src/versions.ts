@@ -4,7 +4,7 @@ import { keyOf, type RecordRef } from "./actions.ts";
 import { changedRecord } from "./handlings.ts";
 import { listEntries, seqCounter } from "./journal.ts";
 import { idColumn, versionColumn } from "./records.ts";
-import { quote, type Sqlite } from "./sqlite.ts";
+import { quote, sql, type Sqlite } from "./sqlite.ts";
 
 export type WrongVersion = RecordRef & { version: Version };
 
@@ -33,7 +33,7 @@ export const versionCheckOf = (db: Sqlite): VersionCheck => {
       changes.get(keyOf(record))?.has(found) === true);
   return (table) =>
     db
-      .all(`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} ORDER BY ${idColumn}`)
+      .all(sql`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} ORDER BY ${idColumn}`)
       .flatMap((row): WrongVersion[] => {
         const id = recordId.safeParse(row["id"]);
         const found = version.safeParse(row["version"]);

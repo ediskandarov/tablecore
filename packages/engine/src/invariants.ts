@@ -34,7 +34,7 @@ import {
   listTables,
 } from "./metadata.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
-import { quote, type Sqlite } from "./sqlite.ts";
+import { quote, sql, type Sqlite } from "./sqlite.ts";
 import { type VersionCheck, versionCheckOf } from "./versions.ts";
 
 const storageClassViolation = z.strictObject({
@@ -137,7 +137,7 @@ const isEngineTable = (name: string) => engineTables.has(name) || name.startsWit
 
 const sqlTables = (db: Sqlite) =>
   db
-    .all(`SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name`)
+    .all(sql`SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name`)
     .map((row) => z.string().parse(row["name"]))
     .filter((name) => !isEngineTable(name));
 
@@ -145,7 +145,7 @@ const sqlColumn = z.object({ name: z.string(), type: z.string() });
 
 const sqlColumnsOf = (db: Sqlite, table: string) =>
   db
-    .all(`SELECT name, type FROM pragma_table_xinfo(?)`, [table])
+    .all(sql`SELECT name, type FROM pragma_table_xinfo(?)`, [table])
     .map((row) => sqlColumn.parse(row));
 
 type Difference = { kind: "missing" | "extra"; name: string };
@@ -233,7 +233,7 @@ const checkRecords = (db: Sqlite, table: SqlTable, columns: readonly string[]): 
   if (!rowColumnNamesOf(fields).every((name) => columns.includes(name))) return [];
   const decoder = storedRowDecoderOf(fields);
   return db
-    .all(`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${quote("id")}`)
+    .all(sql`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${quote("id")}`)
     .flatMap((row): Violation[] => {
       const parsed = decoder.safeParse(row);
       return parsed.success
@@ -255,7 +255,7 @@ const checkStorageClasses = (db: Sqlite, table: SqlTable, columns: SqlColumn[]):
     const column = quote(name);
     const found = db
       .all(
-        `SELECT DISTINCT typeof(${column}) AS class FROM ${quote(table.name)} WHERE ${column} IS NOT NULL`,
+        sql`SELECT DISTINCT typeof(${column}) AS class FROM ${quote(table.name)} WHERE ${column} IS NOT NULL`,
       )
       .map((row) => storageClass.parse(row["class"]));
     return found.some((storageClass) => storageClass !== expected)

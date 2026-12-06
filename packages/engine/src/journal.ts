@@ -15,7 +15,7 @@ import { type Entry, entry, entryColumns } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
 import { isSchemaAction } from "./handlings.ts";
 import { listSoftDeletes } from "./metadata.ts";
-import { quote, type Sqlite } from "./sqlite.ts";
+import { quote, sql, type Sqlite } from "./sqlite.ts";
 
 const journalName = "_journal";
 
@@ -25,7 +25,7 @@ const document = quote("_document");
 
 export const createJournal = (db: Sqlite) => {
   db.run(
-    `CREATE TABLE IF NOT EXISTS ${journal} (
+    sql`CREATE TABLE IF NOT EXISTS ${journal} (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       undoes INTEGER,
       revision INTEGER NOT NULL DEFAULT 0,
@@ -33,14 +33,14 @@ export const createJournal = (db: Sqlite) => {
       touches TEXT NOT NULL DEFAULT '[]'
     )`,
   );
-  db.run(`CREATE TABLE IF NOT EXISTS ${document} (revision INTEGER NOT NULL)`);
+  db.run(sql`CREATE TABLE IF NOT EXISTS ${document} (revision INTEGER NOT NULL)`);
   db.run(
-    `INSERT INTO ${document} (revision) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM ${document})`,
+    sql`INSERT INTO ${document} (revision) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM ${document})`,
   );
 };
 
 export const currentRevision = (db: Sqlite): Revision => {
-  const [row] = db.all(`SELECT revision FROM ${document}`);
+  const [row] = db.all(sql`SELECT revision FROM ${document}`);
   return revision.parse(row?.["revision"]);
 };
 
@@ -63,12 +63,12 @@ export const journaled = <R>(
     if (expectedRevision !== undefined && expectedRevision !== before) {
       throw new ConflictError({ reason: "revision", revision: before });
     }
-    const appended = seq.parse(db.run(`INSERT INTO ${journal} DEFAULT VALUES`).lastInsertRowid);
+    const appended = seq.parse(db.run(sql`INSERT INTO ${journal} DEFAULT VALUES`).lastInsertRowid);
     const { result, changes, undoes = null } = work(appended);
     const inverse = changes.map(({ inverse }) => inverse).toReversed();
     const after = revisionAfter(before, inverse);
     db.run(
-      `UPDATE ${journal} SET undoes = ?, revision = ?, inverse = ?, touches = ? WHERE seq = ?`,
+      sql`UPDATE ${journal} SET undoes = ?, revision = ?, inverse = ?, touches = ? WHERE seq = ?`,
       [
         undoes,
         after,
@@ -77,7 +77,7 @@ export const journaled = <R>(
         appended,
       ],
     );
-    db.run(`UPDATE ${document} SET revision = ?`, [after]);
+    db.run(sql`UPDATE ${document} SET revision = ?`, [after]);
     return { seq: appended, revision: after, result };
   });
 
@@ -89,7 +89,7 @@ export const changedOneOrBatch = <R, C extends Change>(
     : { result: changed.result, changes: [changed.change] };
 
 export const findEntry = (db: Sqlite, target: Seq, before: Seq): Entry | undefined => {
-  const [row] = db.all(`SELECT ${entryColumns} FROM ${journal} WHERE seq = ? AND seq < ?`, [
+  const [row] = db.all(sql`SELECT ${entryColumns} FROM ${journal} WHERE seq = ? AND seq < ?`, [
     target,
     before,
   ]);
@@ -98,17 +98,17 @@ export const findEntry = (db: Sqlite, target: Seq, before: Seq): Entry | undefin
 
 export const entriesBetween = (db: Sqlite, after: Seq, before: Seq): Entry[] =>
   db
-    .all(`SELECT ${entryColumns} FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`, [
+    .all(sql`SELECT ${entryColumns} FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`, [
       after,
       before,
     ])
     .map((row) => entry.parse(row));
 
 export const listEntries = (db: Sqlite): Entry[] =>
-  db.all(`SELECT ${entryColumns} FROM ${journal} ORDER BY seq`).map((row) => entry.parse(row));
+  db.all(sql`SELECT ${entryColumns} FROM ${journal} ORDER BY seq`).map((row) => entry.parse(row));
 
 export const seqCounter = (db: Sqlite) => {
-  const [row] = db.all(`SELECT seq FROM sqlite_sequence WHERE name = ?`, [journalName]);
+  const [row] = db.all(sql`SELECT seq FROM sqlite_sequence WHERE name = ?`, [journalName]);
   return z
     .int()
     .nonnegative()
@@ -117,11 +117,11 @@ export const seqCounter = (db: Sqlite) => {
 
 export const pruneJournal = (db: Sqlite, keepLast: number) =>
   db.run(
-    `DELETE FROM ${journal} WHERE seq NOT IN (SELECT seq FROM ${journal} ORDER BY seq DESC LIMIT ?)`,
+    sql`DELETE FROM ${journal} WHERE seq NOT IN (SELECT seq FROM ${journal} ORDER BY seq DESC LIMIT ?)`,
     [keepLast],
   );
 
 export const softDeletesOutsideJournal = (db: Sqlite) => {
-  const kept = new Set(db.all(`SELECT seq FROM ${journal}`).map((row) => seq.parse(row["seq"])));
+  const kept = new Set(db.all(sql`SELECT seq FROM ${journal}`).map((row) => seq.parse(row["seq"])));
   return listSoftDeletes(db).filter((softDelete) => !kept.has(softDelete.seq));
 };
