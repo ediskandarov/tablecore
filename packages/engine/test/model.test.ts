@@ -4,13 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { type Document, openDocument, UnknownIdError } from "@tablecore/engine";
-import { type FieldId, type FieldType, fieldType, type TableId, tableId } from "@tablecore/schema";
+import {
+  type FieldId,
+  fieldId,
+  type FieldType,
+  fieldType,
+  type TableId,
+  tableId,
+} from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
 type FieldModel = { id: FieldId; name: string; label: string; fieldType: FieldType };
 type TableModel = { id: TableId; name: string; label: string; fields: FieldModel[] };
-type Model = { tables: TableModel[] };
+type Model = { tables: TableModel[]; deleted: { tableIds: TableId[]; fieldIds: FieldId[] } };
 type Real = { doc: Document; readonly path: string };
 
 type Tagged = { value: string; valid: boolean };
@@ -52,14 +59,26 @@ const resolveTable = (model: Model, target: number | null) =>
   target === null ? undefined : model.tables[target % Math.max(model.tables.length, 1)];
 
 const unknownTableId = (model: Model) =>
+  model.deleted.tableIds.at(-1) ??
   tableId.parse(Math.max(0, ...model.tables.map(({ id }) => id)) + 1);
+
+const liveFields = (model: Model) => model.tables.flatMap(({ fields }) => fields);
+
+const resolveField = (model: Model, target: number | null) => {
+  const fields = liveFields(model);
+  return target === null ? undefined : fields[target % Math.max(fields.length, 1)];
+};
+
+const unknownFieldId = (model: Model) =>
+  model.deleted.fieldIds.at(-1) ??
+  fieldId.parse(Math.max(0, ...liveFields(model).map(({ id }) => id)) + 1);
 
 abstract class SchemaCommand implements fc.Command<Model, Real> {
   check = () => true;
 
   run(model: Model, real: Real) {
     this.act(model, real);
-    expect(real.doc.schema()).toEqual<unknown>(model);
+    expect(real.doc.schema()).toEqual<unknown>({ tables: model.tables });
     expect(real.doc.checkInvariants()).toEqual([]);
   }
 
@@ -149,6 +168,52 @@ class AddField extends SchemaCommand {
   }
 }
 
+class DeleteTable extends SchemaCommand {
+  constructor(readonly target: number | null) {
+    super();
+  }
+
+  protected act(model: Model, real: Real) {
+    const table = resolveTable(model, this.target);
+    const op = { type: "deleteTable", tableId: table?.id ?? unknownTableId(model) } as const;
+    if (table === undefined) {
+      expect(() => real.doc.apply(op)).toThrow(UnknownIdError);
+      return;
+    }
+    real.doc.apply(op);
+    model.tables.splice(model.tables.indexOf(table), 1);
+    model.deleted.tableIds.push(table.id);
+    model.deleted.fieldIds.push(...table.fields.map(({ id }) => id));
+  }
+
+  toString() {
+    return `deleteTable(${JSON.stringify(this.target)})`;
+  }
+}
+
+class DeleteField extends SchemaCommand {
+  constructor(readonly target: number | null) {
+    super();
+  }
+
+  protected act(model: Model, real: Real) {
+    const field = resolveField(model, this.target);
+    const op = { type: "deleteField", fieldId: field?.id ?? unknownFieldId(model) } as const;
+    const table = model.tables.find(({ fields }) => field !== undefined && fields.includes(field));
+    if (field === undefined || table === undefined) {
+      expect(() => real.doc.apply(op)).toThrow(UnknownIdError);
+      return;
+    }
+    real.doc.apply(op);
+    table.fields.splice(table.fields.indexOf(field), 1);
+    model.deleted.fieldIds.push(field.id);
+  }
+
+  toString() {
+    return `deleteField(${JSON.stringify(this.target)})`;
+  }
+}
+
 class Reopen extends SchemaCommand {
   protected act(_: Model, real: Real) {
     real.doc.close();
@@ -176,6 +241,8 @@ const schemaCommands = [
   fc
     .tuple(targetArb, nameArb, labelArb, fieldTypeArb)
     .map(([target, name, label, type]) => new AddField(target, name, label, type)),
+  targetArb.map((target) => new DeleteTable(target)),
+  targetArb.map((target) => new DeleteField(target)),
   fc.constant(new Reopen()),
 ];
 
@@ -187,7 +254,10 @@ describe("schema Operations against a model", () => {
         const path = join(dir, "document.sqlite");
         const real: Real = { path, doc: openDocument(path) };
         try {
-          fc.modelRun(() => ({ model: { tables: [] }, real }), commands);
+          fc.modelRun(
+            () => ({ model: { tables: [], deleted: { tableIds: [], fieldIds: [] } }, real }),
+            commands,
+          );
         } finally {
           real.doc.close();
           rmSync(dir, { recursive: true, force: true });
