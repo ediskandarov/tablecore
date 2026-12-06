@@ -345,7 +345,7 @@ const checkRecords = (db: Sqlite, table: SqlTable, columns: readonly string[]): 
   if (table.kind === "deleted") return [];
   const fields = table.metadata.fields.filter(isColumnField);
   if (!rowColumnNamesOf(fields).every((name) => columns.includes(name))) return [];
-  const decoder = storedRowDecoderOf(fields);
+  const decoder = storedRowDecoderOf(fields, "allRules");
   return db
     .all(sql`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${idColumn}`)
     .flatMap((row): Violation[] => {

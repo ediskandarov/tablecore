@@ -31,17 +31,23 @@ export const selectRowColumns = (fields: readonly FieldMetadata[]) =>
 
 export type StoredRow = Record<string, SqlValue | readonly RecordId[]>;
 
-export const storedRowDecoderOf = <F extends FieldShapes>(fields: readonly FieldMetadata[]) => {
+export const storedRowDecoderOf = <F extends FieldShapes>(
+  fields: readonly FieldMetadata[],
+  rules: "readRules" | "allRules" = "readRules",
+) => {
   const storage: z.ZodType = z.object(
     Object.fromEntries([
       ...rowColumnsOf(fields).map(({ name, decode }) => [name, decode]),
       ...fields.filter(isLinkField).map(({ name }) => [name, z.unknown()]),
     ]),
   );
-  const uncheckedValues = fields
-    .filter(isColumnField)
-    .filter(({ fieldType }) => !isCheckedOnRead(fieldType))
-    .map(({ name }) => [name, z.unknown()]);
+  const uncheckedValues =
+    rules === "allRules"
+      ? []
+      : fields
+          .filter(isColumnField)
+          .filter(({ fieldType }) => !isCheckedOnRead(fieldType))
+          .map(({ name }) => [name, z.unknown()]);
   const decoder: z.ZodType = storage
     .pipe(recordSchemaOf(fields).extend(Object.fromEntries(uncheckedValues)))
     .transform(({ id, version, created_at, updated_at, ...values }) => ({

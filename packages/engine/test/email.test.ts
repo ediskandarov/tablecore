@@ -1,17 +1,23 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
+import { openDocument } from "@tablecore/engine";
 import { type CreateTableInput, fieldValue } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
 import {
   acceptedEmail,
+  corruptDocument,
+  issuePaths,
   notAnEmail,
   pinnedEmails,
   rejectionOf,
   stamped,
+  testClock,
   untyped,
   withTable,
+  withTempFile,
 } from "./support.ts";
 
 const contactsTable = {
@@ -23,9 +29,6 @@ const contactsTable = {
     { name: "private", label: "Private", fieldType: "email" },
   ],
 } as const satisfies CreateTableInput;
-
-const issuePaths = (error: unknown) =>
-  error instanceof ZodError ? error.issues.map((issue) => issue.path) : error;
 
 describe("email", () => {
   test("an email Value written with createRecord reads back", () => {
@@ -80,6 +83,46 @@ describe("email", () => {
       expect<unknown>(table.read(created.recordId)["mail"]).toBe("someone@example.com");
       expect(doc.checkInvariants()).toEqual([]);
     });
+  });
+
+  test("reads do not check the rules again: an email Value stored under another rule reads back", () => {
+    withTempFile((path) => {
+      const written = openDocument(path, { clock: testClock });
+      const { result } = written.apply(contactsTable);
+      const created = written.table(result.tableId).apply({ type: "createRecord", values: {} });
+      written.close();
+
+      const raw = new Database(path);
+      raw.run("UPDATE contacts SET work = 'someone@localhost'");
+      raw.close();
+
+      const reopened = openDocument(path, { clock: testClock });
+      try {
+        const record = reopened.table(result.tableId).read(created.result.recordId);
+        expect<unknown>(record.work).toBe("someone@localhost");
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
+  test("checkInvariants() checks the rules again: a stored email Value that breaks them is a recordConformance violation", () => {
+    const { result, violations } = corruptDocument(
+      contactsTable,
+      ["UPDATE contacts SET work = 'someone@localhost'"],
+      (doc, created) => {
+        doc.table(created.tableId).apply({ type: "createRecord", values: {} });
+      },
+    );
+
+    expect(violations).toEqual<unknown>([
+      {
+        invariant: "recordConformance",
+        tableId: result.tableId,
+        recordId: 1,
+        issues: [expect.objectContaining({ code: "invalid_format", path: ["work"] })],
+      },
+    ]);
   });
 
   test.each(pinnedEmails.accepted.map((email) => [email.slice(0, 60), email]))(

@@ -11,9 +11,11 @@ import {
   type FieldInput,
   isEngineColumn,
   timestamp,
+  urlLimit,
   version,
 } from "@tablecore/schema";
 import fc from "fast-check";
+import { ZodError } from "zod";
 
 export const notesTable = {
   type: "createTable",
@@ -88,6 +90,9 @@ export const untypedOpen = (target: { openDocument(path: string, options?: unkno
   target;
 
 export const untypedPrune = (target: { prune(options: unknown): void }) => target;
+
+export const issuePaths = (error: unknown) =>
+  error instanceof ZodError ? error.issues.map((issue) => issue.path) : error;
 
 export const rejectionOf = (attempt: () => unknown) => {
   try {
@@ -270,12 +275,10 @@ const webUrl = fc.webUrl({
   authoritySettings: { withIPv4: true, withPort: true },
 });
 
-export const urlLimit = 2048;
-
 const longUrl = (length: number) =>
   `https://example.com/${"a".repeat(length - "https://example.com/".length)}`;
 
-export const pinnedUrls = {
+export const pinnedUrls: { accepted: readonly string[]; rejected: readonly unknown[] } = {
   accepted: [
     "http://example.com",
     "https://example.com",
@@ -287,6 +290,10 @@ export const pinnedUrls = {
     "https://bücher.de/",
     "https://пример.рф/путь",
     "HTTPS://EXAMPLE.COM",
+    "HTTP://A.io",
+    "https://a.io:443",
+    "https://a.io\\path",
+    "https://a.io/@x?u=a@b#@c",
     longUrl(urlLimit),
   ],
   rejected: [
@@ -307,6 +314,17 @@ export const pinnedUrls = {
     "https://user:secret@example.com",
     "https://bank.example@evil.example/login",
     "https://:secret@example.com",
+    "https://@host",
+    "https://@",
+    "https:///a.io",
+    "https://a.io:99999",
+    "https://a.io/ x",
+    "https://a.io/\u00a0x",
+    "https://a.io/\u2028",
+    "https://a.io/\u0000",
+    "https://a.io/\u0007",
+    "https://a.io/\u007f",
+    "https://a.io/\u0085",
     " https://example.com",
     "https://example.com\n",
     "https://exa\tmple.com",
@@ -316,7 +334,7 @@ export const pinnedUrls = {
     true,
     ["https://example.com"],
     { href: "https://example.com" },
-  ] as unknown[],
+  ],
 };
 
 export const acceptedUrl = fc.oneof(webUrl, fc.constantFrom(...pinnedUrls.accepted));
@@ -330,11 +348,21 @@ export const notAUrl = fc.oneof(
     .tuple(fc.constantFrom("ftp", "ws", "wss", "file", "gopher", "irc"), webUrl)
     .map(([scheme, url]) => `${scheme}://${withoutScheme(url)}`),
   fc
-    .tuple(webUrl, fc.constantFrom("user@", "user:secret@", ":secret@", "a.example.com@"))
+    .tuple(webUrl, fc.constantFrom("@", "user@", "user:secret@", ":secret@", "a.example.com@"))
     .map(([url, credentials]) => url.replace("://", `://${credentials}`)),
   fc
     .tuple(webUrl, fc.constantFrom(" ", "\t", "\n", "\r", "\u00a0", "\u3000"))
     .map(([url, space]) => `${space}${url}${space}`),
+  fc
+    .tuple(
+      webUrl,
+      fc.nat(),
+      fc.constantFrom(" ", "\t", "\n", "\u0000", "\u001f", "\u007f", "\u0085", "\u00a0", "\u2028"),
+    )
+    .map(([url, at, character]) => {
+      const index = "https://".length + (at % (url.length - "https://".length + 1));
+      return url.slice(0, index) + character + url.slice(index);
+    }),
   fc
     .tuple(webUrl, fc.integer({ min: 0xd800, max: 0xdfff }))
     .map(([url, unit]) => `${url}/${String.fromCharCode(unit)}`),
@@ -344,6 +372,38 @@ export const notAUrl = fc.oneof(
   fc.string().filter((text) => !/^\s*https?:/i.test(text)),
   nonString,
 );
+
+const urlFragment = fc.constantFrom(
+  "a.io",
+  "bücher.de",
+  "[::1]",
+  "@",
+  "user:pw@",
+  ":443",
+  ":99999",
+  "/",
+  "//",
+  "\\",
+  "?q=a@b",
+  "#@",
+  "%20",
+  " ",
+  "\t",
+  "\n",
+  "\u0000",
+  "\u007f",
+  "\u0085",
+  "\u00a0",
+  "\u2028",
+  "\ud800",
+);
+
+export const urlLike = fc
+  .tuple(
+    fc.constantFrom("https://", "http://", "HTTP://", "https:", "ftp://", ""),
+    fc.array(urlFragment, { maxLength: 6 }),
+  )
+  .map(([scheme, fragments]) => scheme + fragments.join(""));
 
 const letters = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
 const alphanumerics = [...letters, ..."0123456789"];
@@ -365,7 +425,7 @@ const domainLabel = fc
 
 const topLevelDomain = fc.string({ unit: fc.constantFrom(...letters), minLength: 2, maxLength: 8 });
 
-export const pinnedEmails = {
+export const pinnedEmails: { accepted: readonly string[]; rejected: readonly unknown[] } = {
   accepted: [
     "someone@example.com",
     "first.last@example.co.uk",
@@ -402,7 +462,7 @@ export const pinnedEmails = {
     42,
     true,
     ["someone@example.com"],
-  ] as unknown[],
+  ],
 };
 
 export const acceptedEmail = fc.oneof(
