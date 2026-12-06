@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import { type Document, openDocument } from "@tablecore/engine";
 import {
+  type ColumnFieldType,
+  columnFieldType,
   createRecordResult,
-  type FieldType,
-  fieldType,
   type RecordId,
   recordSchemaOf,
   type TableId,
@@ -31,22 +31,22 @@ const validValue = {
   number: acceptedNumber,
   checkbox: fc.boolean(),
   date: realDay,
-} satisfies Record<FieldType, fc.Arbitrary<unknown>>;
+} satisfies Record<ColumnFieldType, fc.Arbitrary<unknown>>;
 
 const invalidValue = {
   text: fc.oneof(textWithLoneSurrogate, nonString),
   number: fc.oneof(rejectedNumber, nonNumber),
   checkbox: nonBoolean,
   date: notADate,
-} satisfies Record<FieldType, fc.Arbitrary<unknown>>;
+} satisfies Record<ColumnFieldType, fc.Arbitrary<unknown>>;
 
 const anyValue = fc.oneof(
   fc.constant(null),
-  ...fieldType.options.map((type) => validValue[type]),
-  ...fieldType.options.map((type) => invalidValue[type]),
+  ...columnFieldType.options.map((type) => validValue[type]),
+  ...columnFieldType.options.map((type) => invalidValue[type]),
 );
 
-type Field = { name: string; fieldType: FieldType };
+type Field = { name: string; fieldType: ColumnFieldType };
 
 type Origin =
   { kind: "created" } | { kind: "added" } | { kind: "renamed"; from: string } | { kind: "deleted" };
@@ -61,7 +61,7 @@ const plannedFields = fc
   .uniqueArray(
     fc.record({
       name: validName,
-      fieldType: fc.constantFrom(...fieldType.options),
+      fieldType: fc.constantFrom(...columnFieldType.options),
       kind: fc.constantFrom("created", "added", "renamed", "deleted"),
       from: validName,
     }),
@@ -126,7 +126,7 @@ const describedFields = (doc: Document, tableId: TableId) => {
   return described.fields;
 };
 
-const byName = (fields: readonly Field[]) =>
+const byName = (fields: readonly { name: string; fieldType: string }[]) =>
   fields
     .map(({ name, fieldType }) => ({ name, fieldType }))
     .toSorted((a, b) => a.name.localeCompare(b.name));

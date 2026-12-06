@@ -70,6 +70,57 @@ describe("end-to-end types", () => {
     }
   });
 
+  test("a Link Value is a list of RecordIds on write and on read", () => {
+    withNotes((notes, doc) => {
+      const [described] = doc.schema().tables;
+      if (described === undefined) throw new Error("the notes Table is described");
+      const note = notes.apply({ type: "createRecord", values: {} }).result.recordId;
+      const { result } = doc.apply({
+        type: "createTable",
+        name: "tasks",
+        label: "Tasks",
+        fields: [{ name: "notes", label: "Notes", fieldType: "link", targetTableId: described.id }],
+      });
+      const tasks = doc.table(result.tableId);
+
+      const created = tasks.apply({ type: "createRecord", values: { notes: [note] } });
+      tasks.apply({ type: "createRecord", values: { notes: null } });
+      expectTypeOf(tasks.read(created.result.recordId)).toEqualTypeOf<{
+        id: RecordId;
+        version: Version;
+        notes: RecordId[];
+      }>();
+      expectTypeOf(tasks.recordSchema().shape.notes.parse(null)).toEqualTypeOf<RecordId[]>();
+      expectTypeOf(
+        doc.apply({
+          type: "addField",
+          tableId: result.tableId,
+          name: "parent",
+          label: "Parent",
+          fieldType: "link",
+          targetTableId: result.tableId,
+        }).result,
+      ).toEqualTypeOf<{ fieldId: FieldId }>();
+
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a RecordId
+        tasks.apply({ type: "createRecord", values: { notes: [1] } });
+        // @ts-expect-error a Link Value is a list, not a single id
+        tasks.apply({ type: "createRecord", values: { notes: note } });
+        const untargeted = { name: "notes", label: "Notes", fieldType: "link" } as const;
+        // @ts-expect-error a Link Field requires its targetTableId
+        doc.apply({ type: "createTable", name: "other", label: "Other", fields: [untargeted] });
+        const link = { ...untargeted, type: "addField", tableId: described.id } as const;
+        // @ts-expect-error a Link Field requires its targetTableId
+        doc.apply(link);
+        // @ts-expect-error a plain number is not a TableId
+        doc.apply({ ...link, targetTableId: 1 });
+        // @ts-expect-error only a Link Field has a targetTableId
+        doc.apply({ ...link, fieldType: "text", targetTableId: described.id });
+      });
+    });
+  });
+
   test("ids and Names are branded; a plain value must be parsed first", () => {
     withNotes((table, doc) => {
       compileOnly(() => {
@@ -95,7 +146,7 @@ describe("end-to-end types", () => {
       const record = doc.table(described.id).read(result.recordId);
       expectTypeOf(record.id).toEqualTypeOf<RecordId>();
       expectTypeOf(record["anything"]).toEqualTypeOf<
-        string | number | boolean | null | undefined
+        string | number | boolean | RecordId[] | null | undefined
       >();
     });
   });

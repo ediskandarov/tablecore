@@ -1,17 +1,28 @@
 import { z } from "zod";
 
-import { fieldType } from "./fieldValue.ts";
+import { columnFieldType } from "./fieldValue.ts";
 import { type FieldId, fieldId, recordId, type Seq, seq, tableId } from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
 import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
 import { type Revision, revision } from "./revision.ts";
 import { type Version, version } from "./version.ts";
 
-type InputWith<S extends z.ZodType, T extends object> = Omit<z.input<S>, keyof T> & Readonly<T>;
+type With<I, T extends object> = I extends unknown
+  ? Omit<I, keyof T & keyof I> & Readonly<Pick<T, keyof T & keyof I>>
+  : never;
 
-export const field = z.strictObject({ name, label, fieldType });
+type InputWith<S extends z.ZodType, T extends object> = With<z.input<S>, T>;
 
-export type FieldInput = z.input<typeof field>;
+const columnField = { name, label, fieldType: columnFieldType };
+
+const linkField = { name, label, fieldType: z.literal("link"), targetTableId: tableId };
+
+export const field = z.discriminatedUnion("fieldType", [
+  z.strictObject(columnField),
+  z.strictObject(linkField),
+]);
+
+export type FieldInput = InputWith<typeof field, { targetTableId: TableId }>;
 
 const uniqueNames = (fields: readonly { name: string }[], ctx: z.RefinementCtx) => {
   const seen = new Set<string>();
@@ -42,15 +53,17 @@ export type CreateTableResult<F extends FieldShapes = FieldShapes> = Omit<
   "tableId"
 > & { tableId: TableId<F> };
 
-export const addField = z.strictObject({
-  type: z.literal("addField"),
-  tableId,
-  name,
-  label,
-  fieldType,
-});
+const addingField = { type: z.literal("addField"), tableId };
 
-export type AddFieldInput = InputWith<typeof addField, { tableId: TableId }>;
+export const addField = z.discriminatedUnion("fieldType", [
+  z.strictObject({ ...addingField, ...columnField }),
+  z.strictObject({ ...addingField, ...linkField }),
+]);
+
+export type AddFieldInput = InputWith<
+  typeof addField,
+  { tableId: TableId; targetTableId: TableId }
+>;
 
 export const addFieldResult = z.strictObject({ fieldId });
 

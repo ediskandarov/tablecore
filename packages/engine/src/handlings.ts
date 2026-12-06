@@ -12,7 +12,14 @@ import {
 } from "./actions.ts";
 import type { Entry } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
-import { findTable } from "./metadata.ts";
+import {
+  goneTargetConflict,
+  holdingRecordConflict,
+  linkedTableConflict,
+  restoredLinksConflict,
+  restoredTableConflict,
+} from "./linkConflicts.ts";
+import { findDeletedField, findDeletedTable, findTable } from "./metadata.ts";
 import {
   deleteRow,
   findVersion,
@@ -92,7 +99,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId }) => touched.table(tableId),
     covers: true,
     requirements: none,
-    conflict: (undoing, { tableId }) => containerConflict(undoing, tableId),
+    conflict: (undoing, { tableId }) =>
+      linkedTableConflict(undoing, tableId) ?? containerConflict(undoing, tableId),
     run: (db, undoSeq, { tableId }) => deleteTable(db, undoSeq, tableId).change.inverse,
   },
   restoreTable: {
@@ -100,7 +108,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId, name }) => touched.table(tableId, name),
     covers: false,
     requirements: none,
-    conflict: noConflict,
+    conflict: (undoing, { tableId }) =>
+      restoredTableConflict(undoing, findDeletedTable(undoing.db, tableId)),
     run: (db, _, { tableId }) => restoreTable(db, tableId).change.inverse,
   },
   renameTable: {
@@ -124,7 +133,8 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId, fieldId, name }) => touched.field(tableId, fieldId, name),
     covers: false,
     requirements: itsTable,
-    conflict: noConflict,
+    conflict: (undoing, { tableId, fieldId }) =>
+      restoredLinksConflict(undoing, tableId, [findDeletedField(undoing.db, tableId, fieldId)]),
     run: (db, _, { tableId, fieldId }) => restoreField(db, tableId, fieldId).change.inverse,
   },
   renameField: {
@@ -142,7 +152,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
       { kind: "table", tableId },
       ...values.map(([fieldId]): Requirement => ({ kind: "field", tableId, fieldId })),
     ],
-    conflict: (undoing, action) => recordConflict(undoing, action, action.expectedVersion),
+    conflict: (undoing, action) =>
+      recordConflict(undoing, action, action.expectedVersion) ??
+      goneTargetConflict(undoing, action, action.values),
     run: (db, _, action) => {
       const table = findTable(db, action.tableId);
       const values = replaceValues(db, table, action.recordId, action.values);
@@ -159,7 +171,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     kind: "record",
     record: itsRecord,
     requirements: itsTable,
-    conflict: (undoing, action) => recordConflict(undoing, action, action.expectedVersion),
+    conflict: (undoing, action) =>
+      recordConflict(undoing, action, action.expectedVersion) ??
+      holdingRecordConflict(undoing, action),
     run: (db, _, { tableId, recordId }) => ({
       type: "insertRecord",
       tableId,
@@ -171,7 +185,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     kind: "record",
     record: itsRecord,
     requirements: itsTable,
-    conflict: (undoing, action) => recordConflict(undoing, action, undefined),
+    conflict: (undoing, action) =>
+      recordConflict(undoing, action, undefined) ??
+      goneTargetConflict(undoing, action, action.values),
     run: (db, _, { tableId, recordId, version, values }) => {
       insertRow(db, findTable(db, tableId), recordId, version, values);
       return { type: "deleteRecord", tableId, recordId, expectedVersion: version };

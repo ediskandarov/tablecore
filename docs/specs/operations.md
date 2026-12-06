@@ -44,14 +44,16 @@ Type shape, trimmed to the decisions:
 
 ```ts
 // @tablecore/schema: every type below is z.input or z.output of these schemas
-fieldType: z.ZodEnum<["text", "number", "checkbox", "date"]>
-fieldValue: { [T in FieldType]: z.ZodType }   // normalize_T, see Guarantee 1
+fieldType: z.ZodEnum<["text", "number", "checkbox", "date", "link"]>
+columnFieldType: z.ZodEnum<["text", "number", "checkbox", "date"]>  // Field types stored in a Column
+fieldValue: { [T in FieldType]: z.ZodType }   // normalize_T, see Guarantee 1; link: RecordId[] without duplicates
+recordValue: { [T in FieldType]: z.ZodType }  // a Value or null in a Record; link: null reads as []
 name: z.ZodType<Name>                          // branded
 label: z.ZodType<string>
 tableId, fieldId, recordId: z.ZodType<TableId | FieldId | RecordId>  // branded; parse a plain number
 schemaOperation: z.ZodDiscriminatedUnion       // by "type"
 recordOperation: z.ZodDiscriminatedUnion       // by "type"
-documentSchema, tableMetadata, fieldMetadata   // what schema() returns
+documentSchema, tableMetadata, fieldMetadata   // what schema() returns; a link Field also has targetTableId
 recordSchemaOf(fields): RecordSchema<F>        // the same Record schema on client and engine
 
 // @tablecore/engine
@@ -68,27 +70,37 @@ Document
 
 Table<F>
   apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): { seq; result }
-  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; version: Version; [name]: Value | null }
+  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; version: Version; [name]: Value | null }; a link reads as RecordId[]
   recordSchema(): RecordSchema<F>              // strict; writes use .omit({ id: true }).partial()
 ```
 
 Each Operation has its own `apply` overload, so the compiler checks Field Names and Value types against the Table's Fields. The engine still validates every Operation at runtime.
 
-| Operation      | Through                    | Shape                                                               | `result`              |
-| -------------- | -------------------------- | ------------------------------------------------------------------- | --------------------- |
-| `createTable`  | `doc.apply`                | `name`, `label`, `fields: { name, label, fieldType }[]`             | `tableId`, `fieldIds` |
-| `renameTable`  | `doc.apply`                | `tableId`, `name?`, `label?`                                        |                       |
-| `deleteTable`  | `doc.apply`                | `tableId`                                                           |                       |
-| `addField`     | `doc.apply`                | `tableId`, `name`, `label`, `fieldType`                             | `fieldId`             |
-| `renameField`  | `doc.apply`                | `fieldId`, `name?`, `label?`                                        |                       |
-| `deleteField`  | `doc.apply`                | `fieldId`                                                           |                       |
-| `createRecord` | `table.apply`              | `values` (missing Fields have no Value)                             | `recordId`, `version` |
-| `updateRecord` | `table.apply`              | `recordId`, `expectedVersion`, `values` (missing Fields unchanged)  | `version`             |
-| `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table | tuple of results      |
-| `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                      |                       |
+| Operation      | Through                    | Shape                                                                   | `result`              |
+| -------------- | -------------------------- | ----------------------------------------------------------------------- | --------------------- |
+| `createTable`  | `doc.apply`                | `name`, `label`, `fields: { name, label, fieldType, targetTableId? }[]` | `tableId`, `fieldIds` |
+| `renameTable`  | `doc.apply`                | `tableId`, `name?`, `label?`                                            |                       |
+| `deleteTable`  | `doc.apply`                | `tableId`                                                               |                       |
+| `addField`     | `doc.apply`                | `tableId`, `name`, `label`, `fieldType`, `targetTableId?`               | `fieldId`             |
+| `renameField`  | `doc.apply`                | `fieldId`, `name?`, `label?`                                            |                       |
+| `deleteField`  | `doc.apply`                | `fieldId`                                                               |                       |
+| `createRecord` | `table.apply`              | `values` (missing Fields have no Value)                                 | `recordId`, `version` |
+| `updateRecord` | `table.apply`              | `recordId`, `expectedVersion`, `values` (missing Fields unchanged)      | `version`             |
+| `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table     | tuple of results      |
+| `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                          |                       |
 
 - An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; both are distinct from validation errors.
 - Changing a Field's type is not an Operation yet.
+- A **Link Field** has `fieldType: "link"` and a `targetTableId`, the id of a live Table, which only a Link Field has and which never changes. `createTable` may hold a Link Field only to a Table that already exists; a Link of a Table to itself is added with `addField`. A missing target is rejected with an `UnknownIdError` at `["targetTableId"]`, or `["fields", i, "targetTableId"]` in `createTable`.
+- A **Link Value** is an array of `recordId`s of the target Table, written and read in the same order. `createRecord` writes the list and `updateRecord` replaces it whole. Duplicates are rejected with a `ZodError` at the duplicate; `null` clears the list, and a Link with no Records reads as `[]`. A `recordId` that is not a live Record of the target Table is rejected with an `UnknownIdError` at `["values", <Field Name>, <index>]`. Writing a Link changes the Version of the Record that holds it, and nothing else.
+- A Link Field has no Column: its Links live in a link table named by its `fieldId` (ADR 0007), so renaming a Table or a Field leaves them in place.
+- `deleteTable` of a Table that live Link Fields of other Tables point at is rejected with a `ZodError` at `["tableId"]` whose message names those Fields as `<Table Name>.<Field Name>`; the Document is unchanged. A Link of a Table to itself does not block deleting it. Deleting the Link Fields first, in the same schema batch if wanted, lets the Table go.
+- Deleting a Link Field, or a Table that holds one, keeps its Links; undo brings them back exactly. Links of a deleted Link Field block nothing until that undo.
+- An undo that would leave a Link pointing at nothing is refused with a `ConflictError` of reason `undo`, naming the `seq` of the later entry in the way and what it touched; the Document is unchanged:
+  - undo of `createRecord` of a Record that a live Link Field points at: the entry that last wrote that Link, touching the Record that holds it;
+  - undo that would write back a Link to a Record that is gone: the entry that removed the Record, touching it;
+  - undo of `deleteField` of a Link Field, or of `deleteTable` of a Table holding one: when its target Table is not live, the entry that deleted that Table, touching it; when a Record it points at is gone, the entry that removed the Record, touching it;
+  - undo of `createTable`, or of the undo that restored a Table, while live Link Fields of other Tables point at that Table: the entry that made those Link Fields live, touching them.
 - A rename of a Name is an `ALTER TABLE … RENAME` in the same transaction as the Metadata change.
 - Delete is soft: the Table or Column is renamed to an engine name starting with `_`, freeing its Name, and disappears from `schema()` and `recordSchema()`.
 
@@ -103,6 +115,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 ### Invariants reported by `checkInvariants()`
 
 - Every Column holds a single SQLite storage class plus `NULL`.
+- Every Link Field, live or soft-deleted, has its link table with exactly the expected Columns; no other link table exists; every Link of a live Link Field points from an existing Record of its Table to an existing Record of its live target Table, with no duplicates.
 - Every soft-deleted Table or Field was soft-deleted by an entry still in the Journal.
 - `seq` strictly increases.
 - Across the Journal, the Revision grows by exactly 1 on each schema Operation and stays the same on each Record Operation; the Document's Revision equals the last entry's, or is not below it when the Journal is empty.

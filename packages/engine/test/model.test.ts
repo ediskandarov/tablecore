@@ -9,6 +9,8 @@ import {
 } from "@tablecore/engine";
 import {
   addFieldResult,
+  type ColumnFieldType,
+  columnFieldType,
   createRecordResult,
   createTableResult,
   type DocumentSchema,
@@ -31,9 +33,12 @@ import { z, ZodError } from "zod";
 
 import { rejectionOf, untyped, withTempFile } from "./support.ts";
 
-type Value = string | number | boolean;
+type Value = string | number | boolean | RecordId[];
 type Values = [FieldId, Value | null][];
-type FieldModel = { id: FieldId; name: string; label: string; fieldType: FieldType };
+type FieldSpec = { name: string; label: string } & (
+  { fieldType: ColumnFieldType } | { fieldType: "link"; targetTableId: TableId }
+);
+type FieldModel = { id: FieldId } & FieldSpec;
 type Deleted<T> = T & { deletedSeq: number };
 type RecordModel = { id: RecordId; version: number; values: Map<FieldId, Value | null> };
 type TableModel = {
@@ -62,6 +67,7 @@ type Inverse =
   | { do: "deleteRecord"; tableId: TableId; recordId: RecordId; expectedVersion: number }
   | { do: "insertRecord"; tableId: TableId; recordId: RecordId; version: number; values: Values };
 type Effect = { inverse: Inverse; touches: Touch[] };
+type Scope = { tables: TableModel[]; table: TableModel };
 type Entry = {
   seq: number;
   undoes?: number;
@@ -88,8 +94,8 @@ type Real = {
 };
 
 type Rejection =
-  | { by: "zod"; paths: PropertyKey[][] }
-  | { by: "unknownId"; kind?: "seq" }
+  | { by: "zod"; paths: PropertyKey[][]; naming?: string[] }
+  | { by: "unknownId"; kind?: "seq"; path?: PropertyKey[] }
   | { by: "conflict"; seq: number; touched: Touch[] }
   | { by: "revision"; revision: number }
   | { by: "version"; recordId: number; version: number };
@@ -114,6 +120,7 @@ const labelArb = fc.oneof(
   { arbitrary: tagged(true, "A", " Label ", "\u{1f600}"), weight: 6 },
   { arbitrary: tagged(false, "", " ", "a\nb"), weight: 1 },
 );
+const columnFieldTypeArb = fc.constantFrom(...columnFieldType.options);
 const fieldTypeArb = fc.constantFrom(...fieldType.options);
 const targetArb = fc.option(fc.nat(), { freq: 6 });
 const renamedArb = <T>(arb: fc.Arbitrary<T>) => fc.option(arb, { freq: 2 });
@@ -127,6 +134,7 @@ const unknownId = 999_999;
 
 const zod = (...paths: PropertyKey[][]): Rejection => ({ by: "zod", paths });
 const unknown: Rejection = { by: "unknownId" };
+const unknownAt = (...path: PropertyKey[]): Rejection => ({ by: "unknownId", path });
 const accepted = (commit: Commit, placeholder: Placeholder = () => ({})): Outcome => ({
   by: "none",
   placeholder,
@@ -175,7 +183,10 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
   }
   if (rejection.by === "unknownId") {
     expect(error).toBeInstanceOf(UnknownIdError);
-    expect(error instanceof UnknownIdError && error.path).toEqual(prefix);
+    expect(error instanceof UnknownIdError && error.path).toEqual([
+      ...prefix,
+      ...(rejection.path ?? []),
+    ]);
     if (rejection.kind !== undefined) expect(error).toHaveProperty("kind", rejection.kind);
     return;
   }
@@ -184,6 +195,8 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
   expect([...new Set(sortedPaths(error.issues.map(({ path }) => path)))]).toEqual(
     sortedPaths(rejection.paths.map((path) => [...prefix, ...path])),
   );
+  const messages = error.issues.map(({ message }) => message).join("\n");
+  for (const named of rejection.naming ?? []) expect(messages).toContain(named);
 };
 
 const batchOf = (operations: unknown[]) => ({ type: "batch", operations });
@@ -288,6 +301,30 @@ const touches = {
 const pick = <T>(items: T[], target: number | null) =>
   target === null ? undefined : items[target % Math.max(items.length, 1)];
 
+const noValue = (field: FieldSpec): Value | null => (field.fieldType === "link" ? [] : null);
+
+type LinkFieldModel = FieldModel & { fieldType: "link" };
+type Holding = { table: TableModel; field: LinkFieldModel };
+
+const isLinkModel = (field: FieldModel): field is LinkFieldModel => field.fieldType === "link";
+
+const liveLinkFields = (model: Model): Holding[] =>
+  model.tables
+    .flatMap((table) => table.fields.filter(isLinkModel).map((field) => ({ table, field })))
+    .toSorted((a, b) => a.field.id - b.field.id);
+
+const linkFieldsInto = (model: Model, tableId: TableId) =>
+  liveLinkFields(model).filter(
+    ({ table, field }) => field.targetTableId === tableId && table.id !== tableId,
+  );
+
+const linkTargetId = (targets: Model, target: number | null) =>
+  pick(targets.tables, target)?.id ?? unknownTableId(targets);
+
+type FieldArg =
+  | { name: string; label: string; fieldType: ColumnFieldType }
+  | { name: string; label: string; fieldType: "link"; target: number | null };
+
 const lookupTable = (model: Model, targets: Model, target: number | null) => {
   const id = pick(targets.tables, target)?.id ?? unknownTableId(targets);
   return { id, table: model.tables.find((table) => table.id === id) };
@@ -321,15 +358,25 @@ class CreateTable implements Step<Model> {
   constructor(
     readonly name: Tagged,
     readonly label: Tagged,
-    readonly fields: { name: string; label: string; fieldType: FieldType }[],
+    readonly fields: FieldArg[],
   ) {}
 
-  plan(model: Model): Plan {
+  plan(model: Model, targets: Model): Plan {
     const op = { type: "createTable", name: this.name.value, label: this.label.value };
-    const planOf = (outcome: Outcome) => ({ op: { ...op, fields: this.fields }, outcome });
+    const fields = this.fields.map(({ name, label, ...type }): FieldSpec =>
+      type.fieldType === "link"
+        ? { name, label, fieldType: "link", targetTableId: linkTargetId(targets, type.target) }
+        : { name, label, fieldType: type.fieldType },
+    );
+    const planOf = (outcome: Outcome) => ({ op: { ...op, fields }, outcome });
     const invalid = invalidPaths({ name: this.name, label: this.label });
     if (invalid.length > 0) return planOf(zod(...invalid));
     if (model.tables.some(({ name }) => name === op.name)) return planOf(zod(["name"]));
+    const missing = fields.findIndex(
+      (field) =>
+        field.fieldType === "link" && !model.tables.some(({ id }) => id === field.targetTableId),
+    );
+    if (missing !== -1) return planOf(unknownAt("fields", missing, "targetTableId"));
     return planOf(
       accepted(
         (applied) => {
@@ -338,7 +385,7 @@ class CreateTable implements Step<Model> {
             id: result.tableId,
             name: op.name,
             label: op.label,
-            fields: this.fields.map((field, i) => {
+            fields: fields.map((field, i): FieldModel => {
               const id = result.fieldIds[i];
               if (id === undefined) throw new Error("createTable returns one FieldId per Field");
               return { id, ...field };
@@ -370,36 +417,38 @@ class AddField implements Step<Model> {
     readonly name: Tagged,
     readonly label: Tagged,
     readonly fieldType: FieldType,
+    readonly linkTarget: number | null,
   ) {}
 
   plan(model: Model, targets: Model): Plan {
     const { id, table } = lookupTable(model, targets, this.target);
-    const op = {
-      type: "addField",
-      tableId: id,
-      name: this.name.value,
-      label: this.label.value,
-      fieldType: this.fieldType,
-    };
+    const name = this.name.value;
+    const label = this.label.value;
+    const field: FieldSpec =
+      this.fieldType === "link"
+        ? { name, label, fieldType: "link", targetTableId: linkTargetId(targets, this.linkTarget) }
+        : { name, label, fieldType: this.fieldType };
+    const op = { type: "addField", tableId: id, ...field };
     const invalid = invalidPaths({ name: this.name, label: this.label });
     if (invalid.length > 0) return { op, outcome: zod(...invalid) };
     if (table === undefined) return { op, outcome: unknown };
-    if (table.fields.some(({ name }) => name === op.name)) return { op, outcome: zod(["name"]) };
+    if (table.fields.some((other) => other.name === name)) return { op, outcome: zod(["name"]) };
+    if (
+      field.fieldType === "link" &&
+      !model.tables.some((other) => other.id === field.targetTableId)
+    ) {
+      return { op, outcome: unknownAt("targetTableId") };
+    }
     return {
       op,
       outcome: accepted(
         (applied) => {
           const { fieldId } = addFieldResult.parse(applied);
-          table.fields.push({
-            id: fieldId,
-            name: op.name,
-            label: op.label,
-            fieldType: op.fieldType,
-          });
-          for (const record of table.records) record.values.set(fieldId, null);
+          table.fields.push({ id: fieldId, ...field });
+          for (const record of table.records) record.values.set(fieldId, noValue(field));
           return {
             inverse: { do: "deleteField", tableId: table.id, fieldId },
-            touches: touches.field(table.id, fieldId, op.name),
+            touches: touches.field(table.id, fieldId, name),
           };
         },
         (placeholderId) => ({ fieldId: placeholderId() }),
@@ -408,7 +457,7 @@ class AddField implements Step<Model> {
   }
 
   toString() {
-    return `addField(${JSON.stringify([this.target, this.name, this.label, this.fieldType])})`;
+    return `addField(${JSON.stringify([this.target, this.name, this.label, this.fieldType, this.linkTarget])})`;
   }
 }
 
@@ -500,6 +549,11 @@ class DeleteTable implements Step<Model> {
     const { id, table } = lookupTable(model, targets, this.target);
     const op = { type: "deleteTable", tableId: id };
     if (table === undefined) return { op, outcome: unknown };
+    const holdings = linkFieldsInto(model, table.id);
+    if (holdings.length > 0) {
+      const naming = holdings.map(({ table, field }) => `${table.name}.${field.name}`);
+      return { op, outcome: { by: "zod", paths: [["tableId"]], naming } };
+    }
     return {
       op,
       outcome: accepted(() => {
@@ -547,7 +601,8 @@ class DeleteField implements Step<Model> {
 }
 
 type ValueCandidate = { input: unknown } & (
-  { accepted: true; stored: Value | null } | { accepted: false }
+  | { accepted: true; stored: Value | null }
+  | { accepted: false; at?: PropertyKey[]; unknownAt?: number }
 );
 
 const valid = (input: Value | null, stored: Value | null = input): ValueCandidate => ({
@@ -556,8 +611,21 @@ const valid = (input: Value | null, stored: Value | null = input): ValueCandidat
   stored,
 });
 const invalid = (input: unknown): ValueCandidate => ({ input, accepted: false });
+const invalidAt = (input: unknown, ...at: PropertyKey[]): ValueCandidate => ({
+  input,
+  accepted: false,
+  at,
+});
+const unknownLink = (input: RecordId[], at: number): ValueCandidate => ({
+  input,
+  accepted: false,
+  unknownAt: at,
+});
 
-const valueCandidates: Record<FieldType, { valid: ValueCandidate[]; invalid: ValueCandidate[] }> = {
+const valueCandidates: Record<
+  ColumnFieldType,
+  { valid: ValueCandidate[]; invalid: ValueCandidate[] }
+> = {
   text: {
     valid: [null, "", "a", " A ", "\u{1f600}", "é"].map((value) => valid(value)),
     invalid: ["\ud800", 1, true].map(invalid),
@@ -581,18 +649,53 @@ const valueCandidates: Record<FieldType, { valid: ValueCandidate[]; invalid: Val
   },
 };
 
+const linkCandidates = (records: RecordId[]) => {
+  const [first, second] = records;
+  const missing = recordId.parse(unknownId);
+  return {
+    valid: [
+      valid(null, []),
+      valid([]),
+      ...(first === undefined ? [] : [valid([first])]),
+      ...(second === undefined || first === undefined ? [] : [valid([second, first])]),
+      ...(records.length > 2 ? [valid(records.toReversed())] : []),
+    ],
+    invalid: [
+      invalid("1"),
+      invalid(first ?? 1),
+      invalidAt([first ?? 1, first ?? 1], 1),
+      invalidAt([0], 0),
+      unknownLink([missing], 0),
+      ...(first === undefined ? [] : [unknownLink([first, missing], 1)]),
+    ],
+  };
+};
+
+const candidatesOf = (field: FieldModel, targets: Scope) =>
+  field.fieldType === "link"
+    ? linkCandidates(
+        targets.tables.find(({ id }) => id === field.targetTableId)?.records.map(({ id }) => id) ??
+          [],
+      )
+    : valueCandidates[field.fieldType];
+
 type ValueChoice = { field: number; valid: boolean; candidate: number };
 type Stated = "current" | "missing" | -2 | -1 | 1 | 2;
 
 const unknownNameOf = (table: TableModel) =>
   ["a", "b", "c"].find((name) => !table.fields.some((field) => field.name === name)) ?? "id";
 
-const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean) => {
+const valuesOf = (
+  { table }: Scope,
+  targets: Scope,
+  choices: ValueChoice[],
+  unknownKey: boolean,
+) => {
   const written = new Map<string, { field: FieldModel; candidate: ValueCandidate }>();
   for (const choice of choices) {
     const field = pick(table.fields, choice.field);
     if (field === undefined) continue;
-    const { valid, invalid } = valueCandidates[field.fieldType];
+    const { valid, invalid } = candidatesOf(field, targets);
     const candidate = pick(choice.valid ? valid : invalid, choice.candidate);
     if (candidate !== undefined) written.set(field.name, { field, candidate });
   }
@@ -600,7 +703,9 @@ const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean
   const extra = unknownKey ? { [unknownNameOf(table)]: 1 } : {};
   const paths = [
     ...entries.flatMap(({ field, candidate }) =>
-      candidate.accepted ? [] : [["values", field.name]],
+      candidate.accepted || candidate.unknownAt !== undefined
+        ? []
+        : [["values", field.name, ...(candidate.at ?? [])]],
     ),
     ...(unknownKey ? [["values"]] : []),
   ];
@@ -611,6 +716,13 @@ const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean
     },
     invalid: paths,
     rejection: paths.length > 0 ? zod(...paths) : undefined,
+    missing: entries
+      .toSorted((a, b) => table.fields.indexOf(a.field) - table.fields.indexOf(b.field))
+      .flatMap(({ field, candidate }) =>
+        !candidate.accepted && candidate.unknownAt !== undefined
+          ? [unknownAt("values", field.name, candidate.unknownAt)]
+          : [],
+      )[0],
     written: entries.map(({ field }) => field.id).toSorted((a, b) => a - b),
     write: (record: RecordModel) => {
       for (const { field, candidate } of entries) {
@@ -620,16 +732,23 @@ const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean
   };
 };
 
-class CreateRecord implements Step<TableModel> {
+class CreateRecord implements Step<Scope> {
   constructor(
     readonly choices: ValueChoice[],
     readonly unknownKey: boolean,
   ) {}
 
-  plan(table: TableModel): Plan {
-    const { values, rejection, write } = valuesOf(table, this.choices, this.unknownKey);
+  plan(scope: Scope, targets: Scope): Plan {
+    const { table } = scope;
+    const { values, rejection, missing, write } = valuesOf(
+      scope,
+      targets,
+      this.choices,
+      this.unknownKey,
+    );
     const op = { type: "createRecord", values };
     if (rejection !== undefined) return { op, outcome: rejection };
+    if (missing !== undefined) return { op, outcome: missing };
     return {
       op,
       outcome: accepted(
@@ -639,7 +758,7 @@ class CreateRecord implements Step<TableModel> {
           const record: RecordModel = {
             id: recordId,
             version: seq,
-            values: new Map(table.fields.map(({ id }) => [id, null])),
+            values: new Map(table.fields.map((field) => [field.id, noValue(field)])),
           };
           write(record);
           table.records.push(record);
@@ -669,7 +788,7 @@ const statedVersion = (stated: Stated, before: number) => {
   return before + stated > 0 ? before + stated : before - stated;
 };
 
-class UpdateRecord implements Step<TableModel> {
+class UpdateRecord implements Step<Scope> {
   constructor(
     readonly target: number | null,
     readonly stated: Stated,
@@ -677,12 +796,14 @@ class UpdateRecord implements Step<TableModel> {
     readonly unknownKey: boolean,
   ) {}
 
-  plan(table: TableModel, targets: TableModel): Plan {
-    const before = pick(targets.records, this.target);
+  plan(scope: Scope, targets: Scope): Plan {
+    const { table } = scope;
+    const before = pick(targets.table.records, this.target);
     const id = before?.id ?? recordId.parse(unknownId);
     const expectedVersion = statedVersion(this.stated, before?.version ?? 1);
-    const { values, invalid, rejection, written, write } = valuesOf(
-      table,
+    const { values, invalid, rejection, missing, written, write } = valuesOf(
+      scope,
+      targets,
       this.choices,
       this.unknownKey,
     );
@@ -701,6 +822,7 @@ class UpdateRecord implements Step<TableModel> {
     if (expectedVersion !== before.version) {
       return { op, outcome: { by: "version", recordId: id, version: before.version } };
     }
+    if (missing !== undefined) return { op, outcome: missing };
     return {
       op,
       outcome: accepted(
@@ -919,7 +1041,7 @@ class SchemaOperations extends Command {
 class RecordOperations extends Command {
   constructor(
     readonly target: number | null,
-    readonly steps: Step<TableModel>[],
+    readonly steps: Step<Scope>[],
     readonly mode: Mode,
     expectsRevision = false,
   ) {
@@ -930,7 +1052,8 @@ class RecordOperations extends Command {
     const table = pick(model.tables, this.target);
     if (table !== undefined) {
       const handle = untyped(handleOf(real, table.id));
-      const applied = this.mode.run(handle, table, this.steps, options, model.nextSeq);
+      const scope: Scope = { tables: model.tables, table };
+      const applied = this.mode.run(handle, scope, this.steps, options, model.nextSeq);
       return applied && { ...applied, schema: false, viaDocument: false };
     }
     const stale = [...real.handles].find(([id]) => !model.tables.some((table) => table.id === id));
@@ -947,7 +1070,8 @@ class RecordOperations extends Command {
       deletedFields: [],
       records: [],
     };
-    const ops = this.steps.map((step) => step.plan(deleted, deleted).op);
+    const scope: Scope = { tables: [], table: deleted };
+    const ops = this.steps.map((step) => step.plan(scope, scope).op);
     for (const op of this.mode.requests(ops)) {
       expectRejection(
         rejectionOf(() => untyped(handle).apply(op, options)),
@@ -1052,12 +1176,10 @@ const take = <T extends { id: number }>(items: T[], id: number) => {
   return item;
 };
 
-const fieldOf = ({ id, name, label, fieldType }: FieldModel): FieldModel => ({
-  id,
-  name,
-  label,
-  fieldType,
-});
+const fieldOf = ({ id, name, label, ...type }: Deleted<FieldModel>): FieldModel =>
+  type.fieldType === "link"
+    ? { id, name, label, fieldType: "link", targetTableId: type.targetTableId }
+    : { id, name, label, fieldType: type.fieldType };
 
 const runInverse = (model: Model, inverse: Inverse): Inverse => {
   switch (inverse.do) {
@@ -1093,7 +1215,7 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
       table.fields.push(field);
       table.fields.sort(byId);
       for (const record of table.records) {
-        if (!record.values.has(field.id)) record.values.set(field.id, null);
+        if (!record.values.has(field.id)) record.values.set(field.id, noValue(field));
       }
       return { do: "deleteField", tableId: table.id, fieldId: field.id };
     }
@@ -1132,8 +1254,8 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
     case "insertRecord": {
       const table = liveTable(model, inverse.tableId);
       const values = new Map(inverse.values);
-      for (const { id } of [...table.fields, ...table.deletedFields]) {
-        if (!values.has(id)) values.set(id, null);
+      for (const field of [...table.fields, ...table.deletedFields]) {
+        if (!values.has(field.id)) values.set(field.id, noValue(field));
       }
       table.records.push({ id: inverse.recordId, version: inverse.version, values });
       return {
@@ -1188,6 +1310,176 @@ const versionConflict = (
   return conflict(changer.seq, [recordTouch(tableId, recordId)]);
 };
 
+const blame = (later: Entry[], matches: (inverse: Inverse) => boolean) => {
+  const entry = later.find(({ inverse }) => inverse.some(matches));
+  if (entry === undefined) throw new Error("only a later entry is in the way of a Link on undo");
+  return entry.seq;
+};
+
+const isRecordOf = (inverse: Inverse, tableId: TableId, recordId: RecordId) =>
+  "recordId" in inverse && inverse.tableId === tableId && inverse.recordId === recordId;
+
+const missingIn = (model: Model, tableId: TableId, ids: readonly RecordId[]) => {
+  const target = model.tables.find(({ id }) => id === tableId);
+  return ids.find((id) => !target?.records.some((record) => record.id === id));
+};
+
+const linksOf = (record: RecordModel, field: FieldModel) => {
+  const value = record.values.get(field.id);
+  return Array.isArray(value) ? value : [];
+};
+
+const holdingRecordConflict = (
+  model: Model,
+  later: Entry[],
+  tableId: TableId,
+  recordId: RecordId,
+) => {
+  for (const { table, field } of liveLinkFields(model)) {
+    if (field.targetTableId !== tableId) continue;
+    const holdingRecord = table.records
+      .filter((record) => linksOf(record, field).includes(recordId))
+      .toSorted(byId)[0];
+    if (holdingRecord === undefined) continue;
+    const seq = blame(
+      later,
+      (inverse) =>
+        wroteLink(table.id, holdingRecord.id, field.id)(inverse) ||
+        madeLive(table.id, field)(inverse),
+    );
+    return conflict(seq, [recordTouch(table.id, holdingRecord.id)]);
+  }
+  return undefined;
+};
+
+const removedRecord = (tableId: TableId, recordId: RecordId) => (inverse: Inverse) =>
+  (inverse.do === "insertRecord" && isRecordOf(inverse, tableId, recordId)) ||
+  (inverse.do === "restoreTable" && inverse.tableId === tableId);
+
+const wroteLink = (tableId: TableId, recordId: RecordId, fieldId: FieldId) => (inverse: Inverse) =>
+  isRecordOf(inverse, tableId, recordId) &&
+  ((inverse.do === "writeValues" && inverse.values.some(([id]) => id === fieldId)) ||
+    inverse.do === "deleteRecord");
+
+const madeLive = (tableId: TableId, field: FieldModel) => (inverse: Inverse) =>
+  (inverse.do === "deleteField" && inverse.fieldId === field.id) ||
+  (inverse.do === "deleteTable" && inverse.tableId === tableId);
+
+const goneRecordConflict = (
+  later: Entry[],
+  holding: { tableId: TableId; field: LinkFieldModel },
+  holdingRecordIds: readonly RecordId[],
+  recordId: RecordId,
+) => {
+  const tableId = holding.field.targetTableId;
+  const remover = later.find(({ inverse }) => inverse.some(removedRecord(tableId, recordId)));
+  if (remover !== undefined) return conflict(remover.seq, [recordTouch(tableId, recordId)]);
+  const enabler = later.find(({ inverse }) =>
+    inverse.some(madeLive(holding.tableId, holding.field)),
+  );
+  if (enabler !== undefined) {
+    return conflict(enabler.seq, touches.field(holding.tableId, holding.field.id));
+  }
+  for (const { seq, inverse } of later) {
+    const holdingRecordId = holdingRecordIds.find((id) =>
+      inverse.some(wroteLink(holding.tableId, id, holding.field.id)),
+    );
+    if (holdingRecordId !== undefined) {
+      return conflict(seq, [recordTouch(holding.tableId, holdingRecordId)]);
+    }
+  }
+  throw new Error("only a later entry is in the way of a Link to a gone Record");
+};
+
+const goneTargetConflict = (
+  model: Model,
+  later: Entry[],
+  { tableId, recordId }: { tableId: TableId; recordId: RecordId },
+  values: Values,
+) => {
+  const written = new Map(values);
+  for (const field of liveTable(model, tableId).fields.filter(isLinkModel)) {
+    const value = written.get(field.id);
+    if (!Array.isArray(value)) continue;
+    const gone = missingIn(model, field.targetTableId, value);
+    if (gone !== undefined) return goneRecordConflict(later, { tableId, field }, [recordId], gone);
+  }
+  return undefined;
+};
+
+const restoredLinksConflict = (
+  model: Model,
+  later: Entry[],
+  { id: holdingTableId, records }: { id: TableId; records: RecordModel[] },
+  fields: FieldModel[],
+) => {
+  for (const field of fields.filter(isLinkModel)) {
+    const tableId = field.targetTableId;
+    if (!model.tables.some(({ id }) => id === tableId)) {
+      const seq = blame(
+        later,
+        (inverse) => inverse.do === "restoreTable" && inverse.tableId === tableId,
+      );
+      return conflict(seq, [{ kind: "table", tableId }]);
+    }
+    const linked = records.toSorted(byId).flatMap((record) => linksOf(record, field));
+    const gone = missingIn(model, tableId, linked);
+    if (gone !== undefined) {
+      const holdingRecordIds = records
+        .filter((record) => linksOf(record, field).includes(gone))
+        .toSorted(byId)
+        .map(({ id }) => id);
+      return goneRecordConflict(later, { tableId: holdingTableId, field }, holdingRecordIds, gone);
+    }
+  }
+  return undefined;
+};
+
+const linkedTableConflict = (model: Model, later: Entry[], tableId: TableId) => {
+  const holdings = linkFieldsInto(model, tableId);
+  if (holdings.length === 0) return undefined;
+  for (const { seq, inverse } of later) {
+    const enabled = holdings.filter(({ table, field }) => inverse.some(madeLive(table.id, field)));
+    if (enabled.length > 0) {
+      return conflict(
+        seq,
+        enabled.flatMap(({ table, field }) => touches.field(table.id, field.id)),
+      );
+    }
+  }
+  throw new Error("only a later entry makes a Link Field into the Table live");
+};
+
+const linkConflict = (model: Model, later: Entry[], inverse: Inverse): Rejection | undefined => {
+  switch (inverse.do) {
+    case "deleteTable":
+      return linkedTableConflict(model, later, inverse.tableId);
+    case "restoreTable": {
+      const table = model.deletedTables.find(({ id }) => id === inverse.tableId);
+      if (table === undefined) throw new Error(`the model has no deleted Table ${inverse.tableId}`);
+      const fields = table.fields.filter(
+        (field) => !isLinkModel(field) || field.targetTableId !== table.id,
+      );
+      return restoredLinksConflict(model, later, table, fields);
+    }
+    case "restoreField": {
+      const table = liveTable(model, inverse.tableId);
+      const field = table.deletedFields.find(({ id }) => id === inverse.fieldId);
+      if (field === undefined) throw new Error(`the model has no deleted Field ${inverse.fieldId}`);
+      return restoredLinksConflict(model, later, table, [field]);
+    }
+    case "writeValues":
+    case "insertRecord":
+      return goneTargetConflict(model, later, inverse, inverse.values);
+    case "deleteRecord":
+      return holdingRecordConflict(model, later, inverse.tableId, inverse.recordId);
+    case "renameTable":
+    case "deleteField":
+    case "renameField":
+      return undefined;
+  }
+};
+
 const planUndo = (
   model: Model,
   target: number,
@@ -1215,7 +1507,10 @@ const planUndo = (
       if (remover === undefined) throw new Error("only a later entry removes what undo needs");
       return conflict(remover.seq, [requirement]);
     }
-    const refused = versionConflict(next, target, later, inverse);
+    const refused =
+      inverse.do === "deleteTable"
+        ? (linkConflict(next, later, inverse) ?? versionConflict(next, target, later, inverse))
+        : (versionConflict(next, target, later, inverse) ?? linkConflict(next, later, inverse));
     if (refused !== undefined) return refused;
     effects.push({ inverse: runInverse(next, inverse), touches: touchesOfInverse(inverse) });
   }
@@ -1310,12 +1605,26 @@ class Prune extends Command {
   }
 }
 
+const fieldNameArb = fc.constantFrom("a", "b", "c");
+const fieldLabelArb = fc.constantFrom("A", "B");
+
 const fieldsArb = fc.uniqueArray(
-  fc.record({
-    name: fc.constantFrom("a", "b", "c"),
-    label: fc.constantFrom("A", "B"),
-    fieldType: fieldTypeArb,
-  }),
+  fc.oneof(
+    {
+      arbitrary: fc.record({
+        name: fieldNameArb,
+        label: fieldLabelArb,
+        fieldType: columnFieldTypeArb,
+      }),
+      weight: 3,
+    },
+    fc.record({
+      name: fieldNameArb,
+      label: fieldLabelArb,
+      fieldType: fc.constant("link" as const),
+      target: targetArb,
+    }),
+  ),
   { selector: ({ name }) => name, maxLength: 3 },
 );
 
@@ -1328,8 +1637,11 @@ const schemaStepArb: fc.Arbitrary<Step<Model>> = fc.oneof(
   },
   {
     arbitrary: fc
-      .tuple(targetArb, nameArb, labelArb, fieldTypeArb)
-      .map(([target, name, label, type]) => new AddField(target, name, label, type)),
+      .tuple(targetArb, nameArb, labelArb, fieldTypeArb, targetArb)
+      .map(
+        ([target, name, label, type, linkTarget]) =>
+          new AddField(target, name, label, type, linkTarget),
+      ),
     weight: 2,
   },
   fc
@@ -1355,7 +1667,7 @@ const statedArb = fc.oneof(
   { arbitrary: fc.constant<Stated>("missing"), weight: 1 },
 );
 
-const recordStepArb: fc.Arbitrary<Step<TableModel>> = fc.oneof(
+const recordStepArb: fc.Arbitrary<Step<Scope>> = fc.oneof(
   valuesArb.map(([choices, unknownKey]) => new CreateRecord(choices, unknownKey)),
   fc
     .tuple(fc.option(fc.nat(), { freq: 8 }), statedArb, valuesArb)
@@ -1381,6 +1693,11 @@ const schemaOperationArb = fc
   .tuple(schemaStepArb, expectsRevisionArb)
   .map(([step, expects]) => new SchemaOperations([step], oneByOne, expects));
 
+const undoArb = (max: number) =>
+  fc
+    .tuple(fc.option(fc.nat({ max }), { freq: 10 }), expectsRevisionArb)
+    .map(([target, expects]) => new Undo(target, false, expects));
+
 const commands = [
   schemaOperationArb,
   schemaOperationArb,
@@ -1391,14 +1708,26 @@ const commands = [
   recordOperationsArb,
   recordBatchArb,
   fc.constant(new Reopen()),
-  ...Array.from({ length: 3 }, () =>
-    fc
-      .tuple(fc.option(fc.nat({ max: 4 }), { freq: 10 }), expectsRevisionArb)
-      .map(([target, expects]) => new Undo(target, false, expects)),
-  ),
+  ...Array.from({ length: 3 }, () => undoArb(4)),
   expectsRevisionArb.map((expects) => new Undo(null, true, expects)),
   fc.constant(new Undo(null, true)),
   fc.nat({ max: 4 }).map((keepLast) => new Prune(keepLast)),
+];
+
+const schemaStepCommand = (step: fc.Arbitrary<Step<Model>>) =>
+  step.map((step) => new SchemaOperations([step], oneByOne));
+
+const linkCommands = [
+  ...Array.from({ length: 3 }, () => recordOperationsArb),
+  recordBatchArb,
+  schemaOperationArb,
+  schemaOperationArb,
+  schemaStepCommand(targetArb.map((target) => new DeleteField(target))),
+  schemaStepCommand(targetArb.map((target) => new DeleteTable(target))),
+  ...Array.from({ length: 4 }, () => undoArb(8)),
+  fc.constant(new Undo(null, true)),
+  fc.nat({ max: 8 }).map((keepLast) => new Prune(keepLast)),
+  fc.constant(new Reopen()),
 ];
 
 const seedRecord = new RecordOperations(
@@ -1406,6 +1735,20 @@ const seedRecord = new RecordOperations(
   [
     new CreateRecord(
       [0, 1, 2].map((field) => ({ field, valid: true, candidate: field + 1 })),
+      false,
+    ),
+  ],
+  oneByOne,
+);
+
+const seedLinks = new RecordOperations(
+  1,
+  [
+    new CreateRecord(
+      [
+        { field: 0, valid: true, candidate: 3 },
+        { field: 1, valid: true, candidate: 1 },
+      ],
       false,
     ),
   ],
@@ -1428,40 +1771,143 @@ const starts = {
     seedRecord,
     seedRecord,
   ],
+  "Tables with Links": [
+    new SchemaOperations(
+      [
+        new CreateTable({ value: "a", valid: true }, { value: "A", valid: true }, [
+          { name: "a", label: "A", fieldType: "text" },
+        ]),
+      ],
+      oneByOne,
+    ),
+    new SchemaOperations(
+      [new AddField(0, { value: "b", valid: true }, { value: "B", valid: true }, "link", 0)],
+      oneByOne,
+    ),
+    new SchemaOperations(
+      [
+        new CreateTable({ value: "b", valid: true }, { value: "B", valid: true }, [
+          { name: "a", label: "A", fieldType: "link", target: 0 },
+          { name: "b", label: "B", fieldType: "number" },
+        ]),
+      ],
+      oneByOne,
+    ),
+    seedRecord,
+    seedRecord,
+    seedLinks,
+    seedLinks,
+  ],
 } satisfies Record<string, Command[]>;
+
+const validName = (value: string): Tagged => ({ value, valid: true });
+const schemaStep = (step: Step<Model>) => new SchemaOperations([step], oneByOne);
+const recordStep = (table: number, step: Step<Scope>) =>
+  new RecordOperations(table, [step], oneByOne);
+const chosen = (field: number, candidate: number): ValueChoice => ({
+  field,
+  valid: true,
+  candidate,
+});
+
+const linkStarts = {
+  "Tables with Links": starts["Tables with Links"],
+  "a Link write one undo away from a Record undone since": [
+    ...starts["Tables with Links"],
+    recordStep(0, new CreateRecord([], false)),
+    recordStep(1, new UpdateRecord(0, "current", [chosen(0, 4)], false)),
+    recordStep(1, new UpdateRecord(0, "current", [chosen(0, 1)], false)),
+    new Undo(2, false),
+  ],
+  "a deleted Table holding Links to a Record undone since": [
+    ...starts["Tables with Links"],
+    schemaStep(new DeleteTable(1)),
+    new Undo(3, false),
+  ],
+  "a deleted Link Field to a Record undone since": [
+    ...starts["Tables with Links"],
+    schemaStep(new DeleteField(2)),
+    new Undo(3, false),
+  ],
+  "a deleted Link Field whose Links came back to a Record undone before": [
+    ...starts["Tables with Links"],
+    new Undo(0, false),
+    new Undo(2, false),
+    new Undo(4, false),
+    schemaStep(new DeleteField(2)),
+    new Undo(3, false),
+    new Undo(1, false),
+  ],
+  "an undo writing a Link to a Record gone before, into a Link Field made live since": [
+    ...starts["Tables with Links"],
+    new Undo(0, false),
+    new Undo(2, false),
+    new Undo(4, false),
+    schemaStep(new DeleteField(2)),
+    new Undo(3, false),
+    new Undo(1, false),
+    new Undo(0, false),
+    recordStep(0, new CreateRecord([], false)),
+    schemaStep(new DeleteField(0)),
+    new Undo(null, true),
+    new Undo(5, false),
+    new Undo(4, false),
+  ],
+  "a deleted Link Field whose target Table is deleted since": [
+    ...starts["Tables with Links"],
+    schemaStep(new DeleteField(2)),
+    schemaStep(new DeleteTable(0)),
+  ],
+  "a Link Field into a Table created since": [
+    ...starts["Tables with Links"],
+    schemaStep(new CreateTable(validName("c"), validName("C"), [])),
+    schemaStep(new AddField(1, validName("c"), validName("C"), "link", 2)),
+  ],
+} satisfies Record<string, Command[]>;
+
+const modelRun = (start: Command[], arbs: fc.Arbitrary<Command>[], numRuns?: number) =>
+  fc.assert(
+    fc.property(fc.commands(arbs, { maxCommands: 30, size: "medium" }), (commands) =>
+      withTempFile((path) => {
+        const real: Real = {
+          path,
+          doc: openDocument(path),
+          handles: new Map(),
+          known: new Set(),
+          before: new Map(),
+          current: { schema: { revision: revision.parse(0), tables: [] }, records: {} },
+        };
+        const model: Model = {
+          tables: [],
+          deletedTables: [],
+          journal: [],
+          nextSeq: 1,
+          revision: 0,
+          pruned: { seqs: [], tableIds: [], fieldIds: [] },
+        };
+        try {
+          fc.modelRun(() => ({ model, real }), [...start, ...commands]);
+        } finally {
+          real.doc.close();
+        }
+      }),
+    ),
+    numRuns === undefined ? {} : { numRuns },
+  );
+
+const invariantsHold =
+  "after every command, schema() equals the model, every invariant holds and every known Record conforms";
 
 describe("schema and Record Operations, undo and prune against a model", () => {
   test.each(Object.entries(starts))(
-    "from %s: after every command, schema() equals the model, every invariant holds and every known Record conforms",
-    (_, start) => {
-      fc.assert(
-        fc.property(fc.commands(commands, { maxCommands: 30, size: "medium" }), (commands) =>
-          withTempFile((path) => {
-            const real: Real = {
-              path,
-              doc: openDocument(path),
-              handles: new Map(),
-              known: new Set(),
-              before: new Map(),
-              current: { schema: { revision: revision.parse(0), tables: [] }, records: {} },
-            };
-            const model: Model = {
-              tables: [],
-              deletedTables: [],
-              journal: [],
-              nextSeq: 1,
-              revision: 0,
-              pruned: { seqs: [], tableIds: [], fieldIds: [] },
-            };
-            try {
-              fc.modelRun(() => ({ model, real }), [...start, ...commands]);
-            } finally {
-              real.doc.close();
-            }
-          }),
-        ),
-      );
-    },
+    `from %s: ${invariantsHold}`,
+    (_, start) => modelRun(start, commands),
+    30_000,
+  );
+
+  test.each(Object.entries(linkStarts))(
+    `from %s, mostly Link writes, deletes and undo: ${invariantsHold}`,
+    (_, start) => modelRun(start, linkCommands, 50),
     30_000,
   );
 });

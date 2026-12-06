@@ -31,7 +31,7 @@ A named, typed attribute of a **Table**, defined by an **End user** at runtime.
 _Avoid_: column, attribute, property
 
 **Field type**:
-The kind of a **Field** (text, number, checkbox, date), which fixes the **Values** it accepts and their **Normalization**.
+The kind of a **Field** (text, number, checkbox, date, link), which fixes the **Values** it accepts and their **Normalization**.
 _Avoid_: data type
 
 **Link**:
@@ -43,7 +43,7 @@ The lowercase ASCII identifier a client gives a **Table** or **Field**; it is al
 _Avoid_: alias, slug, physical name
 
 **Engine name**:
-A name in SQL that the engine gives, not the client: its own tables, the `id` and `version` **Columns**, and deleted **Tables** and **Columns**. It never equals a **Name**.
+A name in SQL that the engine gives, not the client: its own tables, the tables that hold **Links**, the `id` and `version` **Columns**, and deleted **Tables** and **Columns**. It never equals a **Name**.
 _Avoid_: internal name, system name, physical name
 
 **Label**:
