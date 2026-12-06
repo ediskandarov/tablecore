@@ -13,7 +13,7 @@ Links inside Record batches, as the spec's "Value and Normalization" defines it:
 
 ## Acceptance criteria
 
-- [ ] A property test shows a Record batch with Link writes leaves the same state as its Operations one by one, or rejects as the first failing one and changes nothing (prior art: Guarantee 3's batch tests).
-- [ ] A Link to a Record created earlier in the same batch is rejected with an `UnknownIdError` at `["operations", i, "values", <Field Name>, <index>]`.
-- [ ] `checkInvariants()` is empty after every case.
-- [ ] `bun run verify` passes.
+- [x] A property test shows a Record batch with Link writes leaves the same state as its Operations one by one, or rejects as the first failing one and changes nothing (prior art: Guarantee 3's batch tests).
+- [x] A Link to a Record created earlier in the same batch is rejected with an `UnknownIdError` at `["operations", i, "values", <Field Name>, <index>]`.
+- [x] `checkInvariants()` is empty after every case.
+- [x] `bun run verify` passes.
