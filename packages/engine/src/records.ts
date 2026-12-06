@@ -1,29 +1,35 @@
-import { type FieldMetadata, type RecordId, recordId, type TableMetadata } from "@tablecore/schema";
+import {
+  type FieldId,
+  type FieldMetadata,
+  type RecordId,
+  recordId,
+  type TableMetadata,
+} from "@tablecore/schema";
 
 import { storedValue, type StoredValues } from "./actions.ts";
 import { placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
-import type { FieldColumn } from "./metadata.ts";
+import { fieldColumnsOf } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
-const idColumn = quote("id");
+export const idColumn = quote("id");
 
 export const assertRecordExists = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
   const [row] = db.all(`SELECT 1 FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
   if (row === undefined) throw new UnknownIdError("record", recordId);
 };
 
-const fieldOf = (table: TableMetadata, fieldId: number): FieldMetadata => {
+const fieldOf = (table: TableMetadata, fieldId: FieldId): FieldMetadata => {
   const field = table.fields.find(({ id }) => id === fieldId);
   if (field === undefined) throw new UnknownIdError("field", fieldId);
   return field;
 };
 
-export const readValues = (
+const readValues = (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
-  fieldIds: readonly number[],
+  fieldIds: readonly FieldId[],
 ): StoredValues => {
   const fields = fieldIds.map((fieldId) => fieldOf(table, fieldId));
   if (fields.length === 0) return [];
@@ -35,7 +41,7 @@ export const readValues = (
   return fields.map((field) => [field.id, storedValue.parse(row[field.name])]);
 };
 
-export const writeValues = (
+const writeValues = (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
@@ -52,6 +58,22 @@ export const writeValues = (
   ]);
 };
 
+export const replaceValues = (
+  db: Sqlite,
+  table: TableMetadata,
+  recordId: RecordId,
+  values: StoredValues,
+): StoredValues => {
+  const old = readValues(
+    db,
+    table,
+    recordId,
+    values.map(([fieldId]) => fieldId),
+  );
+  writeValues(db, table, recordId, values);
+  return old;
+};
+
 export const insertRecord = (db: Sqlite, table: TableMetadata, values: StoredValues) => {
   const fields = values.map(([fieldId]) => fieldOf(table, fieldId));
   const sql =
@@ -66,12 +88,8 @@ export const insertRecord = (db: Sqlite, table: TableMetadata, values: StoredVal
   );
 };
 
-export const deleteRow = (
-  db: Sqlite,
-  table: TableMetadata,
-  columns: readonly FieldColumn[],
-  recordId: RecordId,
-): StoredValues => {
+export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId): StoredValues => {
+  const columns = fieldColumnsOf(db, table);
   const [row] = db.all(
     `SELECT ${[idColumn, ...columns.map(({ column }) => quote(column))].join(", ")} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
@@ -84,10 +102,10 @@ export const deleteRow = (
 export const insertRow = (
   db: Sqlite,
   table: TableMetadata,
-  columns: readonly FieldColumn[],
   recordId: RecordId,
   values: StoredValues,
 ) => {
+  const columns = fieldColumnsOf(db, table);
   const written = values.flatMap(([fieldId, value]) => {
     const found = columns.find(({ field }) => field.id === fieldId);
     return found === undefined ? [] : [{ ...found, value }];

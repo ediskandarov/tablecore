@@ -2,7 +2,6 @@ import { type Seq, undoResult } from "@tablecore/schema";
 
 import {
   type Action,
-  type ActionOf,
   blockedBy,
   type Requirement,
   requirementsOf,
@@ -11,8 +10,8 @@ import {
 } from "./actions.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { type Change, entriesBetween, type Entry, findEntry } from "./journal.ts";
-import { fieldColumnsOf, findTable, isFieldLive, isTableLive } from "./metadata.ts";
-import { deleteRow, insertRow, readValues, writeValues } from "./records.ts";
+import { findTable, isFieldLive, isTableLive } from "./metadata.ts";
+import { deleteRow, insertRow, replaceValues } from "./records.ts";
 import {
   deleteField,
   deleteTable,
@@ -49,21 +48,6 @@ const conflictIn = (later: Entry[], inverse: Action[]) => {
   return undefined;
 };
 
-const writeValuesBack = (db: Sqlite, action: ActionOf<"writeValues">): Action => {
-  const table = findTable(db, action.tableId);
-  const inverse: Action = {
-    ...action,
-    values: readValues(
-      db,
-      table,
-      action.recordId,
-      action.values.map(([fieldId]) => fieldId),
-    ),
-  };
-  writeValues(db, table, action.recordId, action.values);
-  return inverse;
-};
-
 const run = (db: Sqlite, seq: Seq, action: Action): Action => {
   switch (action.type) {
     case "deleteTable":
@@ -81,15 +65,18 @@ const run = (db: Sqlite, seq: Seq, action: Action): Action => {
     case "renameField":
       return renameField(db, action).change.inverse;
     case "writeValues":
-      return writeValuesBack(db, action);
+      return {
+        ...action,
+        values: replaceValues(db, findTable(db, action.tableId), action.recordId, action.values),
+      };
     case "deleteRecord": {
       const table = findTable(db, action.tableId);
-      const values = deleteRow(db, table, fieldColumnsOf(db, table), action.recordId);
+      const values = deleteRow(db, table, action.recordId);
       return { ...action, type: "insertRecord", values };
     }
     case "insertRecord": {
       const table = findTable(db, action.tableId);
-      insertRow(db, table, fieldColumnsOf(db, table), action.recordId, action.values);
+      insertRow(db, table, action.recordId, action.values);
       return { type: "deleteRecord", tableId: action.tableId, recordId: action.recordId };
     }
   }

@@ -20,13 +20,13 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
-import { type Action, storedValue, type StoredValues, touched } from "./actions.ts";
+import { storedValue, type StoredValues, touched } from "./actions.ts";
 import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
 import { type Applied, type Changed, changedOneOrBatch, journaled } from "./journal.ts";
 import { findTable } from "./metadata.ts";
-import { assertRecordExists, insertRecord, readValues, writeValues } from "./records.ts";
+import { assertRecordExists, idColumn, insertRecord, replaceValues } from "./records.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
@@ -63,8 +63,6 @@ const writtenValues = (
     return value === undefined ? [] : [[id, storedValue.parse(value)]];
   });
 
-const idColumn = quote("id");
-
 const fieldShapesOf = <F extends FieldShapes>(table: TableMetadata) =>
   table.fields as FieldShapes as F;
 
@@ -90,22 +88,11 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
       }
       case "updateRecord": {
         assertRecordExists(db, table, op.recordId);
-        const inverse: Action = {
-          type: "writeValues",
-          tableId: table.id,
-          recordId: op.recordId,
-          values: readValues(
-            db,
-            table,
-            op.recordId,
-            values.map(([fieldId]) => fieldId),
-          ),
-        };
-        writeValues(db, table, op.recordId, values);
+        const old = replaceValues(db, table, op.recordId, values);
         return {
           result: updateRecordResult.parse({}),
           change: {
-            inverse,
+            inverse: { type: "writeValues", tableId: table.id, recordId: op.recordId, values: old },
             touches: touched.values(table.id, op.recordId, values),
           },
         };

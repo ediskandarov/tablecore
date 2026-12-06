@@ -34,6 +34,7 @@ import {
   updateField,
   updateTable,
 } from "./metadata.ts";
+import { idColumn } from "./records.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 type SchemaOperationOf<T extends SchemaOperation["type"]> = Extract<SchemaOperation, { type: T }>;
@@ -46,7 +47,7 @@ const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   const tableId = insertTable(db, op);
   const fieldIds = op.fields.map((field) => insertField(db, tableId, field));
   const columns = [
-    `${quote("id")} INTEGER PRIMARY KEY AUTOINCREMENT`,
+    `${idColumn} INTEGER PRIMARY KEY AUTOINCREMENT`,
     ...op.fields.map((f) => quote(f.name)),
   ];
   db.run(`CREATE TABLE ${quote(op.name)} (${columns.join(", ")})`);

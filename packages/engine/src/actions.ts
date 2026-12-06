@@ -101,7 +101,7 @@ const keyOf = (touch: Touch) =>
 
 export const sameTouch = (a: Touch, b: Touch) => keyOf(a) === keyOf(b);
 
-const sameRecord = (a: { tableId: number; recordId: number }, b: typeof a) =>
+const sameRecord = (a: { tableId: TableId; recordId: RecordId }, b: typeof a) =>
   a.tableId === b.tableId && a.recordId === b.recordId;
 
 const overlaps = (need: Touch, touch: Touch) => {
