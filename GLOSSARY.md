@@ -62,8 +62,12 @@ _Avoid_: conversion, coercion, casting
 ### Change
 
 **Operation**:
-A single change to a **Document**, either to its schema (**Tables** and **Fields**) or to the **Records** of one Table; the only way a Document changes.
+A change to a **Document**, either to its schema (**Tables** and **Fields**) or to the **Records** of one Table; the only way a Document changes. It applies fully or not at all.
 _Avoid_: mutation, command, migration
+
+**Batch**:
+An **Operation** made of several schema Operations, or of several Record Operations of one Table, applied in order as one.
+_Avoid_: transaction, bulk
 
 **Journal**:
 The ordered list of **Operations** applied to a **Document**, holding what is needed to reverse each one; it can be pruned, which ends reversal before that point.

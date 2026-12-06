@@ -25,6 +25,20 @@ const notesDocument = () => {
   return path;
 };
 
+const fileContents = (path: string) => {
+  const raw = new Database(path, { readonly: true });
+  try {
+    return {
+      sqlSchema: raw.query("SELECT type, name, sql FROM sqlite_schema ORDER BY name").all(),
+      tables: raw.query('SELECT * FROM "_tables" ORDER BY id').all(),
+      fields: raw.query('SELECT * FROM "_fields" ORDER BY id').all(),
+      notes: raw.query('SELECT * FROM "notes" ORDER BY id').all(),
+    };
+  } finally {
+    raw.close();
+  }
+};
+
 const failsAfterPreparing = (sql: string, operation: (doc: Document) => unknown) => {
   const path = notesDocument();
   const raw = new Database(path);
@@ -33,9 +47,9 @@ const failsAfterPreparing = (sql: string, operation: (doc: Document) => unknown)
 
   const doc = openDocument(path);
   try {
-    const before = { schema: doc.schema(), violations: doc.checkInvariants() };
+    const before = { schema: doc.schema(), file: fileContents(path) };
     expect(() => operation(doc)).toThrow();
-    expect({ schema: doc.schema(), violations: doc.checkInvariants() }).toEqual(before);
+    expect({ schema: doc.schema(), file: fileContents(path) }).toEqual(before);
   } finally {
     doc.close();
   }

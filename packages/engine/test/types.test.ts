@@ -212,6 +212,8 @@ describe("end-to-end types", () => {
         const createRecord = { type: "createRecord", values: {} } as const;
         const deleteNotes = { type: "deleteTable", tableId: described.id } as const;
         const numericTitle = { type: "createRecord", values: { title: 1 } } as const;
+        // @ts-expect-error a batch holds at least one Operation
+        doc.apply({ type: "batch", operations: [] });
         // @ts-expect-error a batch holds no batch
         doc.apply({ type: "batch", operations: [nested] });
         // @ts-expect-error a schema batch holds no Record Operation

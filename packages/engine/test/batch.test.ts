@@ -3,11 +3,13 @@ import { describe, expect, test } from "bun:test";
 import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
 import { type CreateTableResult, recordId } from "@tablecore/schema";
 import fc from "fast-check";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 
 import { notesTable, untyped } from "./support.ts";
 
 const unknownId = 999;
+
+const resultOf = (applied: unknown) => z.object({ result: z.unknown() }).parse(applied).result;
 
 const pathOf = (error: unknown) => {
   if (error instanceof ZodError) return error.issues.map((issue) => issue.path);
@@ -98,7 +100,7 @@ describe("schema batch", () => {
               } else {
                 expect(batch).toEqual({
                   result: {
-                    result: oneByOne.results.map((r) => (r as { result: unknown }).result),
+                    result: oneByOne.results.map((r) => resultOf(r)),
                   },
                 });
                 expect(batchDoc.schema()).toEqual(oneByOneDoc.schema());
@@ -168,7 +170,7 @@ describe("Record batch", () => {
                 const next = batchTable.apply({ type: "createRecord", values: {} }).result.recordId;
                 expect(next).toBe(recordId.parse(3));
               } else {
-                const results = oneByOne.results.map((r) => (r as { result: unknown }).result);
+                const results = oneByOne.results.map((r) => resultOf(r));
                 expect(batch).toEqual({ result: { result: results } });
                 const created = results.flatMap((r) =>
                   typeof r === "object" && r !== null && "recordId" in r
@@ -182,6 +184,89 @@ describe("Record batch", () => {
               expect(batchDoc.checkInvariants()).toEqual([]);
               expect(oneByOneDoc.checkInvariants()).toEqual([]);
             });
+          });
+        },
+      ),
+    );
+  });
+});
+
+const validTableName = fc.stringMatching(/^[a-z][a-z0-9_]{0,10}$/).filter((n) => n !== "notes");
+
+const invalidSchemaOperation = fc.constantFrom(
+  { type: "createTable", name: "Not a Name", label: "Label", fields: [] },
+  { type: "deleteTable", tableId: unknownId },
+  { type: "createTable", name: "notes", label: "Taken", fields: [] },
+);
+
+describe("a batch with one invalid Operation after valid ones", () => {
+  test("a schema batch changes neither the schema nor any Record", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(validTableName, { minLength: 1, maxLength: 4 }),
+        fc.nat(),
+        invalidSchemaOperation,
+        (names, at, invalid) => {
+          withRecords((doc, table, recordIds) => {
+            const known = recordIds.map((id) => recordId.parse(id));
+            const before = { schema: doc.schema(), records: known.map((id) => table.read(id)) };
+            const valid = [
+              ...names.map((name) => ({ type: "createTable", name, label: "Label", fields: [] })),
+              { type: "deleteField", fieldId: 2 },
+              { type: "renameField", fieldId: 1, label: "Heading" },
+            ];
+            const index = at % (valid.length + 1);
+            const operations = [...valid.slice(0, index), invalid, ...valid.slice(index)];
+
+            const { error } = attempt(() => untyped(doc).apply({ type: "batch", operations }));
+
+            expect(
+              pathOf(error).every((path) => path[0] === "operations" && path[1] === index),
+            ).toBe(true);
+            expect({ schema: doc.schema(), records: known.map((id) => table.read(id)) }).toEqual(
+              before,
+            );
+            expect(doc.checkInvariants()).toEqual([]);
+          });
+        },
+      ),
+    );
+  });
+
+  test("a Record batch creates and changes no Record", () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.string().filter((t) => t.isWellFormed()),
+          { minLength: 1, maxLength: 5 },
+        ),
+        fc.nat(),
+        fc.constantFrom(
+          { type: "createRecord", values: { title: 1 } },
+          { type: "updateRecord", recordId: unknownId, values: {} },
+          { type: "createRecord", values: { subtitle: "x" } },
+        ),
+        (titles, at, invalid) => {
+          withRecords((doc, table, recordIds) => {
+            const known = recordIds.map((id) => recordId.parse(id));
+            const before = known.map((id) => table.read(id));
+            const valid = [
+              ...titles.map((title) => ({ type: "createRecord", values: { title } })),
+              { type: "updateRecord", recordId: 1, values: { title: "changed" } },
+            ];
+            const index = at % (valid.length + 1);
+            const operations = [...valid.slice(0, index), invalid, ...valid.slice(index)];
+
+            const { error } = attempt(() => untyped(table).apply({ type: "batch", operations }));
+
+            expect(
+              pathOf(error).every((path) => path[0] === "operations" && path[1] === index),
+            ).toBe(true);
+            expect(known.map((id) => table.read(id))).toEqual(before);
+            expect(table.apply({ type: "createRecord", values: {} }).result.recordId).toBe(
+              recordId.parse(3),
+            );
+            expect(doc.checkInvariants()).toEqual([]);
           });
         },
       ),

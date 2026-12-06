@@ -1,6 +1,5 @@
 import {
   addFieldResult,
-  batchOf,
   createTableResult,
   deleteFieldResult,
   deleteTableResult,
@@ -11,9 +10,9 @@ import {
   type SchemaOperation,
   schemaOperation,
 } from "@tablecore/schema";
-import { z } from "zod";
+import { ZodError } from "zod";
 
-import { eachAt } from "./errors.ts";
+import { applyOneOrBatch } from "./batch.ts";
 import {
   deletedColumnName,
   deletedTableName,
@@ -33,7 +32,7 @@ import { quote, type Sqlite } from "./sqlite.ts";
 type SchemaOperationOf<T extends SchemaOperation["type"]> = Extract<SchemaOperation, { type: T }>;
 
 const nameTakenError = (name: Name, owner: Parameters<typeof nameTaken>[2]) =>
-  new z.ZodError([nameTaken(["name"], name, owner)]);
+  new ZodError([nameTaken(["name"], name, owner)]);
 
 const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   if (isTableNameTaken(db, op.name)) throw nameTakenError(op.name, "Table");
@@ -93,7 +92,7 @@ const deleteField = (db: Sqlite, op: SchemaOperationOf<"deleteField">) => {
   return deleteFieldResult.parse({});
 };
 
-const run = (db: Sqlite, op: SchemaOperation) => {
+const runSchemaOperation = (db: Sqlite, op: SchemaOperation) => {
   switch (op.type) {
     case "createTable":
       return createTable(db, op);
@@ -110,17 +109,7 @@ const run = (db: Sqlite, op: SchemaOperation) => {
   }
 };
 
-const schemaRequest = z.discriminatedUnion("type", [
-  ...schemaOperation.options,
-  batchOf(z.unknown()),
-]);
-
-export const applySchemaOperation = (db: Sqlite, input: unknown) => {
-  const request = schemaRequest.parse(input);
-  return db.transaction(() => ({
-    result:
-      request.type === "batch"
-        ? eachAt(request.operations, (op) => run(db, schemaOperation.parse(op)))
-        : run(db, request),
+export const applySchemaOperation = (db: Sqlite, input: unknown) =>
+  db.transaction(() => ({
+    result: applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, op)),
   }));
-};

@@ -1,16 +1,15 @@
 import {
-  type BatchInput,
-  batchOf,
   createRecord,
   type CreateRecordInput,
   type CreateRecordResult,
   createRecordResult,
   type FieldShapes,
+  type RecordBatchInput,
+  type RecordBatchResult,
   type RecordId,
   recordId,
   type RecordOf,
   type RecordOperationInput,
-  type RecordResultOf,
   type RecordSchema,
   recordSchemaOf,
   type TableId,
@@ -23,17 +22,18 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
+import { applyOneOrBatch } from "./batch.ts";
 import { codecs, placeholderOf } from "./codecs.ts";
-import { eachAt, UnknownIdError } from "./errors.ts";
+import { UnknownIdError } from "./errors.ts";
 import { findTable } from "./metadata.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export type Table<F extends FieldShapes = FieldShapes> = {
   apply(op: CreateRecordInput<F>): { result: CreateRecordResult };
   apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
-  apply<const Ops extends readonly RecordOperationInput<F>[]>(
-    op: BatchInput<Ops>,
-  ): { result: { -readonly [K in keyof Ops]: RecordResultOf<Ops[K]> } };
+  apply<const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]]>(
+    op: RecordBatchInput<F, Ops>,
+  ): { result: RecordBatchResult<Ops> };
   read(recordId: RecordId): RecordOf<F>;
   recordSchema(): RecordSchema<F>;
 };
@@ -44,17 +44,13 @@ const recordOperationOf = ({ fields }: TableMetadata) => {
       Object.fromEntries(fields.map((f) => [f.name, codecs[f.fieldType].encode.nullable()])),
     )
     .partial();
-  const operation = z.discriminatedUnion("type", [
+  return z.discriminatedUnion("type", [
     createRecord.extend({ values }),
     updateRecord.extend({ values }),
   ]);
-  return {
-    operation,
-    request: z.discriminatedUnion("type", [...operation.options, batchOf(z.unknown())]),
-  };
 };
 
-type SingleRecordOperation = z.output<ReturnType<typeof recordOperationOf>["operation"]>;
+type TableRecordOperation = z.output<ReturnType<typeof recordOperationOf>>;
 
 const writtenFields = (table: TableMetadata, values: Record<string, SqlValue | undefined>) =>
   table.fields.flatMap(({ name, fieldType }) => {
@@ -78,7 +74,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     if (row === undefined) throw new UnknownIdError("record", recordId);
   };
 
-  const runRecord = (table: TableMetadata, op: SingleRecordOperation) => {
+  const runRecordOperation = (table: TableMetadata, op: TableRecordOperation) => {
     const sqlTable = quote(table.name);
     const written = writtenFields(table, op.values);
     const params = written.map(({ value }) => value);
@@ -111,19 +107,16 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
 
   function apply(op: CreateRecordInput<F>): { result: CreateRecordResult };
   function apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
-  function apply<const Ops extends readonly RecordOperationInput<F>[]>(
-    op: BatchInput<Ops>,
-  ): { result: { -readonly [K in keyof Ops]: RecordResultOf<Ops[K]> } };
+  function apply<
+    const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]],
+  >(op: RecordBatchInput<F, Ops>): { result: RecordBatchResult<Ops> };
   function apply(input: unknown) {
     return db.transaction(() => {
       const table = current();
-      const { operation, request } = recordOperationOf(table);
-      const parsed = request.parse(input);
       return {
-        result:
-          parsed.type === "batch"
-            ? eachAt(parsed.operations, (op) => runRecord(table, operation.parse(op)))
-            : runRecord(table, parsed),
+        result: applyOneOrBatch(input, recordOperationOf(table), (op) =>
+          runRecordOperation(table, op),
+        ),
       };
     });
   }

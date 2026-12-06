@@ -122,8 +122,6 @@ export const batchOf = <S extends z.ZodType>(operation: S) =>
     operations: z.array(operation).min(1).readonly(),
   });
 
-export const schemaBatch = batchOf(schemaOperation);
-
 export type SchemaOperationInput =
   | CreateTableInput
   | AddFieldInput
@@ -132,26 +130,34 @@ export type SchemaOperationInput =
   | DeleteTableInput
   | DeleteFieldInput;
 
+type SchemaResults = {
+  addField: AddFieldResult;
+  renameTable: RenameTableResult;
+  renameField: RenameFieldResult;
+  deleteTable: DeleteTableResult;
+  deleteField: DeleteFieldResult;
+};
+
 export type SchemaResultOf<Op> = Op extends {
   readonly type: "createTable";
   readonly fields: infer F extends FieldShapes;
 }
   ? CreateTableResult<F>
-  : Op extends { readonly type: "addField" }
-    ? AddFieldResult
-    : Op extends { readonly type: "renameTable" }
-      ? RenameTableResult
-      : Op extends { readonly type: "renameField" }
-        ? RenameFieldResult
-        : Op extends { readonly type: "deleteTable" }
-          ? DeleteTableResult
-          : Op extends { readonly type: "deleteField" }
-            ? DeleteFieldResult
-            : never;
+  : Op extends { readonly type: infer T extends keyof SchemaResults }
+    ? SchemaResults[T]
+    : never;
 
-export type BatchInput<Ops extends readonly unknown[]> = {
-  readonly type: "batch";
-  readonly operations: Ops;
+type NonEmpty<T> = readonly [T, ...T[]];
+
+export type BatchInput<Ops extends NonEmpty<unknown>> = InputWith<
+  ReturnType<typeof batchOf>,
+  { operations: Ops }
+>;
+
+export type SchemaBatchInput<Ops extends NonEmpty<SchemaOperationInput>> = BatchInput<Ops>;
+
+export type SchemaBatchResult<Ops extends readonly unknown[]> = {
+  -readonly [K in keyof Ops]: SchemaResultOf<Ops[K]>;
 };
 
 const values = z.record(name, z.unknown());
@@ -186,13 +192,23 @@ export const recordOperation = z.discriminatedUnion("type", [createRecord, updat
 
 export type RecordOperation = z.output<typeof recordOperation>;
 
-export const recordBatch = batchOf(recordOperation);
-
 export type RecordOperationInput<F extends FieldShapes = FieldShapes> =
   CreateRecordInput<F> | UpdateRecordInput<F>;
 
-export type RecordResultOf<Op> = Op extends { readonly type: "createRecord" }
-  ? CreateRecordResult
-  : Op extends { readonly type: "updateRecord" }
-    ? UpdateRecordResult
-    : never;
+type RecordResults = {
+  createRecord: CreateRecordResult;
+  updateRecord: UpdateRecordResult;
+};
+
+export type RecordResultOf<Op> = Op extends { readonly type: infer T extends keyof RecordResults }
+  ? RecordResults[T]
+  : never;
+
+export type RecordBatchInput<
+  F extends FieldShapes,
+  Ops extends NonEmpty<RecordOperationInput<F>>,
+> = BatchInput<Ops>;
+
+export type RecordBatchResult<Ops extends readonly unknown[]> = {
+  -readonly [K in keyof Ops]: RecordResultOf<Ops[K]>;
+};
