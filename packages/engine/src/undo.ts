@@ -11,8 +11,8 @@ import {
 } from "./actions.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { type Change, entriesBetween, type Entry, findEntry } from "./journal.ts";
-import { findTable, isFieldLive, isTableLive } from "./metadata.ts";
-import { readValues, writeValues } from "./records.ts";
+import { fieldColumnsOf, findTable, isFieldLive, isTableLive } from "./metadata.ts";
+import { deleteRow, insertRow, readValues, writeValues } from "./records.ts";
 import type { Sqlite } from "./sqlite.ts";
 
 const isLive = (db: Sqlite, requirement: Requirement) => {
@@ -51,8 +51,16 @@ const run = (db: Sqlite, action: Action): Action => {
   switch (action.type) {
     case "writeValues":
       return writeValuesBack(db, action);
-    case "deleteRecord":
-      throw new Error("not yet");
+    case "deleteRecord": {
+      const table = findTable(db, action.tableId);
+      const values = deleteRow(db, table, fieldColumnsOf(db, table), action.recordId);
+      return { ...action, type: "insertRecord", values };
+    }
+    case "insertRecord": {
+      const table = findTable(db, action.tableId);
+      insertRow(db, table, fieldColumnsOf(db, table), action.recordId, action.values);
+      return { type: "deleteRecord", tableId: action.tableId, recordId: action.recordId };
+    }
   }
 };
 

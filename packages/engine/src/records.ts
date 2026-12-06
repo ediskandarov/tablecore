@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { StoredValues } from "./actions.ts";
 import { placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
+import type { FieldColumn } from "./metadata.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 const idColumn = quote("id");
@@ -65,5 +66,39 @@ export const insertRecord = (db: Sqlite, table: TableMetadata, values: StoredVal
       sql,
       values.map(([, value]) => value),
     ).lastInsertRowid,
+  );
+};
+
+export const deleteRow = (
+  db: Sqlite,
+  table: TableMetadata,
+  columns: readonly FieldColumn[],
+  recordId: RecordId,
+): StoredValues => {
+  const [row] = db.all(
+    `SELECT ${[idColumn, ...columns.map(({ column }) => quote(column))].join(", ")} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    [recordId],
+  );
+  if (row === undefined) throw new UnknownIdError("record", recordId);
+  db.run(`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
+  return columns.map(({ field, column }) => [field.id, storedValue.parse(row[column])]);
+};
+
+export const insertRow = (
+  db: Sqlite,
+  table: TableMetadata,
+  columns: readonly FieldColumn[],
+  recordId: RecordId,
+  values: StoredValues,
+) => {
+  const written = values.flatMap(([fieldId, value]) => {
+    const found = columns.find(({ field }) => field.id === fieldId);
+    return found === undefined ? [] : [{ ...found, value }];
+  });
+  const names = [idColumn, ...written.map(({ column }) => quote(column))];
+  const placeholders = ["?", ...written.map(({ field }) => placeholderOf(field.fieldType))];
+  db.run(
+    `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${placeholders.join(", ")})`,
+    [recordId, ...written.map(({ value }) => value)],
   );
 };

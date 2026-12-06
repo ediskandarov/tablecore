@@ -153,3 +153,10 @@ export type DeletedColumnName = `_field_${number}`;
 export const deletedTableName = (table: TableId): DeletedTableName => `_table_${table}`;
 
 export const deletedColumnName = (field: FieldId): DeletedColumnName => `_field_${field}`;
+
+export type FieldColumn = { field: FieldMetadata; column: Name | DeletedColumnName };
+
+export const fieldColumnsOf = (db: Sqlite, table: TableMetadata): FieldColumn[] => [
+  ...table.fields.map((field) => ({ field, column: field.name })),
+  ...deletedFieldsOf(db, table.id).map((field) => ({ field, column: deletedColumnName(field.id) })),
+];

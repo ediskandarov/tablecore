@@ -93,3 +93,61 @@ describe("undo of updateRecord", () => {
     });
   });
 });
+
+describe("undo of createRecord", () => {
+  test("deletes the Record, and redo inserts it again with the same id and Values", () => {
+    withNotes((notes, doc) => {
+      const created = notes.apply({ type: "createRecord", values: { title: "a", body: "b" } });
+      const { recordId } = created.result;
+
+      const undone = doc.apply({ type: "undo", seq: created.seq });
+
+      expect(() => notes.read(recordId)).toThrow(UnknownIdError);
+      expect(doc.checkInvariants()).toEqual([]);
+
+      doc.apply({ type: "undo", seq: undone.seq });
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: "b" });
+      expect<number>(notes.apply({ type: "createRecord", values: {} }).result.recordId).toBe(
+        recordId + 1,
+      );
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("is refused with a Conflict when a later entry changed one of its Values", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      const created = notes.apply({ type: "createRecord", values: { title: "a" } });
+      const { recordId } = created.result;
+      const { seq: updated } = notes.apply({
+        type: "updateRecord",
+        recordId,
+        values: { body: "b" },
+      });
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        seq: updated,
+        touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[1]?.id }],
+      });
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: "b" });
+    });
+  });
+});
+
+describe("redo", () => {
+  test("is the undo of an undo and restores the change", () => {
+    withNotes((notes, doc) => {
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const updated = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
+      const undone = doc.apply({ type: "undo", seq: updated.seq });
+
+      doc.apply({ type: "undo", seq: undone.seq });
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "b", body: null });
+    });
+  });
+});

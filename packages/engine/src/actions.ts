@@ -10,6 +10,7 @@ export type StoredValues = z.output<typeof storedValues>;
 export const action = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("writeValues"), tableId, recordId, values: storedValues }),
   z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId }),
+  z.strictObject({ type: z.literal("insertRecord"), tableId, recordId, values: storedValues }),
 ]);
 
 export type Action = z.output<typeof action>;
@@ -26,6 +27,7 @@ export const touchesOf = (action: Action): Touch[] => {
         fieldId,
       }));
     case "deleteRecord":
+    case "insertRecord":
       return [{ kind: "record", tableId: action.tableId, recordId: action.recordId }];
   }
 };
@@ -44,6 +46,7 @@ export const requirementsOf = (action: Action): Requirement[] => {
         })),
       ];
     case "deleteRecord":
+    case "insertRecord":
       return [{ kind: "table", tableId: action.tableId }];
   }
 };
