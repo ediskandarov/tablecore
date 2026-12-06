@@ -111,10 +111,10 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
     op: TableRecordOperation,
   ): Changed<CreateRecordResult | UpdateRecordResult, RecordChange> => {
     const values = writtenValues(table, op.values);
-    requireLiveTargets(db, table, values);
     const written = versionAt(seq);
     switch (op.type) {
       case "createRecord": {
+        requireLiveTargets(db, table, values);
         const recordId = insertRecord(db, table, written, values);
         return {
           result: createRecordResult.parse({ recordId, version: written }),
@@ -135,6 +135,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
         if (!hadVersionBefore || op.expectedVersion !== before) {
           throw new ConflictError({ reason: "version", recordId: op.recordId, version: before });
         }
+        requireLiveTargets(db, table, values);
         versionsBefore.set(op.recordId, before);
         const old = replaceValues(db, table, op.recordId, values);
         setVersion(db, table, op.recordId, written);
