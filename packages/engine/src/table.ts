@@ -51,16 +51,14 @@ const writtenFields = (table: TableMetadata, values: Record<string, SqlValue | u
       : [{ column: quote(name), placeholder: placeholderOf(fieldType), value }];
   });
 
-export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>): Table<F> => {
-  const table = findTable(db, tableId);
-  const fields = table.fields as FieldShapes as F;
-  const valuesSchema = valuesSchemaOf(fields);
-  const recordSchema = recordSchemaOf(fields);
-  const recordOperation = recordOperationOf(table);
-  const sqlTable = quote(table.name);
-  const idColumn = quote("id");
+const idColumn = quote("id");
 
-  const assertRecordExists = (recordId: number) => {
+const fieldsOf = <F extends FieldShapes>(table: TableMetadata) => table.fields as FieldShapes as F;
+
+export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>): Table<F> => {
+  findTable(db, tableId);
+
+  const assertRecordExists = (sqlTable: string, recordId: number) => {
     const [row] = db.all(`SELECT 1 FROM ${sqlTable} WHERE ${idColumn} = ?`, [recordId]);
     if (row === undefined) throw new UnknownIdError("record", recordId);
   };
@@ -68,10 +66,12 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   function apply(op: CreateRecordInput<F>): { result: CreateRecordResult };
   function apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
   function apply(input: unknown): { result: CreateRecordResult | UpdateRecordResult } {
-    const op = recordOperation.parse(input);
-    const written = writtenFields(table, op.values);
-    const params = written.map(({ value }) => value);
     return db.transaction(() => {
+      const table = findTable(db, tableId);
+      const op = recordOperationOf(table).parse(input);
+      const sqlTable = quote(table.name);
+      const written = writtenFields(table, op.values);
+      const params = written.map(({ value }) => value);
       switch (op.type) {
         case "createRecord": {
           const columns = written.map(({ column }) => column).join(", ");
@@ -84,7 +84,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
           return { result: createRecordResult.parse({ recordId }) };
         }
         case "updateRecord": {
-          assertRecordExists(op.recordId);
+          assertRecordExists(sqlTable, op.recordId);
           if (written.length > 0) {
             const assignments = written
               .map(({ column, placeholder }) => `${column} = ${placeholder}`)
@@ -103,8 +103,11 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   return {
     apply,
     read: (id) => {
+      const table = findTable(db, tableId);
       const columns = [idColumn, ...table.fields.map((f) => quote(f.name))].join(", ");
-      const [row] = db.all(`SELECT ${columns} FROM ${sqlTable} WHERE ${idColumn} = ?`, [id]);
+      const [row] = db.all(`SELECT ${columns} FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [
+        id,
+      ]);
       if (row === undefined) throw new UnknownIdError("record", id);
       const decoded = Object.fromEntries(
         table.fields.map((f) => {
@@ -112,8 +115,11 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
           return [f.name, stored === null ? null : codecs[f.fieldType].decode.parse(stored)];
         }),
       );
-      return { id: recordId.parse(row["id"]), ...valuesSchema.parse(decoded) };
+      return {
+        id: recordId.parse(row["id"]),
+        ...valuesSchemaOf(fieldsOf<F>(table)).parse(decoded),
+      };
     },
-    recordSchema: () => recordSchema,
+    recordSchema: () => recordSchemaOf(fieldsOf<F>(findTable(db, tableId))),
   };
 };

@@ -38,7 +38,23 @@ export type CreateTableResult<F extends FieldShapes = FieldShapes> = Omit<
   "tableId"
 > & { tableId: TableId<F> };
 
-export const schemaOperation = z.discriminatedUnion("type", [createTable]);
+export const addField = z.strictObject({
+  type: z.literal("addField"),
+  tableId,
+  name,
+  label,
+  fieldType,
+});
+
+export type AddFieldInput = Omit<z.input<typeof addField>, "tableId"> & {
+  readonly tableId: TableId;
+};
+
+export const addFieldResult = z.strictObject({ fieldId });
+
+export type AddFieldResult = z.output<typeof addFieldResult>;
+
+export const schemaOperation = z.discriminatedUnion("type", [createTable, addField]);
 
 export type SchemaOperation = z.output<typeof schemaOperation>;
 

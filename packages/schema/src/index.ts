@@ -16,6 +16,8 @@ export {
 } from "./metadata.ts";
 export { label, name, nameTaken, type Name } from "./names.ts";
 export {
+  addField,
+  addFieldResult,
   createRecord,
   createRecordResult,
   createTable,
@@ -24,6 +26,8 @@ export {
   schemaOperation,
   updateRecord,
   updateRecordResult,
+  type AddFieldInput,
+  type AddFieldResult,
   type CreateRecordInput,
   type CreateRecordResult,
   type CreateTableInput,

@@ -91,4 +91,31 @@ describe("end-to-end types", () => {
       >();
     });
   });
+
+  test("addField takes a branded TableId and returns the new FieldId", () => {
+    withNotes((_, doc) => {
+      const [described] = doc.schema().tables;
+      if (described === undefined) throw new Error("the notes Table is described");
+      const op = {
+        type: "addField",
+        tableId: described.id,
+        name: "due",
+        label: "Due",
+        fieldType: "date",
+      } as const;
+
+      expectTypeOf(doc.apply(op)).toEqualTypeOf<{ result: { fieldId: FieldId } }>();
+
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a TableId
+        doc.apply({ ...op, tableId: 1 });
+        // @ts-expect-error addField takes one Field, not a list
+        doc.apply({ ...op, fields: [] });
+        // @ts-expect-error a Field type must be one the engine knows
+        doc.apply({ ...op, fieldType: "url" });
+        // @ts-expect-error addField requires a Label
+        doc.apply({ type: "addField", tableId: described.id, name: "due", fieldType: "date" });
+      });
+    });
+  });
 });

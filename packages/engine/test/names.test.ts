@@ -5,7 +5,7 @@ import type { CreateTableInput } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { notesTable, textWithLoneSurrogate, untyped } from "./support.ts";
+import { notesTable, textWithLoneSurrogate, untyped, withNotes } from "./support.ts";
 
 const nameHead = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz");
 const nameTail = fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_");
@@ -264,6 +264,111 @@ describe("Names and Labels", () => {
             ).toEqual<unknown>(
               names.map((name) => ({ name, label, fields: [[fieldName, label]] })),
             );
+            expect(doc.checkInvariants()).toEqual([]);
+          } finally {
+            doc.close();
+          }
+        },
+      ),
+    );
+  });
+
+  test("addField accepts every valid Name and Label and schema() lists them exactly", () => {
+    fc.assert(
+      fc.property(validName, validLabel, (name, label) => {
+        withNotes((_, doc) => {
+          const notes = doc.schema().tables[0];
+          if (notes === undefined) throw new Error("the notes Table is described");
+
+          const { result } = doc.apply({
+            type: "addField",
+            tableId: notes.id,
+            name,
+            label,
+            fieldType: "text",
+          });
+
+          expect(doc.schema().tables[0]?.fields.at(-1)).toEqual<unknown>({
+            id: result.fieldId,
+            name,
+            label,
+            fieldType: "text",
+          });
+          expect(doc.checkInvariants()).toEqual([]);
+        });
+      }),
+    );
+  });
+
+  test("addField rejects an invalid Name or Label naming its path, and the Document is unchanged", () => {
+    const positions = fc.constantFrom(
+      { key: "name", invalid: invalidName },
+      { key: "label", invalid: invalidLabel },
+    );
+    fc.assert(
+      fc.property(
+        positions.chain(({ key, invalid }) => fc.tuple(fc.constant(key), invalid)),
+        ([key, bad]) => {
+          withNotes((_, doc) => {
+            const before = doc.schema();
+            const op = {
+              type: "addField",
+              tableId: before.tables[0]?.id,
+              name: "due",
+              label: "Due",
+              fieldType: "date",
+            };
+
+            expect(issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([[key]]);
+            expect(doc.schema()).toEqual(before);
+            expect(doc.checkInvariants()).toEqual([]);
+          });
+        },
+      ),
+    );
+  });
+
+  test("addField rejects a Name used by another Field of the Table, not of another Table", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(validName, { minLength: 1, maxLength: 5 }),
+        fc.nat(),
+        (names, pick) => {
+          const doc = openDocument(":memory:");
+          try {
+            const fields = names.map((name) => field(name, "Same"));
+            const { result: mine } = doc.apply({
+              type: "createTable",
+              name: "a",
+              label: "A",
+              fields,
+            });
+            const { result: other } = doc.apply({
+              type: "createTable",
+              name: "b",
+              label: "B",
+              fields: [],
+            });
+            const taken = names[pick % names.length];
+            if (taken === undefined) throw new Error("names is never empty");
+            const before = doc.schema();
+            const op = {
+              type: "addField",
+              name: taken,
+              label: "Again",
+              fieldType: "text",
+            } as const;
+
+            expect(issuePaths(() => doc.apply({ ...op, tableId: mine.tableId }))).toEqual([
+              ["name"],
+            ]);
+            expect(doc.schema()).toEqual(before);
+
+            doc.apply({ ...op, tableId: other.tableId });
+
+            expect(doc.schema().tables[1]?.fields.map(({ name }) => name)).toEqual<unknown>([
+              taken,
+            ]);
             expect(doc.checkInvariants()).toEqual([]);
           } finally {
             doc.close();
