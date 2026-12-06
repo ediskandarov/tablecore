@@ -20,11 +20,13 @@ import {
 } from "@tablecore/schema";
 import { z } from "zod";
 
+import { type Action, type StoredValues, touchesOf } from "./actions.ts";
 import { applyOneOrBatch } from "./batch.ts";
-import { codecs, placeholderOf } from "./codecs.ts";
+import { codecs } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
-import { type Applied, journaled } from "./journal.ts";
+import { type Applied, type Changed, changedOneOrBatch, journaled } from "./journal.ts";
 import { findTable } from "./metadata.ts";
+import { assertRecordExists, insertRecord, readValues, writeValues } from "./records.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
 import { quote, type Sqlite, type SqlValue } from "./sqlite.ts";
 
@@ -52,12 +54,15 @@ const recordOperationOf = ({ fields }: TableMetadata) => {
 
 type TableRecordOperation = z.output<ReturnType<typeof recordOperationOf>>;
 
-const writtenFields = (table: TableMetadata, values: Record<string, SqlValue | undefined>) =>
-  table.fields.flatMap(({ name, fieldType }) => {
+const writtenValues = (
+  table: TableMetadata,
+  values: Record<string, SqlValue | undefined>,
+): StoredValues =>
+  table.fields.flatMap(({ id, name }) => {
     const value = values[name];
     return value === undefined
       ? []
-      : [{ column: quote(name), placeholder: placeholderOf(fieldType), value }];
+      : [[id, z.union([z.string(), z.number(), z.null()]).parse(value)]];
   });
 
 const idColumn = quote("id");
@@ -69,38 +74,43 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   const current = () => findTable(db, tableId);
   current();
 
-  const assertRecordExists = (sqlTable: string, recordId: number) => {
-    const [row] = db.all(`SELECT 1 FROM ${sqlTable} WHERE ${idColumn} = ?`, [recordId]);
-    if (row === undefined) throw new UnknownIdError("record", recordId);
-  };
-
-  const runRecordOperation = (table: TableMetadata, op: TableRecordOperation) => {
-    const sqlTable = quote(table.name);
-    const written = writtenFields(table, op.values);
-    const params = written.map(({ value }) => value);
+  const runRecordOperation = (
+    table: TableMetadata,
+    op: TableRecordOperation,
+  ): Changed<CreateRecordResult | UpdateRecordResult> => {
+    const values = writtenValues(table, op.values);
     switch (op.type) {
       case "createRecord": {
-        const columns = written.map(({ column }) => column).join(", ");
-        const placeholders = written.map(({ placeholder }) => placeholder).join(", ");
-        const sql =
-          written.length === 0
-            ? `INSERT INTO ${sqlTable} DEFAULT VALUES`
-            : `INSERT INTO ${sqlTable} (${columns}) VALUES (${placeholders})`;
-        const recordId = db.run(sql, params).lastInsertRowid;
-        return createRecordResult.parse({ recordId });
+        const recordId = insertRecord(db, table, values);
+        return {
+          result: createRecordResult.parse({ recordId }),
+          change: {
+            inverse: { type: "deleteRecord", tableId: table.id, recordId },
+            touches: [{ kind: "record", tableId: table.id, recordId }],
+          },
+        };
       }
       case "updateRecord": {
-        assertRecordExists(sqlTable, op.recordId);
-        if (written.length > 0) {
-          const assignments = written
-            .map(({ column, placeholder }) => `${column} = ${placeholder}`)
-            .join(", ");
-          db.run(`UPDATE ${sqlTable} SET ${assignments} WHERE ${idColumn} = ?`, [
-            ...params,
+        assertRecordExists(db, table, op.recordId);
+        const inverse: Action = {
+          type: "writeValues",
+          tableId: table.id,
+          recordId: op.recordId,
+          values: readValues(
+            db,
+            table,
             op.recordId,
-          ]);
-        }
-        return updateRecordResult.parse({});
+            values.map(([fieldId]) => fieldId),
+          ),
+        };
+        writeValues(db, table, op.recordId, values);
+        return {
+          result: updateRecordResult.parse({}),
+          change: {
+            inverse,
+            touches: touchesOf({ ...inverse, values }),
+          },
+        };
       }
     }
   };
@@ -113,8 +123,8 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   function apply(input: unknown) {
     return journaled(db, () => {
       const table = current();
-      return applyOneOrBatch(input, recordOperationOf(table), (op) =>
-        runRecordOperation(table, op),
+      return changedOneOrBatch(
+        applyOneOrBatch(input, recordOperationOf(table), (op) => runRecordOperation(table, op)),
       );
     });
   }

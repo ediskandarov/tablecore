@@ -98,12 +98,9 @@ describe("schema batch", () => {
                 if ("error" in batch) expectSameRejection(batch.error, oneByOne);
                 expect(batchDoc.schema()).toEqual(before);
               } else {
-                expect(batch).toEqual({
-                  result: {
-                    seq: expect.any(Number),
-                    result: oneByOne.results.map((r) => resultOf(r)),
-                  },
-                });
+                expect("result" in batch && resultOf(batch.result)).toEqual(
+                  oneByOne.results.map((r) => resultOf(r)),
+                );
                 expect(batchDoc.schema()).toEqual(oneByOneDoc.schema());
               }
               expect(batchDoc.checkInvariants()).toEqual([]);
@@ -172,7 +169,7 @@ describe("Record batch", () => {
                 expect(next).toBe(recordId.parse(3));
               } else {
                 const results = oneByOne.results.map((r) => resultOf(r));
-                expect(batch).toEqual({ result: { seq: expect.any(Number), result: results } });
+                expect("result" in batch && resultOf(batch.result)).toEqual(results);
                 const created = results.flatMap((r) =>
                   typeof r === "object" && r !== null && "recordId" in r
                     ? [recordId.parse(r.recordId)]

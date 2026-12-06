@@ -61,9 +61,14 @@ export {
   type SchemaBatchInput,
   type SchemaBatchResult,
   type SchemaResultOf,
+  type UndoInput,
+  type UndoResult,
   type UpdateRecordInput,
   type UpdateRecordResult,
+  undo,
+  undoResult,
 } from "./operations.ts";
+export { touch, type Touch } from "./touches.ts";
 export {
   recordSchemaOf,
   type FieldShape,

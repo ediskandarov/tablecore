@@ -111,4 +111,7 @@ const runSchemaOperation = (db: Sqlite, op: SchemaOperation) => {
 };
 
 export const applySchemaOperation = (db: Sqlite, input: unknown) =>
-  journaled(db, () => applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, op)));
+  journaled(db, () => ({
+    result: applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, op)),
+    changes: [],
+  }));

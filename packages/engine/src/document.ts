@@ -18,14 +18,19 @@ import type {
   SchemaBatchResult,
   SchemaOperationInput,
   TableId,
+  UndoInput,
+  UndoResult,
 } from "@tablecore/schema";
+import { undo as undoOperation } from "@tablecore/schema";
+import { z } from "zod";
 
 import { checkInvariants, type Violation } from "./invariants.ts";
-import { type Applied, createJournal } from "./journal.ts";
+import { type Applied, createJournal, journaled } from "./journal.ts";
 import { createMetadata, listTables } from "./metadata.ts";
 import { applySchemaOperation } from "./schemaOperations.ts";
 import { openSqlite } from "./sqlite.ts";
 import { openTable, type Table } from "./table.ts";
+import { undo } from "./undo.ts";
 
 export type Document = {
   apply<const F extends readonly FieldInput[]>(
@@ -39,11 +44,14 @@ export type Document = {
   apply<const Ops extends readonly [SchemaOperationInput, ...SchemaOperationInput[]]>(
     op: SchemaBatchInput<Ops>,
   ): Applied<SchemaBatchResult<Ops>>;
+  apply(op: UndoInput): Applied<UndoResult>;
   table<F extends FieldShapes>(tableId: TableId<F>): Table<F>;
   schema(): DocumentSchema;
   checkInvariants(): Violation[];
   close(): void;
 };
+
+const isUndo = (input: unknown) => z.object({ type: z.literal("undo") }).safeParse(input).success;
 
 export const openDocument = (path: string): Document => {
   const db = openSqlite(path);
@@ -61,8 +69,11 @@ export const openDocument = (path: string): Document => {
   function apply<const Ops extends readonly [SchemaOperationInput, ...SchemaOperationInput[]]>(
     op: SchemaBatchInput<Ops>,
   ): Applied<SchemaBatchResult<Ops>>;
+  function apply(op: UndoInput): Applied<UndoResult>;
   function apply(input: unknown) {
-    return applySchemaOperation(db, input);
+    return isUndo(input)
+      ? journaled(db, (seq) => undo(db, seq, undoOperation.parse(input).seq))
+      : applySchemaOperation(db, input);
   }
 
   return {

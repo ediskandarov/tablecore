@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { fieldType } from "./fieldValue.ts";
-import { type FieldId, fieldId, recordId, tableId } from "./ids.ts";
+import { type FieldId, fieldId, recordId, type Seq, seq, tableId } from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
 import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
 
@@ -212,3 +212,11 @@ export type RecordBatchInput<
 export type RecordBatchResult<Ops extends readonly unknown[]> = {
   -readonly [K in keyof Ops]: RecordResultOf<Ops[K]>;
 };
+
+export const undo = z.strictObject({ type: z.literal("undo"), seq });
+
+export type UndoInput = InputWith<typeof undo, { seq: Seq }>;
+
+export const undoResult = z.strictObject({});
+
+export type UndoResult = z.output<typeof undoResult>;

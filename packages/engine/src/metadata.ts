@@ -106,6 +106,12 @@ const liveTable = (db: Sqlite, table: TableId): TableMetadata | undefined => {
   return row === undefined ? undefined : tableMetadataOf(db, row);
 };
 
+export const isTableLive = (db: Sqlite, table: TableId) => liveTable(db, table) !== undefined;
+
+export const isFieldLive = (db: Sqlite, field: FieldId) =>
+  db.all(`SELECT 1 FROM ${fields} WHERE id = ? AND deleted = ?`, [field, deletedFlag.live]).length >
+  0;
+
 export const isTableNameTaken = (db: Sqlite, name: Name) =>
   db.all(`SELECT 1 FROM ${tables} WHERE name = ? AND deleted = ?`, [name, deletedFlag.live])
     .length > 0;
