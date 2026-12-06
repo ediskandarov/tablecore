@@ -4,16 +4,7 @@ import { ConflictError, UnknownIdError } from "@tablecore/engine";
 import { seq } from "@tablecore/schema";
 import { ZodError } from "zod";
 
-import { untyped, withNotes } from "./support.ts";
-
-const rejectionOf = (attempt: () => unknown) => {
-  try {
-    attempt();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("expected a rejection");
-};
+import { rejectionOf, untyped, withNotes } from "./support.ts";
 
 describe("Journal", () => {
   test("every apply, on the schema or on Records, returns the next seq", () => {

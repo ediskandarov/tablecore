@@ -69,6 +69,17 @@ export const corruptDocument = <const F extends readonly FieldInput[]>(
 
 export const untyped = (target: { apply(op: unknown): unknown }) => target;
 
+export const untypedPrune = (target: { prune(options: unknown): void }) => target;
+
+export const rejectionOf = (attempt: () => unknown) => {
+  try {
+    attempt();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected a rejection");
+};
+
 const anyCodePoints = fc.string({ unit: "binary" });
 
 export const wellFormedText = fc.oneof(

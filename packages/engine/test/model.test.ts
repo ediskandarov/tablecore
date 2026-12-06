@@ -26,7 +26,7 @@ import {
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { untyped, withTempFile } from "./support.ts";
+import { rejectionOf, untyped, withTempFile } from "./support.ts";
 
 type Value = string | number | boolean;
 type Values = [FieldId, Value | null][];
@@ -121,15 +121,6 @@ const invalidPaths = (tags: Record<string, Tagged>) =>
   Object.entries(tags).flatMap(([key, { valid }]) => (valid ? [] : [[key]]));
 
 const sortedPaths = (paths: PropertyKey[][]) => paths.map((path) => JSON.stringify(path)).sort();
-
-const rejectionOf = (attempt: () => unknown) => {
-  try {
-    attempt();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("expected a rejection");
-};
 
 const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyKey[] = []) => {
   if (rejection.by === "conflict") {

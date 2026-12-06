@@ -3,18 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { UnknownIdError } from "@tablecore/engine";
 import { ZodError } from "zod";
 
-import { corruptDocument, notesTable, withNotes } from "./support.ts";
-
-const untypedPrune = (target: { prune(options: unknown): void }) => target;
-
-const rejectionOf = (attempt: () => unknown) => {
-  try {
-    attempt();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("expected a rejection");
-};
+import { corruptDocument, notesTable, rejectionOf, untypedPrune, withNotes } from "./support.ts";
 
 describe("prune", () => {
   test("keeps the latest entries: a dropped one can no longer be undone, a kept one can", () => {
