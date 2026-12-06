@@ -8,12 +8,15 @@ import { ZodError } from "zod";
 
 import {
   acceptedUrl,
+  corruptDocument,
+  issuePaths,
   notAUrl,
   pinnedUrls,
   rejectionOf,
   stamped,
   testClock,
   untyped,
+  urlLike,
   withTable,
   withTempFile,
 } from "./support.ts";
@@ -27,9 +30,6 @@ const sitesTable = {
     { name: "docs", label: "Docs", fieldType: "url" },
   ],
 } as const satisfies CreateTableInput;
-
-const issuePaths = (error: unknown) =>
-  error instanceof ZodError ? error.issues.map((issue) => issue.path) : error;
 
 describe("url", () => {
   test("a url Value written with createRecord reads back", () => {
@@ -86,34 +86,52 @@ describe("url", () => {
     });
   });
 
-  test("reads do not check the rules again: a url or email Value stored under another rule reads back", () => {
+  test("reads do not check the rules again: a url Value stored under another rule reads back", () => {
     withTempFile((path) => {
       const written = openDocument(path, { clock: testClock });
-      const { result } = written.apply({
-        type: "createTable",
-        name: "contacts",
-        label: "Contacts",
-        fields: [
-          { name: "site", label: "Site", fieldType: "url" },
-          { name: "mail", label: "Mail", fieldType: "email" },
-        ],
-      });
+      const { result } = written.apply(sitesTable);
       const created = written.table(result.tableId).apply({ type: "createRecord", values: {} });
       written.close();
 
       const raw = new Database(path);
-      raw.run("UPDATE contacts SET site = 'ftp://example.com', mail = 'someone@localhost'");
+      raw.run("UPDATE sites SET home = 'ftp://example.com', docs = 'https://@a.io/ x'");
       raw.close();
 
       const reopened = openDocument(path, { clock: testClock });
       try {
         const record = reopened.table(result.tableId).read(created.result.recordId);
-        expect<unknown>(record.site).toBe("ftp://example.com");
-        expect<unknown>(record.mail).toBe("someone@localhost");
+        expect<unknown>(record.home).toBe("ftp://example.com");
+        expect<unknown>(record.docs).toBe("https://@a.io/ x");
       } finally {
         reopened.close();
       }
     });
+  });
+
+  test("checkInvariants() checks the rules again: a stored url Value that breaks them is a recordConformance violation", () => {
+    const { result, violations } = corruptDocument(
+      sitesTable,
+      ["UPDATE sites SET docs = 'https://@a.io/ x' WHERE id = 2"],
+      (doc, created) => {
+        const table = doc.table(created.tableId);
+        table.apply({ type: "createRecord", values: { docs: "https://a.io" } });
+        table.apply({ type: "createRecord", values: { docs: "https://a.io" } });
+      },
+    );
+
+    expect(violations).toEqual<unknown>([
+      {
+        invariant: "recordConformance",
+        tableId: result.tableId,
+        recordId: 2,
+        issues: [
+          expect.objectContaining({
+            path: ["docs"],
+            message: "Url must not contain whitespace or a control character",
+          }),
+        ],
+      },
+    ]);
   });
 
   test.each(pinnedUrls.accepted.map((url) => [url.slice(0, 60), url]))(
@@ -142,6 +160,32 @@ describe("url", () => {
     },
   );
 
+  test.each([
+    ["https://a.io/ x", "Url must not contain whitespace or a control character"],
+    ["https://a.io/\u0000", "Url must not contain whitespace or a control character"],
+    [" https://a.io", "Url must not contain whitespace or a control character"],
+    ["https://a.io:99999", "Url must be an http or https link"],
+    ["ftp://a.io", "Url must be an http or https link"],
+    ["a.io", "Url must be an http or https link"],
+    ["https:///a.io", "Url must have a host"],
+    ["https://@host", "Url must not hold a username or password before the host"],
+    ["https://user:pw@a.io", "Url must not hold a username or password before the host"],
+    ["https://a.io/\ud800", "Url must not contain lone surrogates"],
+    [
+      `https://a.io/${"a".repeat(2049 - "https://a.io/".length)}`,
+      "Url must be at most 2048 characters",
+    ],
+  ])("rejects %p with one issue that names its rule", (bad, message) => {
+    withTable(sitesTable, (table) => {
+      const error = rejectionOf(() => table.apply({ type: "createRecord", values: { home: bad } }));
+
+      expect(error).toBeInstanceOf(ZodError);
+      expect(error instanceof ZodError && error.issues.map((issue) => issue.message)).toEqual([
+        message,
+      ]);
+    });
+  });
+
   test("any http or https link with a host, port, path, query or fragment reads back exactly", () => {
     fc.assert(
       fc.property(acceptedUrl, (url) => {
@@ -160,7 +204,7 @@ describe("url", () => {
     );
   });
 
-  test("another protocol, a missing scheme, credentials, surrounding space, an over-long link or a non-string is rejected, naming the Field", () => {
+  test("another protocol, a missing scheme, an @ before the host, whitespace or a control character, an over-long link or a non-string is rejected, naming the Field", () => {
     fc.assert(
       fc.property(fc.option(acceptedUrl), notAUrl, (before, bad) => {
         withTable(sitesTable, (table) => {
@@ -204,7 +248,7 @@ describe("url", () => {
 
   test("round-trip fidelity: a write is rejected and changes nothing, or reads back exactly as written", () => {
     const normalize = fieldValue.url.nullable();
-    const anyInput = fc.oneof(acceptedUrl, notAUrl, fc.constant(null));
+    const anyInput = fc.oneof(acceptedUrl, notAUrl, urlLike, fc.constant(null));
 
     fc.assert(
       fc.property(fc.option(acceptedUrl), anyInput, (before, input) => {
@@ -232,6 +276,9 @@ describe("url", () => {
           } else {
             expect<unknown>(read["home"]).toBe(input);
             expect<unknown>(read["home"]).toBe(normalize.parse(read["home"]));
+            if (typeof input === "string") {
+              expect(["http:", "https:"]).toContain(new URL(input).protocol);
+            }
           }
           expect(JSON.parse(JSON.stringify(read))).toEqual(read);
           expect(doc.checkInvariants()).toEqual([]);

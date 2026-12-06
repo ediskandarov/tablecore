@@ -23,9 +23,25 @@ const noDuplicates = (ids: readonly number[], ctx: z.RefinementCtx) => {
   }
 };
 
-const urlLimit = 2048;
+export const urlLimit = 2048;
 
-const webLink = z.url({ protocol: z.regexes.httpProtocol });
+const webLink = z.url({
+  protocol: z.regexes.httpProtocol,
+  error: "Url must be an http or https link",
+  abort: true,
+});
+
+const writtenAuthority = /^https?:\/\/(?<authority>[^/?#]*)/i;
+
+const hasHostWithoutCredentials = (value: string, ctx: z.RefinementCtx) => {
+  const authority = writtenAuthority.exec(value)?.groups?.["authority"] ?? "";
+  const message = authority.includes("@")
+    ? "Url must not hold a username or password before the host"
+    : authority === ""
+      ? "Url must have a host"
+      : undefined;
+  if (message !== undefined) ctx.addIssue({ code: "custom", message, input: value });
+};
 
 const url = z
   .string()
@@ -34,21 +50,12 @@ const url = z
     error: "Url must not contain lone surrogates",
     abort: true,
   })
-  .refine((value) => webLink.safeParse(value).data === value, {
-    error: "Url must be an http or https link with no surrounding space, tab or line break",
+  .refine((value) => !/[\s\p{Cc}]/u.test(value), {
+    error: "Url must not contain whitespace or a control character",
     abort: true,
   })
-  .refine((value) => new URL(value).hostname !== "", {
-    error: "Url must have a host",
-    abort: true,
-  })
-  .refine(
-    (value) => {
-      const { username, password } = new URL(value);
-      return username === "" && password === "";
-    },
-    { error: "Url must not hold a username or password", abort: true },
-  )
+  .pipe(webLink)
+  .superRefine(hasHostWithoutCredentials)
   .brand<"Url">();
 
 export const fieldValue = {

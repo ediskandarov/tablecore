@@ -10,6 +10,7 @@ export {
   type FieldValue,
   type FieldValueInput,
   type Url,
+  urlLimit,
 } from "./fieldValue.ts";
 export { conflict, type Conflict } from "./conflict.ts";
 export { fieldId, recordId, seq, tableId, type FieldId, type RecordId, type Seq } from "./ids.ts";
