@@ -73,6 +73,17 @@ _Avoid_: transaction, bulk
 The ordered list of **Operations** applied to a **Document**, holding what is needed to reverse each one; it can be pruned, which ends reversal before that point.
 _Avoid_: log, history
 
+**Undo**:
+An **Operation** that reverses one earlier entry of the **Journal**; it is appended like any other, so undoing an Undo redoes the change.
+_Avoid_: rollback, revert
+
+**Conflict**:
+The reason an **Undo** is refused: a later **Operation** changed the same **Field** of the same **Record**, changed the same **Table** or Field, or took a **Name** the Undo would restore.
+
+**Prune**:
+To drop all but the latest entries of the **Journal**; entries dropped can no longer be undone, and **Tables** and **Fields** they deleted are removed for good.
+_Avoid_: truncate, compact
+
 **Revision**:
 The version of a **Document**'s schema; it grows with every schema **Operation** and never decreases.
 _Avoid_: version
