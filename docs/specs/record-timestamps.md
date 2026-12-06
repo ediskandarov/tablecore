@@ -1,6 +1,6 @@
 # Guarantee 9: Record timestamps
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
