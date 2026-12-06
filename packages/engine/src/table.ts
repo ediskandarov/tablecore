@@ -53,10 +53,12 @@ const writtenFields = (table: TableMetadata, values: Record<string, SqlValue | u
 
 const idColumn = quote("id");
 
-const fieldsOf = <F extends FieldShapes>(table: TableMetadata) => table.fields as FieldShapes as F;
+const fieldShapesOf = <F extends FieldShapes>(table: TableMetadata) =>
+  table.fields as FieldShapes as F;
 
 export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>): Table<F> => {
-  findTable(db, tableId);
+  const current = () => findTable(db, tableId);
+  current();
 
   const assertRecordExists = (sqlTable: string, recordId: number) => {
     const [row] = db.all(`SELECT 1 FROM ${sqlTable} WHERE ${idColumn} = ?`, [recordId]);
@@ -67,7 +69,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   function apply(op: UpdateRecordInput<F>): { result: UpdateRecordResult };
   function apply(input: unknown): { result: CreateRecordResult | UpdateRecordResult } {
     return db.transaction(() => {
-      const table = findTable(db, tableId);
+      const table = current();
       const op = recordOperationOf(table).parse(input);
       const sqlTable = quote(table.name);
       const written = writtenFields(table, op.values);
@@ -103,7 +105,7 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
   return {
     apply,
     read: (id) => {
-      const table = findTable(db, tableId);
+      const table = current();
       const columns = [idColumn, ...table.fields.map((f) => quote(f.name))].join(", ");
       const [row] = db.all(`SELECT ${columns} FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [
         id,
@@ -117,9 +119,9 @@ export const openTable = <F extends FieldShapes>(db: Sqlite, tableId: TableId<F>
       );
       return {
         id: recordId.parse(row["id"]),
-        ...valuesSchemaOf(fieldsOf<F>(table)).parse(decoded),
+        ...valuesSchemaOf(fieldShapesOf<F>(table)).parse(decoded),
       };
     },
-    recordSchema: () => recordSchemaOf(fieldsOf<F>(findTable(db, tableId))),
+    recordSchema: () => recordSchemaOf(fieldShapesOf<F>(current())),
   };
 };

@@ -5,6 +5,8 @@ import { type FieldId, fieldId, recordId, tableId } from "./ids.ts";
 import { label, name, nameTaken } from "./names.ts";
 import type { FieldShapes, TableId, ValuesOf } from "./records.ts";
 
+type InputWith<S extends z.ZodType, T extends object> = Omit<z.input<S>, keyof T> & Readonly<T>;
+
 export const field = z.strictObject({ name, label, fieldType });
 
 export type FieldInput = z.input<typeof field>;
@@ -26,10 +28,10 @@ export const createTable = z.strictObject({
   fields: z.array(field).superRefine(uniqueNames).readonly(),
 });
 
-export type CreateTableInput<F extends readonly FieldInput[] = readonly FieldInput[]> = Omit<
-  z.input<typeof createTable>,
-  "fields"
-> & { readonly fields: F };
+export type CreateTableInput<F extends readonly FieldInput[] = readonly FieldInput[]> = InputWith<
+  typeof createTable,
+  { fields: F }
+>;
 
 export const createTableResult = z.strictObject({ tableId, fieldIds: z.array(fieldId) });
 
@@ -46,9 +48,7 @@ export const addField = z.strictObject({
   fieldType,
 });
 
-export type AddFieldInput = Omit<z.input<typeof addField>, "tableId"> & {
-  readonly tableId: TableId;
-};
+export type AddFieldInput = InputWith<typeof addField, { tableId: TableId }>;
 
 export const addFieldResult = z.strictObject({ fieldId });
 
@@ -68,9 +68,11 @@ export const renameTable = z
   })
   .refine(nameOrLabel, needsNameOrLabel);
 
-export type RenameTableInput = Omit<z.input<typeof renameTable>, "tableId"> & {
-  readonly tableId: TableId;
-};
+export type RenameTableInput = InputWith<typeof renameTable, { tableId: TableId }>;
+
+export const renameTableResult = z.strictObject({});
+
+export type RenameTableResult = z.output<typeof renameTableResult>;
 
 export const renameField = z
   .strictObject({
@@ -81,19 +83,15 @@ export const renameField = z
   })
   .refine(nameOrLabel, needsNameOrLabel);
 
-export type RenameFieldInput = Omit<z.input<typeof renameField>, "fieldId"> & {
-  readonly fieldId: FieldId;
-};
+export type RenameFieldInput = InputWith<typeof renameField, { fieldId: FieldId }>;
 
-export const renameResult = z.strictObject({});
+export const renameFieldResult = z.strictObject({});
 
-export type RenameResult = z.output<typeof renameResult>;
+export type RenameFieldResult = z.output<typeof renameFieldResult>;
 
 export const deleteTable = z.strictObject({ type: z.literal("deleteTable"), tableId });
 
-export type DeleteTableInput = Omit<z.input<typeof deleteTable>, "tableId"> & {
-  readonly tableId: TableId;
-};
+export type DeleteTableInput = InputWith<typeof deleteTable, { tableId: TableId }>;
 
 export const deleteTableResult = z.strictObject({});
 
@@ -101,9 +99,7 @@ export type DeleteTableResult = z.output<typeof deleteTableResult>;
 
 export const deleteField = z.strictObject({ type: z.literal("deleteField"), fieldId });
 
-export type DeleteFieldInput = Omit<z.input<typeof deleteField>, "fieldId"> & {
-  readonly fieldId: FieldId;
-};
+export type DeleteFieldInput = InputWith<typeof deleteField, { fieldId: FieldId }>;
 
 export const deleteFieldResult = z.strictObject({});
 
@@ -130,15 +126,15 @@ export const updateRecord = z.strictObject({
   values,
 });
 
-export type CreateRecordInput<F extends FieldShapes = FieldShapes> = Omit<
-  z.input<typeof createRecord>,
-  "values"
-> & { readonly values: ValuesOf<F> };
+export type CreateRecordInput<F extends FieldShapes = FieldShapes> = InputWith<
+  typeof createRecord,
+  { values: ValuesOf<F> }
+>;
 
-export type UpdateRecordInput<F extends FieldShapes = FieldShapes> = Omit<
-  z.input<typeof updateRecord>,
-  "recordId" | "values"
-> & { readonly recordId: z.output<typeof recordId>; readonly values: ValuesOf<F> };
+export type UpdateRecordInput<F extends FieldShapes = FieldShapes> = InputWith<
+  typeof updateRecord,
+  { recordId: z.output<typeof recordId>; values: ValuesOf<F> }
+>;
 
 export const createRecordResult = z.strictObject({ recordId });
 

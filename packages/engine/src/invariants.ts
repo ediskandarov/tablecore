@@ -10,8 +10,10 @@ import { z } from "zod";
 
 import { codecs, storageClass } from "./codecs.ts";
 import {
+  type DeletedColumnName,
   deletedColumnName,
   deletedFieldsOf,
+  type DeletedTableName,
   deletedTableName,
   listDeletedTables,
   listTables,
@@ -73,21 +75,29 @@ const sqlColumnsOf = (db: Sqlite, table: string) =>
     .all(`SELECT name, type FROM pragma_table_xinfo(?)`, [table])
     .map((row) => sqlColumn.parse(row));
 
-const missingFrom = (actual: Iterable<string>, expected: Iterable<string>) => {
-  const present = new Set(actual);
-  return [...expected].filter((name) => !present.has(name));
+type Difference = { kind: "missing" | "extra"; name: string };
+
+const missingAndExtra = (expected: readonly string[], present: readonly string[]): Difference[] => {
+  const absentFrom = (names: readonly string[]) => {
+    const set = new Set(names);
+    return (name: string) => !set.has(name);
+  };
+  return [
+    ...expected.filter(absentFrom(present)).map((name): Difference => ({ kind: "missing", name })),
+    ...present.filter(absentFrom(expected)).map((name): Difference => ({ kind: "extra", name })),
+  ];
 };
 
-type PhysicalColumn = { name: Name | `_field_${number}`; field: FieldMetadata };
+type SqlTableName = Name | DeletedTableName;
 
-type PhysicalTable = {
-  tableId: TableId;
-  name: Name | `_table_${number}`;
-  columns: PhysicalColumn[];
-};
+type SqlColumnName = Name | DeletedColumnName;
 
-const expectedLayout = (db: Sqlite): PhysicalTable[] => {
-  const columnsOf = (table: TableMetadata): PhysicalColumn[] => [
+type SqlColumn = { name: SqlColumnName; field: FieldMetadata };
+
+type SqlTable = { tableId: TableId; name: SqlTableName; columns: SqlColumn[] };
+
+const expectedLayout = (db: Sqlite): SqlTable[] => {
+  const columnsOf = (table: TableMetadata): SqlColumn[] => [
     ...table.fields.map((field) => ({ name: field.name, field })),
     ...deletedFieldsOf(db, table.id).map((field) => ({ name: deletedColumnName(field.id), field })),
   ];
@@ -105,21 +115,17 @@ const expectedLayout = (db: Sqlite): PhysicalTable[] => {
   ];
 };
 
-const checkTable = (db: Sqlite, table: PhysicalTable): Violation[] => {
+const checkTable = (db: Sqlite, table: SqlTable): Violation[] => {
   const sqlColumns = sqlColumnsOf(db, table.name);
   const columns = sqlColumns.map((column) => column.name);
   const expected = ["id", ...table.columns.map((column) => column.name)];
-  const columnViolation =
-    (problem: "missingColumn" | "extraColumn") =>
-    (column: string): Violation => ({
-      invariant: "physicalSchema",
-      problem,
-      table: table.name,
-      column,
-    });
   return [
-    ...missingFrom(columns, expected).map(columnViolation("missingColumn")),
-    ...missingFrom(expected, columns).map(columnViolation("extraColumn")),
+    ...missingAndExtra(expected, columns).map(({ kind, name }): Violation => ({
+      invariant: "physicalSchema",
+      problem: `${kind}Column`,
+      table: table.name,
+      column: name,
+    })),
     ...sqlColumns
       .filter((column) => column.name !== "id" && column.type !== "")
       .map((column): Violation => ({
@@ -137,11 +143,7 @@ const checkTable = (db: Sqlite, table: PhysicalTable): Violation[] => {
   ];
 };
 
-const checkStorageClasses = (
-  db: Sqlite,
-  table: PhysicalTable,
-  columns: PhysicalColumn[],
-): Violation[] =>
+const checkStorageClasses = (db: Sqlite, table: SqlTable, columns: SqlColumn[]): Violation[] =>
   columns.flatMap(({ name, field }) => {
     const expected = codecs[field.fieldType].storageClass;
     const column = quote(name);
@@ -158,13 +160,15 @@ const checkStorageClasses = (
 export const checkInvariants = (db: Sqlite): Violation[] => {
   const tables = expectedLayout(db);
   const present = sqlTables(db);
-  const tableViolation =
-    (problem: "missingTable" | "extraTable") =>
-    (table: string): Violation => ({ invariant: "physicalSchema", problem, table });
-  const expected = tables.map((table) => table.name);
   return [
-    ...missingFrom(present, expected).map(tableViolation("missingTable")),
-    ...missingFrom(expected, present).map(tableViolation("extraTable")),
+    ...missingAndExtra(
+      tables.map((table) => table.name),
+      present,
+    ).map(({ kind, name }): Violation => ({
+      invariant: "physicalSchema",
+      problem: `${kind}Table`,
+      table: name,
+    })),
     ...tables
       .filter((table) => present.includes(table.name))
       .flatMap((table) => checkTable(db, table)),
