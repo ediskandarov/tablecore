@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 
 import { ConflictError, UnknownIdError } from "@tablecore/engine";
 import { seq } from "@tablecore/schema";
+import { ZodError } from "zod";
 
-import { withNotes } from "./support.ts";
+import { untyped, withNotes } from "./support.ts";
 
 const rejectionOf = (attempt: () => unknown) => {
   try {
@@ -305,6 +306,68 @@ describe("undo of schema Operations", () => {
         touched: [{ kind: "field", tableId: table.id, fieldId: title.id }],
       });
       expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+});
+
+describe("undo of a batch", () => {
+  test("of schema Operations reverses the whole batch, last Operation first", () => {
+    withNotes((notes, doc) => {
+      const before = doc.schema();
+      const [table] = before.tables;
+      const title = table?.fields[0];
+      if (table === undefined || title === undefined) throw new Error("notes is described");
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+
+      const batch = doc.apply({
+        type: "batch",
+        operations: [
+          { type: "renameField", fieldId: title.id, name: "heading" },
+          { type: "createTable", name: "notes_2", label: "Notes", fields: [] },
+          { type: "deleteTable", tableId: table.id },
+        ],
+      });
+      doc.apply({ type: "undo", seq: batch.seq });
+
+      expect(doc.schema()).toEqual(before);
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("of Record Operations reverses every Operation of the batch", () => {
+    withNotes((notes, doc) => {
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+
+      const batch = notes.apply({
+        type: "batch",
+        operations: [
+          { type: "createRecord", values: { title: "b" } },
+          { type: "updateRecord", recordId, values: { title: "c" } },
+          { type: "updateRecord", recordId, values: { title: "d", body: "e" } },
+        ],
+      });
+      doc.apply({ type: "undo", seq: batch.seq });
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(() => notes.read(batch.result[0].recordId)).toThrow(UnknownIdError);
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("an undo inside a batch is rejected", () => {
+    withNotes((notes, doc) => {
+      const created = notes.apply({ type: "createRecord", values: {} });
+      const error = rejectionOf(() =>
+        untyped(doc).apply({ type: "batch", operations: [{ type: "undo", seq: created.seq }] }),
+      );
+
+      expect(error).toBeInstanceOf(ZodError);
+      expect(notes.read(created.result.recordId)).toEqual({
+        id: created.result.recordId,
+        title: null,
+        body: null,
+      });
     });
   });
 });
