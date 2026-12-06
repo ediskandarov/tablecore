@@ -153,6 +153,47 @@ describe("redo", () => {
   });
 });
 
+describe("cancelled pairs", () => {
+  test("a later entry that stands undone does not conflict, nor does its undo", () => {
+    withNotes((notes, doc) => {
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const first = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
+      const second = notes.apply({ type: "updateRecord", recordId, values: { title: "c" } });
+      doc.apply({ type: "undo", seq: second.seq });
+
+      doc.apply({ type: "undo", seq: first.seq });
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("a later entry and the undo that undid it do not conflict, until a redo puts it back", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const first = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
+      const second = notes.apply({ type: "updateRecord", recordId, values: { title: "c" } });
+      const undone = doc.apply({ type: "undo", seq: second.seq });
+      const redone = doc.apply({ type: "undo", seq: undone.seq });
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: first.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        seq: second.seq,
+        touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[0]?.id }],
+      });
+
+      doc.apply({ type: "undo", seq: redone.seq });
+      doc.apply({ type: "undo", seq: first.seq });
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.checkInvariants()).toEqual([]);
+    });
+  });
+});
+
 describe("undo of schema Operations", () => {
   test("of createTable soft deletes the Table, and redo brings it back with its Records", () => {
     withNotes((notes, doc) => {

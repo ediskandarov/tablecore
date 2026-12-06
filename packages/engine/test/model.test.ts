@@ -52,7 +52,7 @@ type Inverse =
   | { do: "deleteRecord"; tableId: TableId; recordId: RecordId }
   | { do: "insertRecord"; tableId: TableId; recordId: RecordId; values: Values };
 type Effect = { inverse: Inverse; touches: Touch[] };
-type Entry = { seq: number; inverse: Inverse[]; touches: Touch[] };
+type Entry = { seq: number; undoes?: number; inverse: Inverse[]; touches: Touch[] };
 type Model = {
   tables: TableModel[];
   deletedTables: Deleted<TableModel>[];
@@ -159,7 +159,7 @@ const batchOf = (operations: unknown[]) => ({ type: "batch", operations });
 const appliedOf = (applied: unknown) =>
   z.object({ seq: z.number(), result: z.unknown() }).parse(applied);
 
-type Applied = { seq: number; effects: Effect[] } | undefined;
+type Applied = { seq: number; effects: Effect[]; undoes?: number } | undefined;
 
 const applyOne = (target: Target, { op, outcome }: Plan): Applied => {
   if (outcome.by === "none") {
@@ -720,6 +720,7 @@ const journal = (model: Model, applied: Applied) => {
   expect(applied.seq).toBe(model.nextSeq);
   model.journal.push({
     seq: applied.seq,
+    ...(applied.undoes === undefined ? {} : { undoes: applied.undoes }),
     inverse: applied.effects.map(({ inverse }) => inverse).toReversed(),
     touches: uniqueTouches(applied.effects.flatMap(({ touches }) => touches)),
   });
@@ -984,7 +985,12 @@ const conflict = (seq: number, touched: Touch[]): Rejection => ({ by: "conflict"
 const planUndo = (model: Model, target: number): Rejection | { next: Model; effects: Effect[] } => {
   const entry = model.journal.find(({ seq }) => seq === target);
   if (entry === undefined) return { by: "unknownId", kind: "seq" };
-  const later = model.journal.filter(({ seq }) => seq > target).toReversed();
+  const standsUndone = (seq: number): boolean =>
+    model.journal.some((entry) => entry.undoes === seq && !standsUndone(entry.seq));
+  const later = model.journal
+    .filter(({ seq }) => seq > target)
+    .filter(({ seq, undoes }) => !standsUndone(seq) && !(undoes !== undefined && undoes > target))
+    .toReversed();
   const needs = entry.inverse.flatMap(touchesOfInverse);
   for (const { seq, touches } of later) {
     const touched = touches.filter((touch) => needs.some((need) => overlap(need, touch)));
@@ -1035,7 +1041,7 @@ class Undo extends Command {
     expect(applied.result).toEqual({});
     Object.assign(model, planned.next);
     if (this.latest) this.expectBefore(real, target);
-    return { seq: applied.seq, effects: planned.effects };
+    return { seq: applied.seq, effects: planned.effects, undoes: target };
   }
 
   private expectBefore(real: Real, target: number) {

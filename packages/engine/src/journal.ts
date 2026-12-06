@@ -10,6 +10,7 @@ export const createJournal = (db: Sqlite) => {
   db.run(
     `CREATE TABLE IF NOT EXISTS ${journal} (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      undoes INTEGER,
       inverse TEXT NOT NULL DEFAULT '[]',
       touches TEXT NOT NULL DEFAULT '[]'
     )`,
@@ -30,6 +31,7 @@ const json = <S extends z.ZodType>(schema: S) =>
 
 const entry = z.object({
   seq,
+  undoes: seq.nullable(),
   inverse: json(z.array(action)),
   touches: json(z.array(touch)),
 });
@@ -41,12 +43,13 @@ const uniqueTouches = (touches: Touch[]) =>
 
 export const journaled = <R>(
   db: Sqlite,
-  work: (seq: Seq) => { result: R; changes: Change[] },
+  work: (seq: Seq) => { result: R; changes: Change[]; undoes?: Seq },
 ): Applied<R> =>
   db.transaction(() => {
     const appended = seq.parse(db.run(`INSERT INTO ${journal} DEFAULT VALUES`).lastInsertRowid);
-    const { result, changes } = work(appended);
-    db.run(`UPDATE ${journal} SET inverse = ?, touches = ? WHERE seq = ?`, [
+    const { result, changes, undoes = null } = work(appended);
+    db.run(`UPDATE ${journal} SET undoes = ?, inverse = ?, touches = ? WHERE seq = ?`, [
+      undoes,
       JSON.stringify(changes.map(({ inverse }) => inverse).toReversed()),
       JSON.stringify(uniqueTouches(changes.flatMap(({ touches }) => touches))),
       appended,
@@ -62,17 +65,17 @@ export const changedOneOrBatch = <R>(
     : { result: changed.result, changes: [changed.change] };
 
 export const findEntry = (db: Sqlite, target: Seq, before: Seq): Entry | undefined => {
-  const [row] = db.all(`SELECT seq, inverse, touches FROM ${journal} WHERE seq = ? AND seq < ?`, [
-    target,
-    before,
-  ]);
+  const [row] = db.all(
+    `SELECT seq, undoes, inverse, touches FROM ${journal} WHERE seq = ? AND seq < ?`,
+    [target, before],
+  );
   return row === undefined ? undefined : entry.parse(row);
 };
 
 export const entriesBetween = (db: Sqlite, after: Seq, before: Seq): Entry[] =>
   db
     .all(
-      `SELECT seq, inverse, touches FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`,
+      `SELECT seq, undoes, inverse, touches FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`,
       [after, before],
     )
     .map((row) => entry.parse(row));

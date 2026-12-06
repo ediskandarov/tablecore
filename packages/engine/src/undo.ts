@@ -32,6 +32,15 @@ const isLive = (db: Sqlite, requirement: Requirement) => {
   }
 };
 
+const inEffect = (later: Entry[]) => {
+  const ignored = new Set<Seq>();
+  for (const { seq, undoes } of later) {
+    if (ignored.has(seq) || undoes === null) continue;
+    if (later.some((entry) => entry.seq === undoes)) ignored.add(seq).add(undoes);
+  }
+  return later.filter(({ seq }) => !ignored.has(seq));
+};
+
 const conflictIn = (later: Entry[], needs: Touch[]) => {
   for (const entry of later) {
     const touched = entry.touches.filter((t) => needs.some((need) => overlaps(need, t)));
@@ -89,7 +98,7 @@ const run = (db: Sqlite, seq: Seq, action: Action): Action => {
 export const undo = (db: Sqlite, seq: Seq, target: Seq) => {
   const entry = findEntry(db, target, seq);
   if (entry === undefined) throw new UnknownIdError("seq", target);
-  const later = entriesBetween(db, target, seq);
+  const later = inEffect(entriesBetween(db, target, seq));
   const conflict = conflictIn(later, entry.inverse.flatMap(touchesOf));
   if (conflict !== undefined) throw conflict;
   const changes = entry.inverse.map((action): Change => {
@@ -102,5 +111,5 @@ export const undo = (db: Sqlite, seq: Seq, target: Seq) => {
     }
     return { inverse: run(db, seq, action), touches: touchesOf(action) };
   });
-  return { result: undoResult.parse({}), changes };
+  return { result: undoResult.parse({}), changes, undoes: target };
 };
