@@ -45,7 +45,7 @@ Type shape, trimmed to the decisions:
 ```ts
 // @tablecore/schema: every type below is z.input or z.output of these schemas
 fieldType: z.ZodEnum<["text", "number", "checkbox", "date", "link", "url", "email"]>  // reads brand date, url, email as CalendarDate, Url, Email
-columnFieldType: z.ZodEnum<["text", "number", "checkbox", "date"]>  // Field types stored in a Column
+columnFieldType: z.ZodEnum<["text", "number", "checkbox", "date", "url", "email"]>  // Field types stored in a Column
 fieldValue: { [T in FieldType]: z.ZodType }   // normalize_T, see Guarantee 1; link: RecordId[] without duplicates
 recordValue: { [T in FieldType]: z.ZodType }  // a Value or null in a Record; link: null reads as []
 name: z.ZodType<Name>                          // branded

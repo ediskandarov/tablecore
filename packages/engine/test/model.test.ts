@@ -661,6 +661,18 @@ const valueCandidates: Record<
     valid: [null, "2024-02-29", "0001-01-01", "9999-12-31"].map((value) => valid(value)),
     invalid: ["2023-02-29", "0000-01-01", "2024-1-1", 20240101].map(invalid),
   },
+  url: {
+    valid: [null, "https://example.com", "http://localhost:3000/a?b=1"].map((value) =>
+      valid(value),
+    ),
+    invalid: ["", "example.com", "ftp://example.com", "https://user:pw@example.com", 1].map(
+      invalid,
+    ),
+  },
+  email: {
+    valid: [null, "someone@example.com", "first+tag@example.co.uk"].map((value) => valid(value)),
+    invalid: ["", "someone", "someone@localhost", " someone@example.com", 1].map(invalid),
+  },
 };
 
 const linkCandidates = (records: RecordId[]) => {

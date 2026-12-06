@@ -13,12 +13,16 @@ import fc from "fast-check";
 import { z, ZodError } from "zod";
 
 import {
+  acceptedEmail,
   acceptedNumber,
+  acceptedUrl,
   nonBoolean,
   nonNumber,
   nonString,
   notADate,
+  notAnEmail,
   notATimestamp,
+  notAUrl,
   realDay,
   rejectedNumber,
   textWithLoneSurrogate,
@@ -33,6 +37,8 @@ const validValue = {
   number: acceptedNumber,
   checkbox: fc.boolean(),
   date: realDay,
+  url: acceptedUrl,
+  email: acceptedEmail,
 } satisfies Record<ColumnFieldType, fc.Arbitrary<unknown>>;
 
 const invalidValue = {
@@ -40,6 +46,8 @@ const invalidValue = {
   number: fc.oneof(rejectedNumber, nonNumber),
   checkbox: nonBoolean,
   date: notADate,
+  url: notAUrl,
+  email: notAnEmail,
 } satisfies Record<ColumnFieldType, fc.Arbitrary<unknown>>;
 
 const anyValue = fc.oneof(

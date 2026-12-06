@@ -30,7 +30,7 @@ describe("date", () => {
     withTable(eventsTable, (table, doc) => {
       const { result } = table.apply({ type: "createRecord", values: { due: "2024-02-29" } });
 
-      expect(table.read(result.recordId)).toEqual({
+      expect(table.read(result.recordId)).toEqual<unknown>({
         id: result.recordId,
         version: result.version,
         ...stamped,
@@ -53,7 +53,7 @@ describe("date", () => {
             values: { due: day },
           });
 
-          expect(table.read(result.recordId)["due"]).toBe(day);
+          expect<unknown>(table.read(result.recordId)["due"]).toBe(day);
         });
       }),
     );
@@ -131,8 +131,8 @@ describe("date", () => {
           if (rejected) {
             expect(read).toEqual(previous);
           } else {
-            expect(read["due"]).toBe(normalize.parse(input));
-            expect(read["due"]).toBe(normalize.parse(read["due"]));
+            expect<unknown>(read["due"]).toBe(normalize.parse(input));
+            expect<unknown>(read["due"]).toBe(normalize.parse(read["due"]));
           }
           expect(JSON.parse(JSON.stringify(read))).toEqual(read);
           expect(doc.checkInvariants()).toEqual([]);

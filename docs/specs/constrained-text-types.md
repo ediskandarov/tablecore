@@ -1,6 +1,6 @@
 # Guarantee 10: Constrained text types
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -41,15 +41,16 @@ End users keep websites and e-mail addresses in their Tables. Today a Host appli
 
 - **url**: Zod's `z.url()` restricted to the `http` and `https` protocols, plus the engine's own checks:
   - a non-empty host;
+  - no whitespace or control character anywhere;
   - at most 2048 characters;
-  - no username or password before the host.
+  - no `@` before the host, so no username or password, not even empty ones.
 
   So `localhost`, IP addresses and hosts with non-ASCII letters are accepted. Zod's `z.httpUrl()` is not used, because it rejects those and accepts credentials.
 
 - **email**: Zod's standard `z.email()`, with no further rule.
 - **Normalization**: identity for both. The Value is stored and read back exactly as written. `""` is rejected, and `null` clears the Field. Nothing is trimmed, lowercased or canonicalized.
 - Both rows go into Guarantee 1's Normalization table, with examples of accepted and rejected input.
-- Reads never check the rules again, so a Value written under an older rule stays readable.
+- Reads of url and email Values never check these rules again, so a Value written under an older rule stays readable. `checkInvariants()` does check them, so a rule that changed fails the build instead of the data.
 
 ### Storage
 

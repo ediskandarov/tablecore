@@ -2,6 +2,8 @@ import { describe, expectTypeOf, test } from "bun:test";
 
 import { openDocument, type Table } from "@tablecore/engine";
 import {
+  type CalendarDate,
+  type Email,
   type FieldId,
   type Name,
   name,
@@ -14,6 +16,7 @@ import {
   tableId,
   type Timestamp,
   timestamp,
+  type Url,
   type Version,
 } from "@tablecore/schema";
 
@@ -57,7 +60,7 @@ describe("end-to-end types", () => {
         title: string | null;
         estimate: number | null;
         done: boolean | null;
-        due: string | null;
+        due: CalendarDate | null;
       }>();
 
       compileOnly(() => {
@@ -69,6 +72,63 @@ describe("end-to-end types", () => {
         // @ts-expect-error updateRecord requires a RecordId, not a plain number
         table.apply({ type: "updateRecord", recordId: 1, expectedVersion: version, values: {} });
       });
+    } finally {
+      doc.close();
+    }
+  });
+
+  test("url, email and date Values are written as plain strings and read as Url, Email and CalendarDate", () => {
+    const doc = openDocument(":memory:");
+    try {
+      const { result } = doc.apply({
+        type: "createTable",
+        name: "contacts",
+        label: "Contacts",
+        fields: [
+          { name: "site", label: "Site", fieldType: "url" },
+          { name: "mail", label: "Mail", fieldType: "email" },
+          { name: "born", label: "Born", fieldType: "date" },
+        ],
+      });
+      const table = doc.table(result.tableId);
+      const site: string = "https://example.com";
+      const mail: string = "someone@example.com";
+      const born: string = "2000-01-01";
+
+      const created = table.apply({ type: "createRecord", values: { site, mail, born } });
+      table.apply({
+        type: "updateRecord",
+        recordId: created.result.recordId,
+        expectedVersion: created.result.version,
+        values: { site, mail, born },
+      });
+      const record = table.read(created.result.recordId);
+      expectTypeOf(record.site).toEqualTypeOf<Url | null>();
+      expectTypeOf(record.mail).toEqualTypeOf<Email | null>();
+      expectTypeOf(record.born).toEqualTypeOf<CalendarDate | null>();
+
+      const values = table.recordSchema().shape;
+      expectTypeOf(values.site.parse(site)).toEqualTypeOf<Url | null>();
+      expectTypeOf(values.mail.parse(mail)).toEqualTypeOf<Email | null>();
+      expectTypeOf(values.born.parse(born)).toEqualTypeOf<CalendarDate | null>();
+      expectTypeOf<Url>().toExtend<string>();
+      expectTypeOf<Email>().not.toExtend<Url>();
+      expectTypeOf<Url>().not.toExtend<CalendarDate>();
+
+      const sendTo = (address: Email) => address;
+      const visit = (link: Url) => link;
+      compileOnly(() => {
+        // @ts-expect-error a plain string is not an Email
+        sendTo(mail);
+        // @ts-expect-error a plain string is not a Url
+        visit(site);
+        // @ts-expect-error an Email is not a Url
+        if (record.mail !== null) visit(record.mail);
+        // @ts-expect-error a url Field does not take a number
+        table.apply({ type: "createRecord", values: { site: 1 } });
+      });
+      if (record.mail !== null) sendTo(record.mail);
+      if (record.site !== null) visit(record.site);
     } finally {
       doc.close();
     }
@@ -152,7 +212,7 @@ describe("end-to-end types", () => {
       const record = doc.table(described.id).read(result.recordId);
       expectTypeOf(record.id).toEqualTypeOf<RecordId>();
       expectTypeOf(record["anything"]).toEqualTypeOf<
-        string | number | boolean | RecordId[] | null | undefined
+        string | number | boolean | RecordId[] | CalendarDate | Url | Email | null | undefined
       >();
     });
   });
@@ -181,7 +241,7 @@ describe("end-to-end types", () => {
         // @ts-expect-error addField takes one Field, not a list
         doc.apply({ ...op, fields: [] });
         // @ts-expect-error a Field type must be one the engine knows
-        doc.apply({ ...op, fieldType: "url" });
+        doc.apply({ ...op, fieldType: "phone" });
         // @ts-expect-error addField requires a Label
         doc.apply({ type: "addField", tableId: described.id, name: "due", fieldType: "date" });
       });
