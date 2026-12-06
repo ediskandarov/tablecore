@@ -22,6 +22,7 @@ describe("text", () => {
 
       expect(table.read(result.recordId)).toEqual({
         id: result.recordId,
+        version: result.version,
         title: "hello",
         body: null,
       });
@@ -33,7 +34,12 @@ describe("text", () => {
       fc.property(wellFormedText, (text) => {
         withNotes((table) => {
           const { result } = table.apply({ type: "createRecord", values: {} });
-          table.apply({ type: "updateRecord", recordId: result.recordId, values: { title: text } });
+          table.apply({
+            type: "updateRecord",
+            recordId: result.recordId,
+            expectedVersion: result.version,
+            values: { title: text },
+          });
 
           expect(table.read(result.recordId)["title"]).toBe(text);
         });
@@ -52,6 +58,7 @@ describe("text", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { title: bad },
             }),
           );
@@ -71,7 +78,12 @@ describe("text", () => {
       fc.property(wellFormedText, (text) => {
         withNotes((table) => {
           const { result } = table.apply({ type: "createRecord", values: { title: text } });
-          table.apply({ type: "updateRecord", recordId: result.recordId, values: { title: null } });
+          table.apply({
+            type: "updateRecord",
+            recordId: result.recordId,
+            expectedVersion: result.version,
+            values: { title: null },
+          });
 
           expect(table.read(result.recordId)["title"]).toBeNull();
         });
@@ -105,6 +117,7 @@ describe("text", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { title: input },
             });
           } catch (error) {

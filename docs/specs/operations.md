@@ -33,7 +33,7 @@ Two kinds of Operation, both plain data validated by Zod: schema Operations thro
 
 ### Names, Labels and ids
 
-- **Name**: `^[a-z][a-z0-9_]*$`, at most 64 characters, never `id` or `sqlite_*`, unique among live Tables of a Document or live Fields of a Table. Validated, never derived or repaired (ADR 0009).
+- **Name**: `^[a-z][a-z0-9_]*$`, at most 64 characters, never `id`, `version` or `sqlite_*`, unique among live Tables of a Document or live Fields of a Table. Validated, never derived or repaired (ADR 0009).
 - **Label**: required string stored as given; rejected if empty, whitespace-only, longer than 255 characters, or containing control characters or lone surrogates. Not unique.
 - `tableId`, `fieldId`, `recordId`: `INTEGER PRIMARY KEY AUTOINCREMENT`, never reused.
 - All Columns are nullable; `NULL` means no Value. Field order is the client's concern.
@@ -58,7 +58,7 @@ recordSchemaOf(fields): RecordSchema<F>        // the same Record schema on clie
 openDocument(path: string): Document           // ":memory:" for tests
 
 Document
-  apply<F>(op: CreateTableInput<F>, options?: { expectedRevision?: number }): { seq; revision; result: { tableId: TableId<F>; fieldIds: FieldId[] } }
+  apply<F>(op: CreateTableInput<F>, options?: { expectedRevision?: Revision }): { seq; revision; result: { tableId: TableId<F>; fieldIds: FieldId[] } }
   apply(op: { type: "undo"; seq: Seq }): { seq; revision; result: {} }
   table<F>(tableId: TableId<F>): Table<F>      // F: the Fields createTable declared, or any Fields for an id from schema()
   schema(): DocumentSchema & { revision }
@@ -67,8 +67,8 @@ Document
   close(): void
 
 Table<F>
-  apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: number }): { seq; result }
-  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; [name]: Value | null }
+  apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): { seq; result }
+  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; version: Version; [name]: Value | null }
   recordSchema(): RecordSchema<F>              // strict; writes use .omit({ id: true }).partial()
 ```
 
@@ -82,12 +82,12 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | `addField`     | `doc.apply`                | `tableId`, `name`, `label`, `fieldType`                             | `fieldId`             |
 | `renameField`  | `doc.apply`                | `fieldId`, `name?`, `label?`                                        |                       |
 | `deleteField`  | `doc.apply`                | `fieldId`                                                           |                       |
-| `createRecord` | `table.apply`              | `values` (missing Fields have no Value)                             | `recordId`            |
-| `updateRecord` | `table.apply`              | `recordId`, `values` (missing Fields unchanged)                     |                       |
+| `createRecord` | `table.apply`              | `values` (missing Fields have no Value)                             | `recordId`, `version` |
+| `updateRecord` | `table.apply`              | `recordId`, `expectedVersion`, `values` (missing Fields unchanged)  | `version`             |
 | `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table | tuple of results      |
 | `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                      |                       |
 
-- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, an unknown id and an undo refused by a Conflict (`ConflictError`) are rejected with errors distinct from validation errors.
+- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; both are distinct from validation errors.
 - Changing a Field's type is not an Operation yet.
 - A rename of a Name is an `ALTER TABLE … RENAME` in the same transaction as the Metadata change.
 - Delete is soft: the Table or Column is renamed to an engine name starting with `_`, freeing its Name, and disappears from `schema()` and `recordSchema()`.
@@ -116,7 +116,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 3 Operation atomicity          | one `BEGIN IMMEDIATE` transaction per Operation, `batch`                                                                            |
 | 4 Schema conformance           | `recordSchema` and `read` follow the current Metadata after any Operation, record-conformance invariant                             |
 | 5 Reversibility                | `seq` in every result, Journal of inverses and touches, undo, `ConflictError`, `prune`, soft-delete invariant                       |
-| 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Journal invariants                                                                             |
+| 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Record Version, `expectedVersion`, undo conflicts by Version, Journal invariants               |
 | 7 Identifier safety            | quoting of every identifier, Name validation as the only path for user text into SQL                                                |
 
 ## Testing Decisions

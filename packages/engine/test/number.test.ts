@@ -18,7 +18,11 @@ describe("number", () => {
     withTable(pricesTable, (table) => {
       const { result } = table.apply({ type: "createRecord", values: { amount: 1.5 } });
 
-      expect(table.read(result.recordId)).toEqual({ id: result.recordId, amount: 1.5 });
+      expect(table.read(result.recordId)).toEqual({
+        id: result.recordId,
+        version: result.version,
+        amount: 1.5,
+      });
     });
   });
 
@@ -52,6 +56,7 @@ describe("number", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { amount: bad },
             });
           } catch (caught) {
@@ -92,6 +97,7 @@ describe("number", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { amount: input },
             });
           } catch (error) {

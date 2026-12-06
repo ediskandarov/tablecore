@@ -9,6 +9,7 @@ import {
   type TableId,
   tableId,
   type Touch,
+  version,
 } from "@tablecore/schema";
 import { z } from "zod";
 
@@ -25,14 +26,37 @@ export const action = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("deleteField"), tableId, fieldId }),
   z.strictObject({ type: z.literal("restoreField"), tableId, fieldId, name }),
   z.strictObject({ type: z.literal("renameField"), tableId, fieldId, name, label }),
-  z.strictObject({ type: z.literal("writeValues"), tableId, recordId, values: storedValues }),
-  z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId }),
-  z.strictObject({ type: z.literal("insertRecord"), tableId, recordId, values: storedValues }),
+  z.strictObject({
+    type: z.literal("writeValues"),
+    tableId,
+    recordId,
+    expectedVersion: version,
+    version,
+    values: storedValues,
+  }),
+  z.strictObject({ type: z.literal("deleteRecord"), tableId, recordId, expectedVersion: version }),
+  z.strictObject({
+    type: z.literal("insertRecord"),
+    tableId,
+    recordId,
+    version,
+    values: storedValues,
+  }),
 ]);
 
 export type Action = z.output<typeof action>;
 
 export type ActionOf<T extends Action["type"]> = Extract<Action, { type: T }>;
+
+export type SchemaChange = { inverse: Action; touches: Touch[] };
+
+export type RecordChange = { inverse: Action };
+
+export type Change = SchemaChange | RecordChange;
+
+export type Changed<R, C extends Change = Change> = { result: R; change: C };
+
+export type RecordRef = { tableId: TableId; recordId: RecordId };
 
 export const touched = {
   table: (tableId: TableId, name?: Name): Touch[] => [
@@ -43,32 +67,15 @@ export const touched = {
     { kind: "field", tableId, fieldId },
     ...(name === undefined ? [] : [{ kind: "fieldName", tableId, name } as const]),
   ],
-  record: (tableId: TableId, recordId: RecordId): Touch[] => [
-    { kind: "record", tableId, recordId },
-  ],
-  values: (tableId: TableId, recordId: RecordId, values: StoredValues): Touch[] =>
-    values.map(([fieldId]) => ({ kind: "value", tableId, recordId, fieldId })),
+  record: ({ tableId, recordId }: RecordRef): Touch[] => [{ kind: "record", tableId, recordId }],
 };
 
 export type Requirement = Extract<Touch, { kind: "table" | "field" }>;
 
-const keyOf = (touch: Touch) =>
-  JSON.stringify(Object.entries(touch).toSorted(([a], [b]) => a.localeCompare(b)));
+export const keyOf = (value: Touch | RecordRef) =>
+  JSON.stringify(Object.entries(value).toSorted(([a], [b]) => a.localeCompare(b)));
 
 export const sameTouch = (a: Touch, b: Touch) => keyOf(a) === keyOf(b);
 
-const sameRecord = (a: { tableId: TableId; recordId: RecordId }, b: typeof a) =>
-  a.tableId === b.tableId && a.recordId === b.recordId;
-
-export const overlaps = (need: Touch, touch: Touch) => {
-  if (need.kind === "record" && touch.kind === "value") return sameRecord(need, touch);
-  if (need.kind === "value" && touch.kind === "record") return sameRecord(need, touch);
-  return sameTouch(need, touch);
-};
-
-export const inside = (container: Touch, touch: Touch) => {
-  if (container.kind === "table") return "tableId" in touch && touch.tableId === container.tableId;
-  if (container.kind === "field")
-    return touch.kind === "value" && touch.fieldId === container.fieldId;
-  return false;
-};
+export const inside = (container: Touch, touch: Touch) =>
+  container.kind === "table" && "tableId" in touch && touch.tableId === container.tableId;

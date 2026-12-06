@@ -3,7 +3,10 @@ import {
   type FieldMetadata,
   type RecordId,
   recordId,
+  type Seq,
   type TableMetadata,
+  type Version,
+  version,
 } from "@tablecore/schema";
 
 import { storedValue, type StoredValues } from "./actions.ts";
@@ -14,10 +17,48 @@ import { quote, type Sqlite } from "./sqlite.ts";
 
 export const idColumn = quote("id");
 
-export const assertRecordExists = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
-  const [row] = db.all(`SELECT 1 FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
-  if (row === undefined) throw new UnknownIdError("record", recordId);
+export const versionColumn = quote("version");
+
+export const versionAt = (seq: Seq): Version => version.parse(seq);
+
+export const findVersion = (
+  db: Sqlite,
+  table: TableMetadata,
+  recordId: RecordId,
+): Version | undefined => {
+  const [row] = db.all(`SELECT ${versionColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [
+    recordId,
+  ]);
+  return row === undefined ? undefined : version.parse(row["version"]);
 };
+
+export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Version => {
+  const found = findVersion(db, table, recordId);
+  if (found === undefined) throw new UnknownIdError("record", recordId);
+  return found;
+};
+
+export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq) =>
+  db
+    .all(
+      `SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} WHERE ${versionColumn} > ? ORDER BY ${idColumn}`,
+      [after],
+    )
+    .map((row) => ({
+      recordId: recordId.parse(row["id"]),
+      version: version.parse(row["version"]),
+    }));
+
+export const setVersion = (
+  db: Sqlite,
+  table: TableMetadata,
+  recordId: RecordId,
+  newVersion: Version,
+) =>
+  db.run(`UPDATE ${quote(table.name)} SET ${versionColumn} = ? WHERE ${idColumn} = ?`, [
+    newVersion,
+    recordId,
+  ]);
 
 const fieldOf = (table: TableMetadata, fieldId: FieldId): FieldMetadata => {
   const field = table.fields.find(({ id }) => id === fieldId);
@@ -74,35 +115,45 @@ export const replaceValues = (
   return old;
 };
 
-export const insertRecord = (db: Sqlite, table: TableMetadata, values: StoredValues) => {
+export const insertRecord = (
+  db: Sqlite,
+  table: TableMetadata,
+  newVersion: Version,
+  values: StoredValues,
+) => {
   const fields = values.map(([fieldId]) => fieldOf(table, fieldId));
-  const sql =
-    fields.length === 0
-      ? `INSERT INTO ${quote(table.name)} DEFAULT VALUES`
-      : `INSERT INTO ${quote(table.name)} (${fields.map(({ name }) => quote(name)).join(", ")}) VALUES (${fields.map(({ fieldType }) => placeholderOf(fieldType)).join(", ")})`;
+  const names = [versionColumn, ...fields.map(({ name }) => quote(name))];
+  const placeholders = ["?", ...fields.map(({ fieldType }) => placeholderOf(fieldType))];
   return recordId.parse(
     db.run(
-      sql,
-      values.map(([, value]) => value),
+      `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${placeholders.join(", ")})`,
+      [newVersion, ...values.map(([, value]) => value)],
     ).lastInsertRowid,
   );
 };
 
-export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId): StoredValues => {
+export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
   const columns = fieldColumnsOf(db, table);
   const [row] = db.all(
-    `SELECT ${[idColumn, ...columns.map(({ column }) => quote(column))].join(", ")} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
+    `SELECT ${[versionColumn, ...columns.map(({ column }) => quote(column))].join(", ")} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
   db.run(`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
-  return columns.map(({ field, column }) => [field.id, storedValue.parse(row[column])]);
+  return {
+    version: version.parse(row["version"]),
+    values: columns.map(({ field, column }): StoredValues[number] => [
+      field.id,
+      storedValue.parse(row[column]),
+    ]),
+  };
 };
 
 export const insertRow = (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
+  restoredVersion: Version,
   values: StoredValues,
 ) => {
   const columns = fieldColumnsOf(db, table);
@@ -110,10 +161,10 @@ export const insertRow = (
     const found = columns.find(({ field }) => field.id === fieldId);
     return found === undefined ? [] : [{ ...found, value }];
   });
-  const names = [idColumn, ...written.map(({ column }) => quote(column))];
-  const placeholders = ["?", ...written.map(({ field }) => placeholderOf(field.fieldType))];
+  const names = [idColumn, versionColumn, ...written.map(({ column }) => quote(column))];
+  const placeholders = ["?", "?", ...written.map(({ field }) => placeholderOf(field.fieldType))];
   db.run(
     `INSERT INTO ${quote(table.name)} (${names.join(", ")}) VALUES (${placeholders.join(", ")})`,
-    [recordId, ...written.map(({ value }) => value)],
+    [recordId, restoredVersion, ...written.map(({ value }) => value)],
   );
 };

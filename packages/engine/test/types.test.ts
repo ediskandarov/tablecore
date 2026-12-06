@@ -6,9 +6,12 @@ import {
   type Name,
   type RecordId,
   recordId,
+  type Revision,
+  revision,
   type Seq,
   type TableId,
   tableId,
+  type Version,
 } from "@tablecore/schema";
 
 import { withNotes } from "./support.ts";
@@ -40,10 +43,11 @@ describe("end-to-end types", () => {
         type: "createRecord",
         values: { title: "a", estimate: 1, done: false, due: "2026-01-01" },
       });
-      expectTypeOf(created.result.recordId).toEqualTypeOf<RecordId>();
+      expectTypeOf(created.result).toEqualTypeOf<{ recordId: RecordId; version: Version }>();
 
       expectTypeOf(table.read(created.result.recordId)).toEqualTypeOf<{
         id: RecordId;
+        version: Version;
         title: string | null;
         estimate: number | null;
         done: boolean | null;
@@ -55,8 +59,9 @@ describe("end-to-end types", () => {
         table.apply({ type: "createRecord", values: { estimate: "1" } });
         // @ts-expect-error an unknown Field Name does not compile
         table.apply({ type: "createRecord", values: { titel: "a" } });
+        const { version } = created.result;
         // @ts-expect-error updateRecord requires a RecordId, not a plain number
-        table.apply({ type: "updateRecord", recordId: 1, values: {} });
+        table.apply({ type: "updateRecord", recordId: 1, expectedVersion: version, values: {} });
       });
     } finally {
       doc.close();
@@ -105,7 +110,11 @@ describe("end-to-end types", () => {
         fieldType: "date",
       } as const;
 
-      expectTypeOf(doc.apply(op)).toEqualTypeOf<{ seq: Seq; result: { fieldId: FieldId } }>();
+      expectTypeOf(doc.apply(op)).toEqualTypeOf<{
+        seq: Seq;
+        revision: Revision;
+        result: { fieldId: FieldId };
+      }>();
 
       compileOnly(() => {
         // @ts-expect-error a plain number is not a TableId
@@ -130,10 +139,10 @@ describe("end-to-end types", () => {
 
       expectTypeOf(
         doc.apply({ type: "renameTable", tableId: described.id, label: "Memos" }),
-      ).toEqualTypeOf<{ seq: Seq; result: Record<string, never> }>();
+      ).toEqualTypeOf<{ seq: Seq; revision: Revision; result: Record<string, never> }>();
       expectTypeOf(
         doc.apply({ type: "renameField", fieldId: title.id, name: "headline" }),
-      ).toEqualTypeOf<{ seq: Seq; result: Record<string, never> }>();
+      ).toEqualTypeOf<{ seq: Seq; revision: Revision; result: Record<string, never> }>();
 
       compileOnly(() => {
         // @ts-expect-error a plain number is not a TableId
@@ -158,10 +167,12 @@ describe("end-to-end types", () => {
 
       expectTypeOf(doc.apply({ type: "deleteField", fieldId: field.id })).toEqualTypeOf<{
         seq: Seq;
+        revision: Revision;
         result: Record<string, never>;
       }>();
       expectTypeOf(doc.apply({ type: "deleteTable", tableId: described.id })).toEqualTypeOf<{
         seq: Seq;
+        revision: Revision;
         result: Record<string, never>;
       }>();
 
@@ -200,15 +211,22 @@ describe("end-to-end types", () => {
       expectTypeOf(result[2]).toEqualTypeOf<Record<string, never>>();
       expectTypeOf(doc.table(result[0].tableId)).toEqualTypeOf<Table<typeof tasksTable.fields>>();
 
-      const existing = table.apply({ type: "createRecord", values: {} }).result.recordId;
+      const existing = table.apply({ type: "createRecord", values: {} }).result;
       const created = table.apply({
         type: "batch",
         operations: [
           { type: "createRecord", values: { title: "a" } },
-          { type: "updateRecord", recordId: existing, values: { body: null } },
+          {
+            type: "updateRecord",
+            recordId: existing.recordId,
+            expectedVersion: existing.version,
+            values: { body: null },
+          },
         ],
       });
-      expectTypeOf(created.result).toEqualTypeOf<[{ recordId: RecordId }, Record<string, never>]>();
+      expectTypeOf(created.result).toEqualTypeOf<
+        [{ recordId: RecordId; version: Version }, { version: Version }]
+      >();
 
       compileOnly(() => {
         const nested = { type: "batch", operations: [] } as const;
@@ -239,6 +257,7 @@ describe("end-to-end types", () => {
 
       expectTypeOf(doc.apply({ type: "undo", seq: created.seq })).toEqualTypeOf<{
         seq: Seq;
+        revision: Revision;
         result: Record<string, never>;
       }>();
       expectTypeOf(doc.prune({ keepLast: 0 })).toEqualTypeOf<void>();
@@ -256,6 +275,74 @@ describe("end-to-end types", () => {
         doc.apply({ type: "batch", operations: [{ type: "undo", seq: created.seq }] });
         // @ts-expect-error prune takes how many entries to keep
         doc.prune({ seq: created.seq });
+      });
+    });
+  });
+
+  test("updateRecord requires the Version it was based on, and returns the new one", () => {
+    withNotes((table) => {
+      const created = table.apply({ type: "createRecord", values: {} });
+      const { recordId, version } = created.result;
+
+      expectTypeOf(
+        table.apply({ type: "updateRecord", recordId, expectedVersion: version, values: {} }),
+      ).toEqualTypeOf<{ seq: Seq; result: { version: Version } }>();
+      expectTypeOf(table.read(recordId).version).toEqualTypeOf<Version>();
+      expectTypeOf(table.recordSchema().shape.version.parse(1)).toEqualTypeOf<Version>();
+
+      compileOnly(() => {
+        // @ts-expect-error updateRecord requires an expectedVersion
+        table.apply({ type: "updateRecord", recordId, values: {} });
+        // @ts-expect-error a plain number is not a Version
+        table.apply({ type: "updateRecord", recordId, expectedVersion: 1, values: {} });
+        // @ts-expect-error a seq is not a Version
+        table.apply({ type: "updateRecord", recordId, expectedVersion: created.seq, values: {} });
+        // @ts-expect-error a RecordId is not a Version
+        table.apply({ type: "updateRecord", recordId, expectedVersion: recordId, values: {} });
+        // @ts-expect-error createRecord takes no expectedVersion
+        table.apply({ type: "createRecord", expectedVersion: version, values: {} });
+        // @ts-expect-error a write never takes version in values
+        table.apply({ type: "createRecord", values: { version } });
+      });
+    });
+  });
+
+  test("schema() and every doc.apply carry the Revision, which any apply can expect", () => {
+    withNotes((table, doc) => {
+      const { revision: current, tables } = doc.schema();
+      expectTypeOf(current).toEqualTypeOf<Revision>();
+      const [described] = tables;
+      if (described === undefined) throw new Error("notes is described");
+
+      const renamed = doc.apply(
+        { type: "renameTable", tableId: described.id, label: "Memos" },
+        { expectedRevision: current },
+      );
+      expectTypeOf(renamed.revision).toEqualTypeOf<Revision>();
+      const created = table.apply(
+        { type: "createRecord", values: {} },
+        { expectedRevision: renamed.revision },
+      );
+      expectTypeOf(created).toEqualTypeOf<{
+        seq: Seq;
+        result: { recordId: RecordId; version: Version };
+      }>();
+      doc.apply({ type: "undo", seq: created.seq }, { expectedRevision: renamed.revision });
+      doc.apply(
+        { type: "batch", operations: [{ type: "deleteTable", tableId: described.id }] },
+        { expectedRevision: revision.parse(2) },
+      );
+
+      const remove = { type: "deleteTable", tableId: described.id } as const;
+      compileOnly(() => {
+        // @ts-expect-error a plain number is not a Revision
+        doc.apply(remove, { expectedRevision: 2 });
+        // @ts-expect-error a plain number is not a Revision
+        table.apply({ type: "createRecord", values: {} }, { expectedRevision: 2 });
+        // @ts-expect-error a seq is not a Revision
+        doc.apply({ type: "undo", seq: created.seq }, { expectedRevision: created.seq });
+        // @ts-expect-error apply options take nothing but expectedRevision
+        doc.apply(remove, { expectedRevision: current, force: true });
       });
     });
   });

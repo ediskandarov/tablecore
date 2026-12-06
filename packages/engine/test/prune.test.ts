@@ -3,14 +3,34 @@ import { describe, expect, test } from "bun:test";
 import { UnknownIdError } from "@tablecore/engine";
 import { ZodError } from "zod";
 
-import { corruptDocument, notesTable, rejectionOf, untypedPrune, withNotes } from "./support.ts";
+import {
+  corruptDocument,
+  notesTable,
+  rejectionOf,
+  untypedPrune,
+  versionAt,
+  withNotes,
+} from "./support.ts";
 
 describe("prune", () => {
   test("keeps the latest entries: a dropped one can no longer be undone, a kept one can", () => {
     withNotes((notes, doc) => {
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
-      const dropped = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
-      const kept = notes.apply({ type: "updateRecord", recordId, values: { body: "c" } });
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
+      const dropped = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "b" },
+      });
+      const kept = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: versionAt(dropped.seq),
+        values: { body: "c" },
+      });
 
       doc.prune({ keepLast: 1 });
 
@@ -19,7 +39,12 @@ describe("prune", () => {
         id: dropped.seq,
       });
       doc.apply({ type: "undo", seq: kept.seq });
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "b", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(dropped.seq),
+        title: "b",
+        body: null,
+      });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -81,7 +106,7 @@ describe("prune", () => {
 
       doc.prune({ keepLast: 0 });
       expect(doc.checkInvariants()).toEqual([]);
-      expect(doc.schema()).toEqual({ tables: [] });
+      expect(doc.schema().tables).toEqual([]);
     });
   });
 

@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-const reserved = (value: string) => value === "id" || value.startsWith("sqlite_");
+export const engineColumns = ["id", "version"] as const;
+
+export type EngineColumn = (typeof engineColumns)[number];
+
+export const isEngineColumn = (value: string): value is EngineColumn =>
+  engineColumns.some((column) => column === value);
+
+const reserved = (value: string) => isEngineColumn(value) || value.startsWith("sqlite_");
 
 export const name = z
   .string()

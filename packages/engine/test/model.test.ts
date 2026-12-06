@@ -11,6 +11,7 @@ import {
   addFieldResult,
   createRecordResult,
   createTableResult,
+  type DocumentSchema,
   type FieldId,
   fieldId,
   type FieldType,
@@ -19,9 +20,11 @@ import {
   type RecordId,
   recordId,
   recordSchemaOf,
+  revision,
   type TableId,
   tableId,
   type Touch,
+  updateRecordResult,
 } from "@tablecore/schema";
 import fc from "fast-check";
 import { z, ZodError } from "zod";
@@ -32,7 +35,7 @@ type Value = string | number | boolean;
 type Values = [FieldId, Value | null][];
 type FieldModel = { id: FieldId; name: string; label: string; fieldType: FieldType };
 type Deleted<T> = T & { deletedSeq: number };
-type RecordModel = { id: RecordId; values: Map<FieldId, Value | null> };
+type RecordModel = { id: RecordId; version: number; values: Map<FieldId, Value | null> };
 type TableModel = {
   id: TableId;
   name: string;
@@ -48,19 +51,33 @@ type Inverse =
   | { do: "deleteField"; tableId: TableId; fieldId: FieldId }
   | { do: "restoreField"; tableId: TableId; fieldId: FieldId; name: string }
   | { do: "renameField"; tableId: TableId; fieldId: FieldId; name: string; label: string }
-  | { do: "writeValues"; tableId: TableId; recordId: RecordId; values: Values }
-  | { do: "deleteRecord"; tableId: TableId; recordId: RecordId }
-  | { do: "insertRecord"; tableId: TableId; recordId: RecordId; values: Values };
+  | {
+      do: "writeValues";
+      tableId: TableId;
+      recordId: RecordId;
+      expectedVersion: number;
+      version: number;
+      values: Values;
+    }
+  | { do: "deleteRecord"; tableId: TableId; recordId: RecordId; expectedVersion: number }
+  | { do: "insertRecord"; tableId: TableId; recordId: RecordId; version: number; values: Values };
 type Effect = { inverse: Inverse; touches: Touch[] };
-type Entry = { seq: number; undoes?: number; inverse: Inverse[]; touches: Touch[] };
+type Entry = {
+  seq: number;
+  undoes?: number;
+  schema: boolean;
+  inverse: Inverse[];
+  touches: Touch[];
+};
 type Model = {
   tables: TableModel[];
   deletedTables: Deleted<TableModel>[];
   journal: Entry[];
   nextSeq: number;
+  revision: number;
   pruned: { seqs: number[]; tableIds: TableId[]; fieldIds: FieldId[] };
 };
-type Snapshot = { schema: unknown; records: Record<string, unknown> };
+type Snapshot = { schema: DocumentSchema; records: Record<string, unknown> };
 type Real = {
   doc: Document;
   readonly path: string;
@@ -73,13 +90,16 @@ type Real = {
 type Rejection =
   | { by: "zod"; paths: PropertyKey[][] }
   | { by: "unknownId"; kind?: "seq" }
-  | { by: "conflict"; seq: number; touched: Touch[] };
-type Placeholder = (placeholderId: () => number) => unknown;
-type Outcome =
-  Rejection | { by: "none"; placeholder: Placeholder; commit: (result: unknown) => Effect };
+  | { by: "conflict"; seq: number; touched: Touch[] }
+  | { by: "revision"; revision: number }
+  | { by: "version"; recordId: number; version: number };
+type Placeholder = (placeholderId: () => number, seq: number) => unknown;
+type Commit = (result: unknown, seq: number) => Effect;
+type Outcome = Rejection | { by: "none"; placeholder: Placeholder; commit: Commit };
 type Plan = { op: unknown; outcome: Outcome };
 type Step<M> = { plan(model: M, targets: M): Plan; toString(): string };
-type Target = { apply(op: unknown): unknown };
+type Target = { apply(op: unknown, options?: unknown): unknown };
+type Options = { expectedRevision: number } | undefined;
 
 type Tagged = { value: string; valid: boolean };
 
@@ -107,10 +127,11 @@ const unknownId = 999_999;
 
 const zod = (...paths: PropertyKey[][]): Rejection => ({ by: "zod", paths });
 const unknown: Rejection = { by: "unknownId" };
-const accepted = (
-  commit: (result: unknown) => Effect,
-  placeholder: Placeholder = () => ({}),
-): Outcome => ({ by: "none", placeholder, commit });
+const accepted = (commit: Commit, placeholder: Placeholder = () => ({})): Outcome => ({
+  by: "none",
+  placeholder,
+  commit,
+});
 
 const touchKey = (touch: Touch) =>
   JSON.stringify(Object.entries(touch).toSorted(([a], [b]) => a.localeCompare(b)));
@@ -126,9 +147,29 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
   if (rejection.by === "conflict") {
     expect(error).toBeInstanceOf(ConflictError);
     if (!(error instanceof ConflictError)) return;
-    expect({ seq: error.seq, touched: sortedTouches(error.touched) }).toEqual<unknown>({
-      seq: rejection.seq,
-      touched: sortedTouches(rejection.touched),
+    const { conflict } = error;
+    expect(
+      conflict.reason === "undo"
+        ? { seq: conflict.seq, touched: sortedTouches(conflict.touched) }
+        : conflict,
+    ).toEqual<unknown>({ seq: rejection.seq, touched: sortedTouches(rejection.touched) });
+    return;
+  }
+  if (rejection.by === "version") {
+    expect(error).toBeInstanceOf(ConflictError);
+    expect(
+      error instanceof ConflictError && { conflict: error.conflict, path: error.path },
+    ).toEqual<unknown>({
+      conflict: { reason: "version", recordId: rejection.recordId, version: rejection.version },
+      path: prefix,
+    });
+    return;
+  }
+  if (rejection.by === "revision") {
+    expect(error).toBeInstanceOf(ConflictError);
+    expect(error instanceof ConflictError && error.conflict).toEqual<unknown>({
+      reason: "revision",
+      revision: rejection.revision,
     });
     return;
   }
@@ -148,23 +189,39 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
 const batchOf = (operations: unknown[]) => ({ type: "batch", operations });
 
 const appliedOf = (applied: unknown) =>
-  z.object({ seq: z.number(), result: z.unknown() }).parse(applied);
+  z
+    .strictObject({ seq: z.number(), revision: z.number().optional(), result: z.unknown() })
+    .parse(applied);
 
-type Applied = { seq: number; effects: Effect[]; undoes?: number } | undefined;
+type Applied =
+  { seq: number; revision: number | undefined; effects: Effect[]; undoes?: number } | undefined;
 
-const applyOne = (target: Target, { op, outcome }: Plan): Applied => {
+type Journaled = (NonNullable<Applied> & { schema: boolean; viaDocument: boolean }) | undefined;
+
+const applyOne = (
+  target: Target,
+  { op, outcome }: Plan,
+  options: Options,
+  nextSeq: number,
+): Applied => {
   if (outcome.by === "none") {
-    const { seq, result } = appliedOf(target.apply(op));
-    return { seq, effects: [outcome.commit(result)] };
+    const { seq, revision, result } = appliedOf(target.apply(op, options));
+    return { seq, revision, effects: [outcome.commit(result, nextSeq)] };
   }
   expectRejection(
-    rejectionOf(() => target.apply(op)),
+    rejectionOf(() => target.apply(op, options)),
     outcome,
   );
   return undefined;
 };
 
-const applyBatch = <M>(target: Target, model: M, steps: Step<M>[]): Applied => {
+const applyBatch = <M>(
+  target: Target,
+  model: M,
+  steps: Step<M>[],
+  options: Options,
+  nextSeq: number,
+): Applied => {
   const targets = structuredClone(model);
   const predicted = structuredClone(model);
   const plans: Plan[] = [];
@@ -174,7 +231,7 @@ const applyBatch = <M>(target: Target, model: M, steps: Step<M>[]): Applied => {
   for (const step of steps) {
     const plan = step.plan(predicted, targets);
     if (failed === -1 && plan.outcome.by === "none") {
-      plan.outcome.commit(plan.outcome.placeholder(placeholderId));
+      plan.outcome.commit(plan.outcome.placeholder(placeholderId, nextSeq), nextSeq);
     } else if (failed === -1) failed = plans.length;
     plans.push(plan);
   }
@@ -182,20 +239,20 @@ const applyBatch = <M>(target: Target, model: M, steps: Step<M>[]): Applied => {
   const failure = plans[failed]?.outcome;
   if (failure !== undefined && failure.by !== "none") {
     expectRejection(
-      rejectionOf(() => target.apply(op)),
+      rejectionOf(() => target.apply(op, options)),
       failure,
       ["operations", failed],
     );
     return undefined;
   }
-  const applied = appliedOf(target.apply(op));
+  const applied = appliedOf(target.apply(op, options));
   const results = z.array(z.unknown()).parse(applied.result);
   const effects = steps.flatMap((step, index) => {
     const plan = step.plan(model, targets);
     expect(plan.op).toEqual(plans[index]?.op);
-    return plan.outcome.by === "none" ? [plan.outcome.commit(results[index])] : [];
+    return plan.outcome.by === "none" ? [plan.outcome.commit(results[index], nextSeq)] : [];
   });
-  return { seq: applied.seq, effects };
+  return { seq: applied.seq, revision: applied.revision, effects };
 };
 
 const unknownTableId = (model: Model) =>
@@ -226,11 +283,6 @@ const touches = {
       ? []
       : [{ kind: "fieldName", tableId, name: name.parse(fieldName) } as const]),
   ],
-  record: (tableId: TableId, recordId: RecordId): Touch[] => [
-    { kind: "record", tableId, recordId },
-  ],
-  values: (tableId: TableId, recordId: RecordId, values: Values): Touch[] =>
-    values.map(([fieldId]) => ({ kind: "value", tableId, recordId, fieldId })),
 };
 
 const pick = <T>(items: T[], target: number | null) =>
@@ -530,6 +582,7 @@ const valueCandidates: Record<FieldType, { valid: ValueCandidate[]; invalid: Val
 };
 
 type ValueChoice = { field: number; valid: boolean; candidate: number };
+type Stated = "current" | "missing" | -2 | -1 | 1 | 2;
 
 const unknownNameOf = (table: TableModel) =>
   ["a", "b", "c"].find((name) => !table.fields.some((field) => field.name === name)) ?? "id";
@@ -556,6 +609,7 @@ const valuesOf = (table: TableModel, choices: ValueChoice[], unknownKey: boolean
       ...Object.fromEntries(entries.map(({ field, candidate }) => [field.name, candidate.input])),
       ...extra,
     },
+    invalid: paths,
     rejection: paths.length > 0 ? zod(...paths) : undefined,
     written: entries.map(({ field }) => field.id).toSorted((a, b) => a - b),
     write: (record: RecordModel) => {
@@ -579,19 +633,27 @@ class CreateRecord implements Step<TableModel> {
     return {
       op,
       outcome: accepted(
-        (applied) => {
+        (applied, seq) => {
+          const { recordId, version } = createRecordResult.parse(applied);
+          expect<number>(version).toBe(seq);
           const record: RecordModel = {
-            id: createRecordResult.parse(applied).recordId,
+            id: recordId,
+            version: seq,
             values: new Map(table.fields.map(({ id }) => [id, null])),
           };
           write(record);
           table.records.push(record);
           return {
-            inverse: { do: "deleteRecord", tableId: table.id, recordId: record.id },
-            touches: touches.record(table.id, record.id),
+            inverse: {
+              do: "deleteRecord",
+              tableId: table.id,
+              recordId: record.id,
+              expectedVersion: seq,
+            },
+            touches: [],
           };
         },
-        (placeholderId) => ({ recordId: placeholderId() }),
+        (placeholderId, seq) => ({ recordId: placeholderId(), version: seq }),
       ),
     };
   }
@@ -601,49 +663,89 @@ class CreateRecord implements Step<TableModel> {
   }
 }
 
+const statedVersion = (stated: Stated, before: number) => {
+  if (stated === "current") return before;
+  if (stated === "missing") return undefined;
+  return before + stated > 0 ? before + stated : before - stated;
+};
+
 class UpdateRecord implements Step<TableModel> {
   constructor(
     readonly target: number | null,
+    readonly stated: Stated,
     readonly choices: ValueChoice[],
     readonly unknownKey: boolean,
   ) {}
 
   plan(table: TableModel, targets: TableModel): Plan {
-    const id = pick(targets.records, this.target)?.id ?? recordId.parse(unknownId);
-    const { values, rejection, written, write } = valuesOf(table, this.choices, this.unknownKey);
-    const op = { type: "updateRecord", recordId: id, values };
+    const before = pick(targets.records, this.target);
+    const id = before?.id ?? recordId.parse(unknownId);
+    const expectedVersion = statedVersion(this.stated, before?.version ?? 1);
+    const { values, invalid, rejection, written, write } = valuesOf(
+      table,
+      this.choices,
+      this.unknownKey,
+    );
+    const op = {
+      type: "updateRecord",
+      recordId: id,
+      ...(expectedVersion === undefined ? {} : { expectedVersion }),
+      values,
+    };
+    if (expectedVersion === undefined) {
+      return { op, outcome: zod(["expectedVersion"], ...invalid) };
+    }
     if (rejection !== undefined) return { op, outcome: rejection };
     const record = table.records.find((record) => record.id === id);
-    if (record === undefined) return { op, outcome: unknown };
+    if (before === undefined || record === undefined) return { op, outcome: unknown };
+    if (expectedVersion !== before.version) {
+      return { op, outcome: { by: "version", recordId: id, version: before.version } };
+    }
     return {
       op,
-      outcome: accepted(() => {
-        const old: Values = written.map((fieldId) => [fieldId, record.values.get(fieldId) ?? null]);
-        write(record);
-        return {
-          inverse: { do: "writeValues", tableId: table.id, recordId: id, values: old },
-          touches: touches.values(table.id, id, old),
-        };
-      }),
+      outcome: accepted(
+        (applied, seq) => {
+          expect(updateRecordResult.parse(applied)).toEqual<unknown>({ version: seq });
+          const old: Values = written.map((fieldId) => [
+            fieldId,
+            record.values.get(fieldId) ?? null,
+          ]);
+          const version = record.version;
+          write(record);
+          record.version = seq;
+          return {
+            inverse: {
+              do: "writeValues",
+              tableId: table.id,
+              recordId: id,
+              expectedVersion: seq,
+              version,
+              values: old,
+            },
+            touches: [],
+          };
+        },
+        (_, seq) => ({ version: seq }),
+      ),
     };
   }
 
   toString() {
-    return `updateRecord(${JSON.stringify([this.target, this.choices, this.unknownKey])})`;
+    return `updateRecord(${JSON.stringify([this.target, this.stated, this.choices, this.unknownKey])})`;
   }
 }
 
 type Mode = {
   name: "apply" | "batch";
-  run<M>(target: Target, model: M, steps: Step<M>[]): Applied;
+  run<M>(target: Target, model: M, steps: Step<M>[], options: Options, nextSeq: number): Applied;
   requests(ops: unknown[]): unknown[];
 };
 
 const oneByOne: Mode = {
   name: "apply",
-  run: (target, model, [step]) => {
+  run: (target, model, [step], options, nextSeq) => {
     if (step === undefined) throw new Error("one by one applies exactly one Operation");
-    return applyOne(target, step.plan(model, model));
+    return applyOne(target, step.plan(model, model), options, nextSeq);
   },
   requests: (ops) => ops,
 };
@@ -666,18 +768,34 @@ const storedValueOf = (record: RecordModel, field: FieldModel) => {
 
 const metadataOf = ({ id, name, label, fields }: TableModel) => ({ id, name, label, fields });
 
+const expectStaleWriteRefused = (handle: Table, { id, version }: RecordModel) => {
+  const expectedVersion = version > 1 ? version - 1 : version + 1;
+  expectRejection(
+    rejectionOf(() =>
+      untyped(handle).apply({ type: "updateRecord", recordId: id, expectedVersion, values: {} }),
+    ),
+    { by: "version", recordId: id, version },
+  );
+};
+
 const expectConformance = (model: Model, real: Real) => {
   const schema = real.doc.schema();
-  expect(schema).toEqual<unknown>({ tables: model.tables.map(metadataOf) });
+  expect(schema).toEqual<unknown>({
+    revision: model.revision,
+    tables: model.tables.map(metadataOf),
+  });
   expect(real.doc.checkInvariants()).toEqual([]);
   for (const table of model.tables) {
     const handle = handleOf(real, table.id);
     const engine = handle.recordSchema();
     const client = recordSchemaOf(schema.tables.find(({ id }) => id === table.id)?.fields ?? []);
+    const latest = table.records.toSorted((a, b) => b.version - a.version)[0];
+    if (latest !== undefined) expectStaleWriteRefused(handle, latest);
     for (const record of table.records) {
       const read = handle.read(record.id);
-      expect(read).toEqual({
+      expect(read).toEqual<unknown>({
         id: record.id,
+        version: record.version,
         ...Object.fromEntries(
           table.fields.map((field) => [field.name, storedValueOf(record, field)]),
         ),
@@ -706,25 +824,60 @@ const snapshotOf = (real: Real): Snapshot => ({
 const uniqueTouches = (all: Touch[]) =>
   all.filter((touch, index) => all.findIndex((t) => touchKey(t) === touchKey(touch)) === index);
 
-const journal = (model: Model, applied: Applied) => {
+const journal = (model: Model, applied: Journaled) => {
   if (applied === undefined) return;
   expect(applied.seq).toBe(model.nextSeq);
+  if (applied.schema) model.revision += 1;
+  expect(applied.revision).toBe(applied.viaDocument ? model.revision : undefined);
   model.journal.push({
     seq: applied.seq,
     ...(applied.undoes === undefined ? {} : { undoes: applied.undoes }),
+    schema: applied.schema,
     inverse: applied.effects.map(({ inverse }) => inverse).toReversed(),
     touches: uniqueTouches(applied.effects.flatMap(({ touches }) => touches)),
   });
   model.nextSeq += 1;
 };
 
+const staleRevisions = (revision: number) => [
+  revision + 1,
+  ...(revision > 0 ? [revision - 1] : []),
+];
+
+const expectStaleRevisionRefused = (model: Model, real: Real) => {
+  const refused: Rejection = { by: "revision", revision: model.revision };
+  for (const expectedRevision of staleRevisions(model.revision)) {
+    const options = { expectedRevision };
+    const writes = [
+      () =>
+        untyped(real.doc).apply(
+          { type: "createTable", name: "z", label: "Z", fields: [] },
+          options,
+        ),
+      ...model.journal.slice(-1).map(
+        ({ seq }) =>
+          () =>
+            untyped(real.doc).apply({ type: "undo", seq }, options),
+      ),
+      ...[...real.handles.values()].map(
+        (handle) => () => untyped(handle).apply({ type: "createRecord", values: {} }, options),
+      ),
+    ];
+    for (const write of writes) expectRejection(rejectionOf(write), refused);
+  }
+  expect(snapshotOf(real)).toEqual(real.current);
+};
+
 abstract class Command implements fc.Command<Model, Real> {
+  constructor(readonly expectsRevision: boolean) {}
+
   check(_: Readonly<Model>) {
     return true;
   }
 
   run(model: Model, real: Real) {
-    const applied = this.act(model, real);
+    const options = this.expectsRevision ? { expectedRevision: model.revision } : undefined;
+    const applied = this.act(model, real, options);
     journal(model, applied);
     if (applied !== undefined) real.before.set(applied.seq, real.current);
     expectConformance(model, real);
@@ -732,9 +885,14 @@ abstract class Command implements fc.Command<Model, Real> {
       for (const record of table.records) real.known.add(`${table.id}:${record.id}`);
     }
     real.current = snapshotOf(real);
+    expectStaleRevisionRefused(model, real);
   }
 
-  protected abstract act(model: Model, real: Real): Applied;
+  protected abstract act(model: Model, real: Real, options: Options): Journaled;
+
+  protected expecting() {
+    return this.expectsRevision ? ", expectedRevision" : "";
+  }
 
   abstract toString(): string;
 }
@@ -743,16 +901,18 @@ class SchemaOperations extends Command {
   constructor(
     readonly steps: Step<Model>[],
     readonly mode: Mode,
+    expectsRevision = false,
   ) {
-    super();
+    super(expectsRevision);
   }
 
-  protected act(model: Model, real: Real) {
-    return this.mode.run(untyped(real.doc), model, this.steps);
+  protected act(model: Model, real: Real, options: Options): Journaled {
+    const applied = this.mode.run(untyped(real.doc), model, this.steps, options, model.nextSeq);
+    return applied && { ...applied, schema: true, viaDocument: true };
   }
 
   toString() {
-    return `${this.mode.name}(${this.steps.join(", ")})`;
+    return `${this.mode.name}(${this.steps.join(", ")}${this.expecting()})`;
   }
 }
 
@@ -761,14 +921,17 @@ class RecordOperations extends Command {
     readonly target: number | null,
     readonly steps: Step<TableModel>[],
     readonly mode: Mode,
+    expectsRevision = false,
   ) {
-    super();
+    super(expectsRevision);
   }
 
-  protected act(model: Model, real: Real) {
+  protected act(model: Model, real: Real, options: Options): Journaled {
     const table = pick(model.tables, this.target);
     if (table !== undefined) {
-      return this.mode.run(untyped(handleOf(real, table.id)), table, this.steps);
+      const handle = untyped(handleOf(real, table.id));
+      const applied = this.mode.run(handle, table, this.steps, options, model.nextSeq);
+      return applied && { ...applied, schema: false, viaDocument: false };
     }
     const stale = [...real.handles].find(([id]) => !model.tables.some((table) => table.id === id));
     if (stale === undefined) {
@@ -787,7 +950,7 @@ class RecordOperations extends Command {
     const ops = this.steps.map((step) => step.plan(deleted, deleted).op);
     for (const op of this.mode.requests(ops)) {
       expectRejection(
-        rejectionOf(() => untyped(handle).apply(op)),
+        rejectionOf(() => untyped(handle).apply(op, options)),
         unknown,
       );
     }
@@ -795,11 +958,15 @@ class RecordOperations extends Command {
   }
 
   toString() {
-    return `table(${JSON.stringify(this.target)}).${this.mode.name}(${this.steps.join(", ")})`;
+    return `table(${JSON.stringify(this.target)}).${this.mode.name}(${this.steps.join(", ")}${this.expecting()})`;
   }
 }
 
 class Reopen extends Command {
+  constructor() {
+    super(false);
+  }
+
   protected act(_: Model, real: Real) {
     real.doc.close();
     real.doc = openDocument(real.path);
@@ -825,10 +992,9 @@ const touchesOfInverse = (inverse: Inverse): Touch[] => {
     case "renameField":
       return touches.field(inverse.tableId, inverse.fieldId, inverse.name);
     case "writeValues":
-      return touches.values(inverse.tableId, inverse.recordId, inverse.values);
     case "deleteRecord":
     case "insertRecord":
-      return touches.record(inverse.tableId, inverse.recordId);
+      return [];
   }
 };
 
@@ -864,35 +1030,14 @@ const isLive = (model: Model, requirement: Requirement) => {
   return table?.fields.some(({ id }) => id === requirement.fieldId) === true;
 };
 
-const recordOf = (touch: Touch) =>
-  touch.kind === "record" || touch.kind === "value"
-    ? `${touch.tableId}:${touch.recordId}`
-    : undefined;
+const inTable = (container: Touch, touch: Touch) =>
+  container.kind === "table" && "tableId" in touch && touch.tableId === container.tableId;
 
-const overlap = (need: Touch, touch: Touch) => {
-  const kinds = new Set([need.kind, touch.kind]);
-  if (kinds.has("record") && kinds.has("value")) return recordOf(need) === recordOf(touch);
-  return touchKey(need) === touchKey(touch);
-};
-
-const inside = (container: Touch, touch: Touch) => {
-  if (container.kind === "table") return "tableId" in touch && touch.tableId === container.tableId;
-  if (container.kind === "field") {
-    return (
-      touch.kind === "value" &&
-      touch.tableId === container.tableId &&
-      touch.fieldId === container.fieldId
-    );
-  }
-  return false;
-};
-
-const blockedBy = (touch: Touch) => (inverse: Inverse) => {
-  const removes = inverse.do === "deleteTable" || inverse.do === "deleteField";
-  return touchesOfInverse(inverse).some(
-    (need) => overlap(need, touch) || (removes && inside(need, touch)),
+const blockedBy = (touch: Touch) => (inverse: Inverse) =>
+  touchesOfInverse(inverse).some(
+    (need) =>
+      touchKey(need) === touchKey(touch) || (inverse.do === "deleteTable" && inTable(need, touch)),
   );
-};
 
 const liveTable = (model: Model, id: TableId) => {
   const table = model.tables.find((table) => table.id === id);
@@ -962,7 +1107,6 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
       return { ...inverse, name, label };
     }
     case "writeValues": {
-      if (inverse.values.length === 0) return inverse;
       const record = liveTable(model, inverse.tableId).records.find(
         ({ id }) => id === inverse.recordId,
       );
@@ -972,12 +1116,18 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
         record.values.get(fieldId) ?? null,
       ]);
       for (const [fieldId, value] of inverse.values) record.values.set(fieldId, value);
-      return { ...inverse, values: old };
+      record.version = inverse.version;
+      return {
+        ...inverse,
+        expectedVersion: inverse.version,
+        version: inverse.expectedVersion,
+        values: old,
+      };
     }
     case "deleteRecord": {
       const table = liveTable(model, inverse.tableId);
-      const record = take(table.records, inverse.recordId);
-      return { ...inverse, do: "insertRecord", values: [...record.values] };
+      const { id, version, values } = take(table.records, inverse.recordId);
+      return { do: "insertRecord", tableId: table.id, recordId: id, version, values: [...values] };
     }
     case "insertRecord": {
       const table = liveTable(model, inverse.tableId);
@@ -985,15 +1135,63 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
       for (const { id } of [...table.fields, ...table.deletedFields]) {
         if (!values.has(id)) values.set(id, null);
       }
-      table.records.push({ id: inverse.recordId, values });
-      return { do: "deleteRecord", tableId: table.id, recordId: inverse.recordId };
+      table.records.push({ id: inverse.recordId, version: inverse.version, values });
+      return {
+        do: "deleteRecord",
+        tableId: table.id,
+        recordId: inverse.recordId,
+        expectedVersion: inverse.version,
+      };
     }
   }
 };
 
 const conflict = (seq: number, touched: Touch[]): Rejection => ({ by: "conflict", seq, touched });
 
-const planUndo = (model: Model, target: number): Rejection | { next: Model; effects: Effect[] } => {
+const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
+  kind: "record",
+  tableId,
+  recordId,
+});
+
+const versionConflict = (
+  model: Model,
+  target: number,
+  later: Entry[],
+  inverse: Inverse,
+): Rejection | undefined => {
+  if (inverse.do === "deleteTable" || inverse.do === "deleteField") {
+    const changed = liveTable(model, inverse.tableId).records.filter(
+      ({ version }) => version > target,
+    );
+    const latest = changed.toSorted((a, b) => b.version - a.version)[0]?.version;
+    if (latest === undefined) return undefined;
+    return conflict(
+      latest,
+      changed
+        .filter(({ version }) => version === latest)
+        .map(({ id }) => recordTouch(inverse.tableId, id)),
+    );
+  }
+  if (!("recordId" in inverse)) return undefined;
+  const { tableId, recordId } = inverse;
+  const version = liveTable(model, tableId).records.find(({ id }) => id === recordId)?.version;
+  if (version === ("expectedVersion" in inverse ? inverse.expectedVersion : undefined)) {
+    return undefined;
+  }
+  const changer = later.find((entry) =>
+    entry.inverse.some(
+      (other) => "recordId" in other && other.tableId === tableId && other.recordId === recordId,
+    ),
+  );
+  if (changer === undefined) throw new Error("only a later entry changes what undo restores");
+  return conflict(changer.seq, [recordTouch(tableId, recordId)]);
+};
+
+const planUndo = (
+  model: Model,
+  target: number,
+): Rejection | { next: Model; effects: Effect[]; schema: boolean } => {
   const entry = model.journal.find(({ seq }) => seq === target);
   if (entry === undefined) return { by: "unknownId", kind: "seq" };
   const standsUndone = (seq: number): boolean =>
@@ -1017,24 +1215,27 @@ const planUndo = (model: Model, target: number): Rejection | { next: Model; effe
       if (remover === undefined) throw new Error("only a later entry removes what undo needs");
       return conflict(remover.seq, [requirement]);
     }
+    const refused = versionConflict(next, target, later, inverse);
+    if (refused !== undefined) return refused;
     effects.push({ inverse: runInverse(next, inverse), touches: touchesOfInverse(inverse) });
   }
-  return { next, effects };
+  return { next, effects, schema: entry.schema };
 };
 
 class Undo extends Command {
   constructor(
     readonly target: number | null,
     readonly latest: boolean,
+    expectsRevision = false,
   ) {
-    super();
+    super(expectsRevision);
   }
 
   override check(model: Readonly<Model>) {
     return this.target === null && !this.latest ? true : model.journal.length > 0;
   }
 
-  protected act(model: Model, real: Real) {
+  protected act(model: Model, real: Real, options: Options): Journaled {
     const entries = model.journal.toReversed();
     const entry = this.latest ? entries[0] : pick(entries, this.target);
     const target = entry?.seq ?? model.pruned.seqs.at(-1) ?? model.nextSeq;
@@ -1042,16 +1243,23 @@ class Undo extends Command {
     const planned = planUndo(model, target);
     if ("by" in planned) {
       expectRejection(
-        rejectionOf(() => untyped(real.doc).apply(op)),
+        rejectionOf(() => untyped(real.doc).apply(op, options)),
         planned,
       );
       return undefined;
     }
-    const applied = appliedOf(untyped(real.doc).apply(op));
+    const applied = appliedOf(untyped(real.doc).apply(op, options));
     expect(applied.result).toEqual({});
     Object.assign(model, planned.next);
     if (this.latest) this.expectBefore(real, target);
-    return { seq: applied.seq, effects: planned.effects, undoes: target };
+    return {
+      seq: applied.seq,
+      revision: applied.revision,
+      effects: planned.effects,
+      undoes: target,
+      schema: planned.schema,
+      viaDocument: true,
+    };
   }
 
   private expectBefore(real: Real, target: number) {
@@ -1059,7 +1267,7 @@ class Undo extends Command {
     if (before === undefined) throw new Error(`no snapshot before ${target}`);
     const now = snapshotOf(real);
     expect(now).toEqual({
-      schema: before.schema,
+      schema: { ...before.schema, revision: now.schema.revision },
       records: {
         ...Object.fromEntries(Object.keys(now.records).map((key) => [key, "unknown"])),
         ...before.records,
@@ -1068,13 +1276,14 @@ class Undo extends Command {
   }
 
   toString() {
-    return this.latest ? "undoLatest" : `undo(${JSON.stringify(this.target)})`;
+    const undo = this.latest ? "undoLatest" : `undo(${JSON.stringify(this.target)}`;
+    return this.latest ? `${undo}(${this.expecting().slice(2)})` : `${undo}${this.expecting()})`;
   }
 }
 
 class Prune extends Command {
   constructor(readonly keepLast: number) {
-    super();
+    super(false);
   }
 
   protected act(model: Model, real: Real) {
@@ -1140,35 +1349,54 @@ const valuesArb = fc.tuple(
   mostly(false),
 );
 
+const statedArb = fc.oneof(
+  { arbitrary: fc.constant<Stated>("current"), weight: 8 },
+  { arbitrary: fc.constantFrom<Stated>(-2, -1, 1, 2), weight: 1 },
+  { arbitrary: fc.constant<Stated>("missing"), weight: 1 },
+);
+
 const recordStepArb: fc.Arbitrary<Step<TableModel>> = fc.oneof(
   valuesArb.map(([choices, unknownKey]) => new CreateRecord(choices, unknownKey)),
   fc
-    .tuple(fc.option(fc.nat(), { freq: 8 }), valuesArb)
-    .map(([target, [choices, unknownKey]]) => new UpdateRecord(target, choices, unknownKey)),
+    .tuple(fc.option(fc.nat(), { freq: 8 }), statedArb, valuesArb)
+    .map(
+      ([target, stated, [choices, unknownKey]]) =>
+        new UpdateRecord(target, stated, choices, unknownKey),
+    ),
 );
 
 const batchArb = <T>(step: fc.Arbitrary<T>) => fc.array(step, { minLength: 1, maxLength: 3 });
 
+const expectsRevisionArb = fc.boolean();
+
 const recordOperationsArb = fc
-  .tuple(targetArb, recordStepArb)
-  .map(([target, step]) => new RecordOperations(target, [step], oneByOne));
+  .tuple(targetArb, recordStepArb, expectsRevisionArb)
+  .map(([target, step, expects]) => new RecordOperations(target, [step], oneByOne, expects));
 
 const recordBatchArb = fc
-  .tuple(targetArb, batchArb(recordStepArb))
-  .map(([target, steps]) => new RecordOperations(target, steps, asBatch));
+  .tuple(targetArb, batchArb(recordStepArb), expectsRevisionArb)
+  .map(([target, steps, expects]) => new RecordOperations(target, steps, asBatch, expects));
+
+const schemaOperationArb = fc
+  .tuple(schemaStepArb, expectsRevisionArb)
+  .map(([step, expects]) => new SchemaOperations([step], oneByOne, expects));
 
 const commands = [
-  schemaStepArb.map((step) => new SchemaOperations([step], oneByOne)),
-  schemaStepArb.map((step) => new SchemaOperations([step], oneByOne)),
-  batchArb(schemaStepArb).map((steps) => new SchemaOperations(steps, asBatch)),
+  schemaOperationArb,
+  schemaOperationArb,
+  fc
+    .tuple(batchArb(schemaStepArb), expectsRevisionArb)
+    .map(([steps, expects]) => new SchemaOperations(steps, asBatch, expects)),
   recordOperationsArb,
   recordOperationsArb,
   recordBatchArb,
   fc.constant(new Reopen()),
   ...Array.from({ length: 3 }, () =>
-    fc.option(fc.nat({ max: 4 }), { freq: 10 }).map((target) => new Undo(target, false)),
+    fc
+      .tuple(fc.option(fc.nat({ max: 4 }), { freq: 10 }), expectsRevisionArb)
+      .map(([target, expects]) => new Undo(target, false, expects)),
   ),
-  fc.constant(new Undo(null, true)),
+  expectsRevisionArb.map((expects) => new Undo(null, true, expects)),
   fc.constant(new Undo(null, true)),
   fc.nat({ max: 4 }).map((keepLast) => new Prune(keepLast)),
 ];
@@ -1215,13 +1443,14 @@ describe("schema and Record Operations, undo and prune against a model", () => {
               handles: new Map(),
               known: new Set(),
               before: new Map(),
-              current: { schema: { tables: [] }, records: {} },
+              current: { schema: { revision: revision.parse(0), tables: [] }, records: {} },
             };
             const model: Model = {
               tables: [],
               deletedTables: [],
               journal: [],
               nextSeq: 1,
+              revision: 0,
               pruned: { seqs: [], tableIds: [], fieldIds: [] },
             };
             try {
@@ -1233,5 +1462,6 @@ describe("schema and Record Operations, undo and prune against a model", () => {
         ),
       );
     },
+    30_000,
   );
 });

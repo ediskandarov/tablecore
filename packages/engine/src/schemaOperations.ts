@@ -9,15 +9,12 @@ import {
   renameFieldResult,
   renameTableResult,
   type SchemaOperation,
-  schemaOperation,
   type Seq,
   type TableId,
 } from "@tablecore/schema";
 import { ZodError } from "zod";
 
-import { touched } from "./actions.ts";
-import { applyOneOrBatch } from "./batch.ts";
-import { type Changed, changedOneOrBatch, journaled } from "./journal.ts";
+import { type Changed, type SchemaChange, touched } from "./actions.ts";
 import {
   deletedColumnName,
   deletedTableName,
@@ -36,7 +33,7 @@ import {
   updateField,
   updateTable,
 } from "./metadata.ts";
-import { idColumn } from "./records.ts";
+import { idColumn, versionColumn } from "./records.ts";
 import { quote, type Sqlite } from "./sqlite.ts";
 
 type SchemaOperationOf<T extends SchemaOperation["type"]> = Extract<SchemaOperation, { type: T }>;
@@ -54,6 +51,7 @@ const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
   const fieldIds = op.fields.map((field) => insertField(db, tableId, field));
   const columns = [
     `${idColumn} INTEGER PRIMARY KEY AUTOINCREMENT`,
+    `${versionColumn} INTEGER`,
     ...op.fields.map((f) => quote(f.name)),
   ];
   db.run(`CREATE TABLE ${quote(op.name)} (${columns.join(", ")})`);
@@ -63,7 +61,7 @@ const createTable = (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
       inverse: { type: "deleteTable", tableId },
       touches: touched.table(tableId, op.name),
     },
-  } satisfies Changed<unknown>;
+  } satisfies Changed<unknown, SchemaChange>;
 };
 
 const addField = (db: Sqlite, op: SchemaOperationOf<"addField">) => {
@@ -77,7 +75,7 @@ const addField = (db: Sqlite, op: SchemaOperationOf<"addField">) => {
       inverse: { type: "deleteField", tableId: table.id, fieldId },
       touches: touched.field(table.id, fieldId, op.name),
     },
-  } satisfies Changed<unknown>;
+  } satisfies Changed<unknown, SchemaChange>;
 };
 
 export const renameTable = (db: Sqlite, op: TableRename) => {
@@ -94,7 +92,7 @@ export const renameTable = (db: Sqlite, op: TableRename) => {
       inverse: { type: "renameTable", tableId: table.id, name: table.name, label: table.label },
       touches: touched.table(table.id, name),
     },
-  } satisfies Changed<unknown>;
+  } satisfies Changed<unknown, SchemaChange>;
 };
 
 export const renameField = (db: Sqlite, op: FieldRename) => {
@@ -117,7 +115,7 @@ export const renameField = (db: Sqlite, op: FieldRename) => {
       },
       touches: touched.field(table.id, field.id, name),
     },
-  } satisfies Changed<unknown>;
+  } satisfies Changed<unknown, SchemaChange>;
 };
 
 export const deleteTable = (db: Sqlite, seq: Seq, tableId: TableId) => {
@@ -130,7 +128,7 @@ export const deleteTable = (db: Sqlite, seq: Seq, tableId: TableId) => {
       inverse: { type: "restoreTable", tableId: table.id, name: table.name },
       touches: touched.table(table.id),
     },
-  } satisfies Changed<unknown>;
+  } satisfies Changed<unknown, SchemaChange>;
 };
 
 export const deleteField = (db: Sqlite, seq: Seq, fieldId: FieldId) => {
@@ -145,7 +143,7 @@ export const deleteField = (db: Sqlite, seq: Seq, fieldId: FieldId) => {
       inverse: { type: "restoreField", tableId: table.id, fieldId: field.id, name: field.name },
       touches: touched.field(table.id, field.id),
     },
-  } satisfies Changed<unknown>;
+  } satisfies Changed<unknown, SchemaChange>;
 };
 
 export const restoreTable = (db: Sqlite, tableId: TableId) => {
@@ -159,7 +157,7 @@ export const restoreTable = (db: Sqlite, tableId: TableId) => {
       inverse: { type: "deleteTable", tableId: table.id },
       touches: touched.table(table.id, table.name),
     },
-  } satisfies Changed<undefined>;
+  } satisfies Changed<undefined, SchemaChange>;
 };
 
 export const restoreField = (db: Sqlite, tableId: TableId, fieldId: FieldId) => {
@@ -178,10 +176,14 @@ export const restoreField = (db: Sqlite, tableId: TableId, fieldId: FieldId) => 
       inverse: { type: "deleteField", tableId: table.id, fieldId: field.id },
       touches: touched.field(table.id, field.id, field.name),
     },
-  } satisfies Changed<undefined>;
+  } satisfies Changed<undefined, SchemaChange>;
 };
 
-const runSchemaOperation = (db: Sqlite, seq: Seq, op: SchemaOperation): Changed<unknown> => {
+export const runSchemaOperation = (
+  db: Sqlite,
+  seq: Seq,
+  op: SchemaOperation,
+): Changed<unknown, SchemaChange> => {
   switch (op.type) {
     case "createTable":
       return createTable(db, op);
@@ -197,10 +199,3 @@ const runSchemaOperation = (db: Sqlite, seq: Seq, op: SchemaOperation): Changed<
       return deleteField(db, seq, op.fieldId);
   }
 };
-
-export const applySchemaOperation = (db: Sqlite, input: unknown) =>
-  journaled(db, (seq) =>
-    changedOneOrBatch(
-      applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, seq, op)),
-    ),
-  );

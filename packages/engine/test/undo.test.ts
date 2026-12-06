@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import { ConflictError, UnknownIdError } from "@tablecore/engine";
-import { seq } from "@tablecore/schema";
+import { revision, type Seq, seq } from "@tablecore/schema";
 import { ZodError } from "zod";
 
-import { rejectionOf, untyped, withNotes } from "./support.ts";
+import { rejectionOf, untyped, versionAt, withNotes } from "./support.ts";
 
 describe("Journal", () => {
   test("every apply, on the schema or on Records, returns the next seq", () => {
@@ -18,7 +18,12 @@ describe("Journal", () => {
         type: "batch",
         operations: [
           { type: "createRecord", values: {} },
-          { type: "updateRecord", recordId: created.result.recordId, values: { body: "b" } },
+          {
+            type: "updateRecord",
+            recordId: created.result.recordId,
+            expectedVersion: created.result.version,
+            values: { body: "b" },
+          },
         ],
       });
 
@@ -28,23 +33,27 @@ describe("Journal", () => {
 });
 
 describe("undo of updateRecord", () => {
-  test("restores the old Values of the changed Fields only", () => {
+  test("restores the old Values of the changed Fields and the Record's earlier Version", () => {
     withNotes((notes, doc) => {
-      const { recordId } = notes.apply({
+      const { recordId, version } = notes.apply({
         type: "createRecord",
         values: { title: "a", body: "b" },
       }).result;
       const { seq: updated } = notes.apply({
         type: "updateRecord",
         recordId,
+        expectedVersion: version,
         values: { title: "changed" },
       });
-      notes.apply({ type: "updateRecord", recordId, values: { body: "kept" } });
 
       const undone = doc.apply({ type: "undo", seq: updated });
 
-      expect(undone).toEqual({ seq: seq.parse(updated + 2), result: {} });
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: "kept" });
+      expect(undone).toEqual({
+        seq: seq.parse(updated + 1),
+        revision: revision.parse(1),
+        result: {},
+      });
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: "b" });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -53,15 +62,20 @@ describe("undo of updateRecord", () => {
     withNotes((notes, doc) => {
       const [table] = doc.schema().tables;
       if (table === undefined) throw new Error("notes is described");
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
       const { seq: first } = notes.apply({
         type: "updateRecord",
         recordId,
+        expectedVersion: version,
         values: { title: "b" },
       });
       const { seq: second } = notes.apply({
         type: "updateRecord",
         recordId,
+        expectedVersion: versionAt(first),
         values: { title: "c" },
       });
 
@@ -69,10 +83,57 @@ describe("undo of updateRecord", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: second,
-        touched: [{ kind: "value", tableId: table.id, recordId, fieldId: table.fields[0]?.id }],
+        conflict: {
+          reason: "undo",
+          seq: second,
+          touched: [{ kind: "record", tableId: table.id, recordId }],
+        },
       });
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "c", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(second),
+        title: "c",
+        body: null,
+      });
+    });
+  });
+
+  test("is refused with a Conflict when a later entry changed another Field of the Record", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
+      const { seq: first } = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "b" },
+      });
+      const { seq: second } = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: versionAt(first),
+        values: { body: "c" },
+      });
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: first }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        conflict: {
+          reason: "undo",
+          seq: second,
+          touched: [{ kind: "record", tableId: table?.id, recordId }],
+        },
+      });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(second),
+        title: "b",
+        body: "c",
+      });
     });
   });
 
@@ -99,7 +160,12 @@ describe("undo of createRecord", () => {
 
       doc.apply({ type: "undo", seq: undone.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: "b" });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(created.seq),
+        title: "a",
+        body: "b",
+      });
       expect<number>(notes.apply({ type: "createRecord", values: {} }).result.recordId).toBe(
         recordId + 1,
       );
@@ -107,7 +173,7 @@ describe("undo of createRecord", () => {
     });
   });
 
-  test("is refused with a Conflict when a later entry changed one of its Values", () => {
+  test("is refused with a Conflict when a later entry changed the Record", () => {
     withNotes((notes, doc) => {
       const [table] = doc.schema().tables;
       const created = notes.apply({ type: "createRecord", values: { title: "a" } });
@@ -115,6 +181,7 @@ describe("undo of createRecord", () => {
       const { seq: updated } = notes.apply({
         type: "updateRecord",
         recordId,
+        expectedVersion: versionAt(created.seq),
         values: { body: "b" },
       });
 
@@ -122,10 +189,18 @@ describe("undo of createRecord", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: updated,
-        touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[1]?.id }],
+        conflict: {
+          reason: "undo",
+          seq: updated,
+          touched: [{ kind: "record", tableId: table?.id, recordId }],
+        },
       });
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: "b" });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(updated),
+        title: "a",
+        body: "b",
+      });
     });
   });
 });
@@ -133,13 +208,26 @@ describe("undo of createRecord", () => {
 describe("redo", () => {
   test("is the undo of an undo and restores the change", () => {
     withNotes((notes, doc) => {
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
-      const updated = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
+      const updated = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "b" },
+      });
       const undone = doc.apply({ type: "undo", seq: updated.seq });
 
       doc.apply({ type: "undo", seq: undone.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "b", body: null });
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(updated.seq),
+        title: "b",
+        body: null,
+      });
     });
   });
 });
@@ -147,14 +235,27 @@ describe("redo", () => {
 describe("cancelled pairs", () => {
   test("a later entry that stands undone does not conflict, nor does its undo", () => {
     withNotes((notes, doc) => {
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
-      const first = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
-      const second = notes.apply({ type: "updateRecord", recordId, values: { title: "c" } });
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
+      const first = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "b" },
+      });
+      const second = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: versionAt(first.seq),
+        values: { title: "c" },
+      });
       doc.apply({ type: "undo", seq: second.seq });
 
       doc.apply({ type: "undo", seq: first.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -162,9 +263,22 @@ describe("cancelled pairs", () => {
   test("a later entry and the undo that undid it do not conflict, until a redo puts it back", () => {
     withNotes((notes, doc) => {
       const [table] = doc.schema().tables;
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
-      const first = notes.apply({ type: "updateRecord", recordId, values: { title: "b" } });
-      const second = notes.apply({ type: "updateRecord", recordId, values: { title: "c" } });
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
+      const first = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "b" },
+      });
+      const second = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: versionAt(first.seq),
+        values: { title: "c" },
+      });
       const undone = doc.apply({ type: "undo", seq: second.seq });
       const redone = doc.apply({ type: "undo", seq: undone.seq });
 
@@ -172,14 +286,17 @@ describe("cancelled pairs", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: second.seq,
-        touched: [{ kind: "value", tableId: table?.id, recordId, fieldId: table?.fields[0]?.id }],
+        conflict: {
+          reason: "undo",
+          seq: second.seq,
+          touched: [{ kind: "record", tableId: table?.id, recordId }],
+        },
       });
 
       doc.apply({ type: "undo", seq: redone.seq });
       doc.apply({ type: "undo", seq: first.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -199,7 +316,7 @@ describe("undo of schema Operations", () => {
 
       doc.apply({ type: "undo", seq: undone.seq });
 
-      expect(doc.schema()).toEqual(before);
+      expect(doc.schema().tables).toEqual(before.tables);
       expect(notes.recordSchema().shape).toHaveProperty("title");
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -209,7 +326,10 @@ describe("undo of schema Operations", () => {
     withNotes((notes, doc) => {
       const [table] = doc.schema().tables;
       if (table === undefined) throw new Error("notes is described");
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
       const added = doc.apply({
         type: "addField",
         tableId: table.id,
@@ -220,13 +340,14 @@ describe("undo of schema Operations", () => {
 
       const undone = doc.apply({ type: "undo", seq: added.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
 
       doc.apply({ type: "undo", seq: undone.seq });
 
       expect(doc.table(table.id).read(recordId)).toEqual({
         id: recordId,
+        version,
         title: "a",
         body: null,
         due: null,
@@ -235,11 +356,14 @@ describe("undo of schema Operations", () => {
     });
   });
 
-  test("of addField is refused with a Conflict when a later entry wrote a Value in that Field", () => {
+  test("of addField is refused with a Conflict when a Record of the Table has a later Version", () => {
     withNotes((notes, doc) => {
       const [table] = doc.schema().tables;
       if (table === undefined) throw new Error("notes is described");
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
       const added = doc.apply({
         type: "addField",
         tableId: table.id,
@@ -250,7 +374,8 @@ describe("undo of schema Operations", () => {
       const updated = doc.table(table.id).apply({
         type: "updateRecord",
         recordId,
-        values: { title: "b", due: "2026-01-01" },
+        expectedVersion: version,
+        values: { title: "b" },
       });
       const before = doc.schema();
 
@@ -258,8 +383,41 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: updated.seq,
-        touched: [{ kind: "value", tableId: table.id, recordId, fieldId: added.result.fieldId }],
+        conflict: {
+          reason: "undo",
+          seq: updated.seq,
+          touched: [{ kind: "record", tableId: table.id, recordId }],
+        },
+      });
+      expect(doc.schema()).toEqual(before);
+    });
+  });
+
+  test("redo of deleteField is refused with a Conflict when a Record of the Table has a later Version", () => {
+    withNotes((notes, doc) => {
+      const [table] = doc.schema().tables;
+      const body = table?.fields[1];
+      if (table === undefined || body === undefined) throw new Error("notes is described");
+      const { recordId, version } = notes.apply({ type: "createRecord", values: {} }).result;
+      const deleted = doc.apply({ type: "deleteField", fieldId: body.id });
+      const undone = doc.apply({ type: "undo", seq: deleted.seq });
+      const updated = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "a" },
+      });
+      const before = doc.schema();
+
+      const error = rejectionOf(() => doc.apply({ type: "undo", seq: undone.seq }));
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        conflict: {
+          reason: "undo",
+          seq: updated.seq,
+          touched: [{ kind: "record", tableId: table.id, recordId }],
+        },
       });
       expect(doc.schema()).toEqual(before);
     });
@@ -269,7 +427,10 @@ describe("undo of schema Operations", () => {
     withNotes((notes, doc) => {
       const [table] = doc.schema().tables;
       if (table === undefined) throw new Error("notes is described");
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
       const added = doc.apply({
         type: "addField",
         tableId: table.id,
@@ -277,14 +438,17 @@ describe("undo of schema Operations", () => {
         label: "Due",
         fieldType: "date",
       });
-      const updated = doc
-        .table(table.id)
-        .apply({ type: "updateRecord", recordId, values: { due: "2026-01-01" } });
+      const updated = doc.table(table.id).apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { due: "2026-01-01" },
+      });
       doc.apply({ type: "undo", seq: updated.seq });
 
       doc.apply({ type: "undo", seq: added.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -299,16 +463,20 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: record.seq,
-        touched: [{ kind: "record", tableId, recordId: record.result.recordId }],
+        conflict: {
+          reason: "undo",
+          seq: record.seq,
+          touched: [{ kind: "record", tableId, recordId: record.result.recordId }],
+        },
       });
       expect(doc.table(tableId).read(record.result.recordId)).toEqual<unknown>({
         id: record.result.recordId,
+        version: versionAt(record.seq),
       });
     });
   });
 
-  test("of createTable is refused with a Conflict when a later entry wrote a Value in it", () => {
+  test("of createTable is refused with a Conflict when a later entry changed a Record in it", () => {
     withNotes((_, doc) => {
       const created = doc.apply({
         type: "createTable",
@@ -316,17 +484,25 @@ describe("undo of schema Operations", () => {
         label: "Tasks",
         fields: [{ name: "title", label: "Title", fieldType: "text" }],
       });
-      const { tableId, fieldIds } = created.result;
+      const { tableId } = created.result;
       const tasks = doc.table(tableId);
-      const { recordId } = tasks.apply({ type: "createRecord", values: {} }).result;
-      const updated = tasks.apply({ type: "updateRecord", recordId, values: { title: "a" } });
+      const { recordId, version } = tasks.apply({ type: "createRecord", values: {} }).result;
+      const updated = tasks.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "a" },
+      });
 
       const error = rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }));
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: updated.seq,
-        touched: [{ kind: "value", tableId, recordId, fieldId: fieldIds[0] }],
+        conflict: {
+          reason: "undo",
+          seq: updated.seq,
+          touched: [{ kind: "record", tableId, recordId }],
+        },
       });
     });
   });
@@ -347,9 +523,9 @@ describe("undo of schema Operations", () => {
       const error = rejectionOf(() => doc.apply({ type: "undo", seq: created.seq }));
 
       expect(error).toBeInstanceOf(ConflictError);
-      expect(error).toMatchObject({ seq: added.seq });
+      expect(error).toMatchObject({ conflict: { reason: "undo", seq: added.seq } });
       expect(error).toHaveProperty(
-        "touched",
+        ["conflict", "touched"],
         expect.arrayContaining([{ kind: "field", tableId, fieldId: added.result.fieldId }]),
       );
       expect(doc.schema()).toEqual(before);
@@ -374,7 +550,10 @@ describe("undo of schema Operations", () => {
       const [table] = doc.schema().tables;
       const title = table?.fields[0];
       if (table === undefined || title === undefined) throw new Error("notes is described");
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
       const before = doc.schema();
 
       const deletedField = doc.apply({ type: "deleteField", fieldId: title.id });
@@ -382,8 +561,8 @@ describe("undo of schema Operations", () => {
       doc.apply({ type: "undo", seq: deletedTable.seq });
       doc.apply({ type: "undo", seq: deletedField.seq });
 
-      expect(doc.schema()).toEqual(before);
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.schema().tables).toEqual(before.tables);
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -400,7 +579,7 @@ describe("undo of schema Operations", () => {
       doc.apply({ type: "undo", seq: table_.seq });
       doc.apply({ type: "undo", seq: field.seq });
 
-      expect(doc.schema()).toEqual(before);
+      expect(doc.schema().tables).toEqual(before.tables);
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
@@ -424,8 +603,11 @@ describe("undo of schema Operations", () => {
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: added.seq,
-        touched: [{ kind: "fieldName", tableId: table.id, name: "title" }],
+        conflict: {
+          reason: "undo",
+          seq: added.seq,
+          touched: [{ kind: "fieldName", tableId: table.id, name: "title" }],
+        },
       });
       expect(doc.schema()).toEqual(before);
     });
@@ -441,9 +623,9 @@ describe("undo of schema Operations", () => {
       const error = rejectionOf(() => doc.apply({ type: "undo", seq: first.seq }));
 
       expect(error).toBeInstanceOf(ConflictError);
-      expect(error).toMatchObject({ seq: second.seq });
+      expect(error).toMatchObject({ conflict: { reason: "undo", seq: second.seq } });
       expect(error).toHaveProperty(
-        "touched",
+        ["conflict", "touched"],
         expect.arrayContaining([{ kind: "table", tableId: table.id }]),
       );
     });
@@ -454,16 +636,24 @@ describe("undo of schema Operations", () => {
       const [table] = doc.schema().tables;
       const title = table?.fields[0];
       if (table === undefined || title === undefined) throw new Error("notes is described");
-      const { recordId } = notes.apply({ type: "createRecord", values: {} }).result;
-      const updated = notes.apply({ type: "updateRecord", recordId, values: { title: "a" } });
+      const { recordId, version } = notes.apply({ type: "createRecord", values: {} }).result;
+      const updated = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "a" },
+      });
       const deleted = doc.apply({ type: "deleteField", fieldId: title.id });
 
       const error = rejectionOf(() => doc.apply({ type: "undo", seq: updated.seq }));
 
       expect(error).toBeInstanceOf(ConflictError);
       expect(error).toMatchObject({
-        seq: deleted.seq,
-        touched: [{ kind: "field", tableId: table.id, fieldId: title.id }],
+        conflict: {
+          reason: "undo",
+          seq: deleted.seq,
+          touched: [{ kind: "field", tableId: table.id, fieldId: title.id }],
+        },
       });
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -477,7 +667,10 @@ describe("undo of a batch", () => {
       const [table] = before.tables;
       const title = table?.fields[0];
       if (table === undefined || title === undefined) throw new Error("notes is described");
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
 
       const batch = doc.apply({
         type: "batch",
@@ -489,27 +682,35 @@ describe("undo of a batch", () => {
       });
       doc.apply({ type: "undo", seq: batch.seq });
 
-      expect(doc.schema()).toEqual(before);
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(doc.schema().tables).toEqual(before.tables);
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(doc.checkInvariants()).toEqual([]);
     });
   });
 
   test("of Record Operations reverses every Operation of the batch", () => {
     withNotes((notes, doc) => {
-      const { recordId } = notes.apply({ type: "createRecord", values: { title: "a" } }).result;
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
 
       const batch = notes.apply({
         type: "batch",
         operations: [
           { type: "createRecord", values: { title: "b" } },
-          { type: "updateRecord", recordId, values: { title: "c" } },
-          { type: "updateRecord", recordId, values: { title: "d", body: "e" } },
+          { type: "updateRecord", recordId, expectedVersion: version, values: { title: "c" } },
+          {
+            type: "updateRecord",
+            recordId,
+            expectedVersion: version,
+            values: { title: "d", body: "e" },
+          },
         ],
       });
       doc.apply({ type: "undo", seq: batch.seq });
 
-      expect(notes.read(recordId)).toEqual({ id: recordId, title: "a", body: null });
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
       expect(() => notes.read(batch.result[0].recordId)).toThrow(UnknownIdError);
       expect(doc.checkInvariants()).toEqual([]);
     });
@@ -525,9 +726,71 @@ describe("undo of a batch", () => {
       expect(error).toBeInstanceOf(ZodError);
       expect(notes.read(created.result.recordId)).toEqual({
         id: created.result.recordId,
+        version: versionAt(created.seq),
         title: null,
         body: null,
       });
+    });
+  });
+});
+
+describe("host-side undo and redo stacks", () => {
+  test("cmd+z, cmd+z, cmd+shift+z, cmd+shift+z undo both changes and redo them", () => {
+    withNotes((notes, doc) => {
+      const { recordId, version } = notes.apply({
+        type: "createRecord",
+        values: { title: "a" },
+      }).result;
+      const undoStack: Seq[] = [];
+      const redoStack: Seq[] = [];
+      const cmdZ = () => {
+        const target = undoStack.pop();
+        if (target === undefined) throw new Error("nothing to undo");
+        redoStack.push(doc.apply({ type: "undo", seq: target }).seq);
+      };
+      const cmdShiftZ = () => {
+        const target = redoStack.pop();
+        if (target === undefined) throw new Error("nothing to redo");
+        undoStack.push(doc.apply({ type: "undo", seq: target }).seq);
+      };
+      const first = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: version,
+        values: { title: "b" },
+      });
+      undoStack.push(first.seq);
+      const second = notes.apply({
+        type: "updateRecord",
+        recordId,
+        expectedVersion: versionAt(first.seq),
+        values: { title: "c", body: "d" },
+      });
+      undoStack.push(second.seq);
+
+      cmdZ();
+      cmdZ();
+
+      expect(notes.read(recordId)).toEqual({ id: recordId, version, title: "a", body: null });
+
+      cmdShiftZ();
+
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(first.seq),
+        title: "b",
+        body: null,
+      });
+
+      cmdShiftZ();
+
+      expect(notes.read(recordId)).toEqual({
+        id: recordId,
+        version: versionAt(second.seq),
+        title: "c",
+        body: "d",
+      });
+      expect(doc.checkInvariants()).toEqual([]);
     });
   });
 });

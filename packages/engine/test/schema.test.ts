@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { openDocument } from "@tablecore/engine";
+import { revision } from "@tablecore/schema";
 import { ZodError } from "zod";
 
 import { notesTable, withNotes } from "./support.ts";
@@ -58,7 +59,7 @@ describe("schema", () => {
     expect(issuePaths(() => doc.apply({ ...notesTable, fields: [field, field] }))).toEqual([
       ["fields", 1, "name"],
     ]);
-    expect(doc.schema()).toEqual({ tables: [] });
+    expect(doc.schema()).toEqual({ revision: revision.parse(0), tables: [] });
     doc.close();
   });
 

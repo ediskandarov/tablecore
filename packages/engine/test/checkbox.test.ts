@@ -32,6 +32,7 @@ describe("checkbox", () => {
 
       expect(table.read(result.recordId)).toEqual({
         id: result.recordId,
+        version: result.version,
         done: true,
         urgent: null,
       });
@@ -46,6 +47,7 @@ describe("checkbox", () => {
           table.apply({
             type: "updateRecord",
             recordId: result.recordId,
+            expectedVersion: result.version,
             values: { done: checked },
           });
 
@@ -66,6 +68,7 @@ describe("checkbox", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { done: bad },
             }),
           );
@@ -85,7 +88,12 @@ describe("checkbox", () => {
       fc.property(fc.boolean(), (checked) => {
         withTable(tasksTable, (table) => {
           const { result } = table.apply({ type: "createRecord", values: { done: checked } });
-          table.apply({ type: "updateRecord", recordId: result.recordId, values: { done: null } });
+          table.apply({
+            type: "updateRecord",
+            recordId: result.recordId,
+            expectedVersion: result.version,
+            values: { done: null },
+          });
 
           expect(table.read(result.recordId)["done"]).toBeNull();
         });
@@ -120,6 +128,7 @@ describe("checkbox", () => {
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
+              expectedVersion: result.version,
               values: { done: input },
             });
           } catch (error) {

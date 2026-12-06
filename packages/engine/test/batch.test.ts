@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
 import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
-import { type CreateTableResult, recordId } from "@tablecore/schema";
+import { type CreateTableResult, recordId, type Seq, seq } from "@tablecore/schema";
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { notesTable, untyped } from "./support.ts";
+import { notesTable, untyped, versionAt } from "./support.ts";
 
 const unknownId = 999;
 
@@ -30,10 +30,11 @@ type OneByOne = { index: number; error: unknown } | { results: unknown[] };
 const applyOneByOne = (
   target: { apply(op: unknown): unknown },
   operations: unknown[],
+  prepare: (op: unknown) => unknown = (op) => op,
 ): OneByOne => {
   const results: unknown[] = [];
   for (const [index, op] of operations.entries()) {
-    const outcome = attempt(() => target.apply(op));
+    const outcome = attempt(() => target.apply(prepare(op)));
     if ("error" in outcome) return { index, error: outcome.error };
     results.push(outcome.result);
   }
@@ -101,7 +102,11 @@ describe("schema batch", () => {
                 expect("result" in batch && resultOf(batch.result)).toEqual(
                   oneByOne.results.map((r) => resultOf(r)),
                 );
-                expect(batchDoc.schema()).toEqual(oneByOneDoc.schema());
+                expect(batchDoc.schema().tables).toEqual(oneByOneDoc.schema().tables);
+                expect<number>(batchDoc.schema().revision).toBe(before.revision + 1);
+                expect<number>(oneByOneDoc.schema().revision).toBe(
+                  before.revision + operations.length,
+                );
               }
               expect(batchDoc.checkInvariants()).toEqual([]);
             });
@@ -127,6 +132,30 @@ describe("schema batch", () => {
 });
 
 const value = fc.oneof(fc.string(), fc.constant(null), fc.integer(), fc.constant("\ud800"));
+
+const versionOf = (table: Table<typeof notesTable.fields>, id: number) => {
+  try {
+    return table.read(recordId.parse(id)).version;
+  } catch (error) {
+    if (error instanceof UnknownIdError) return versionAt(1);
+    throw error;
+  }
+};
+
+const updateRecord = z.looseObject({ type: z.literal("updateRecord"), recordId: z.number() });
+
+const stating = (expectedVersion: (id: number) => Seq) => (op: unknown) => {
+  const update = updateRecord.safeParse(op);
+  return update.success
+    ? { ...update.data, expectedVersion: expectedVersion(update.data.recordId) }
+    : op;
+};
+
+const withoutVersion = (value: unknown) => {
+  if (typeof value !== "object" || value === null) return value;
+  const { version: _, ...rest } = z.record(z.string(), z.unknown()).parse(value);
+  return rest;
+};
 
 const recordOperation = (recordIds: number[]) =>
   fc.oneof(
@@ -158,8 +187,18 @@ describe("Record batch", () => {
             withRecords((oneByOneDoc, oneByOneTable) => {
               const known = recordIds.map((id) => recordId.parse(id));
               const before = known.map((id) => batchTable.read(id));
-              const batch = attempt(() => untyped(batchTable).apply({ type: "batch", operations }));
-              const oneByOne = applyOneByOne(untyped(oneByOneTable), operations);
+              const versionsBefore = stating((id) => versionOf(batchTable, id));
+              const batch = attempt(() =>
+                untyped(batchTable).apply({
+                  type: "batch",
+                  operations: operations.map(versionsBefore),
+                }),
+              );
+              const oneByOne = applyOneByOne(
+                untyped(oneByOneTable),
+                operations,
+                stating((id) => versionOf(oneByOneTable, id)),
+              );
 
               if ("error" in oneByOne) {
                 expect("error" in batch).toBe(true);
@@ -168,15 +207,27 @@ describe("Record batch", () => {
                 const next = batchTable.apply({ type: "createRecord", values: {} }).result.recordId;
                 expect(next).toBe(recordId.parse(3));
               } else {
+                const applied = z.object({ seq, result: z.array(z.unknown()) }).parse(batch.result);
                 const results = oneByOne.results.map((r) => resultOf(r));
-                expect("result" in batch && resultOf(batch.result)).toEqual(results);
+                expect(applied.result.map(withoutVersion)).toEqual(results.map(withoutVersion));
                 const created = results.flatMap((r) =>
                   typeof r === "object" && r !== null && "recordId" in r
                     ? [recordId.parse(r.recordId)]
                     : [],
                 );
+                const changed = new Set([
+                  ...created,
+                  ...operations.flatMap((op) => {
+                    const update = z.object({ recordId }).safeParse(op);
+                    return update.success ? [update.data.recordId] : [];
+                  }),
+                ]);
                 for (const id of [...known, ...created]) {
-                  expect(batchTable.read(id)).toEqual(oneByOneTable.read(id));
+                  const read = batchTable.read(id);
+                  expect(withoutVersion(read)).toEqual(withoutVersion(oneByOneTable.read(id)));
+                  expect(read.version).toBe(
+                    changed.has(id) ? versionAt(applied.seq) : versionOf(oneByOneTable, id),
+                  );
                 }
               }
               expect(batchDoc.checkInvariants()).toEqual([]);
@@ -241,7 +292,7 @@ describe("a batch with one invalid Operation after valid ones", () => {
         fc.nat(),
         fc.constantFrom(
           { type: "createRecord", values: { title: 1 } },
-          { type: "updateRecord", recordId: unknownId, values: {} },
+          { type: "updateRecord", recordId: unknownId, expectedVersion: 1, values: {} },
           { type: "createRecord", values: { subtitle: "x" } },
         ),
         (titles, at, invalid) => {
@@ -250,7 +301,12 @@ describe("a batch with one invalid Operation after valid ones", () => {
             const before = known.map((id) => table.read(id));
             const valid = [
               ...titles.map((title) => ({ type: "createRecord", values: { title } })),
-              { type: "updateRecord", recordId: 1, values: { title: "changed" } },
+              {
+                type: "updateRecord",
+                recordId: 1,
+                expectedVersion: table.read(recordId.parse(1)).version,
+                values: { title: "changed" },
+              },
             ];
             const index = at % (valid.length + 1);
             const operations = [...valid.slice(0, index), invalid, ...valid.slice(index)];

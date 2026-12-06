@@ -10,14 +10,14 @@ End users make mistakes: they overwrite a price, delete the wrong Field, rename 
 
 > Every Operation in the Journal can be reversed, and reversing it restores the Document's previous state; pruning ends reversal before the pruning point.
 
-Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any other (ADR 0012). It restores what the addressed entry changed, and is refused with a Conflict when a later entry touched the same thing. `prune({ keepLast })` drops older entries and removes for good what they soft-deleted.
+Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any other (ADR 0012). It restores what the addressed entry changed, and is refused with a Conflict when a later entry changed the same Record, which its Version shows (Guarantee 6), or touched the same part of the schema. `prune({ keepLast })` drops older entries and removes for good what they soft-deleted.
 
 ## User Stories
 
 1. As an End user, I want to undo any change I made to Records or to the schema, so that a mistake is not final.
 2. As an End user, I want to redo what I undid, so that undoing is not final either.
 3. As an End user, I want my undo refused rather than allowed to overwrite someone else's later change, so that collaboration never loses work silently.
-4. As an End user, I want undo to work while others change other Fields of the same Record, so that unrelated edits do not block me.
+4. As an End user, I want my undo of a Record change refused once anyone changed that Record after me, even in another Field, so that I never undo a change without seeing what came after it.
 5. As a Host application developer, I want every `apply` to return its `seq`, so that I can remember which changes are whose and offer undo for them.
 6. As a Host application developer, I want a Conflict reported with the entry that caused it, so that I can explain to the End user why undo failed.
 7. As a Host application operator, I want to prune the Journal to its latest entries, so that it does not grow forever and deleted data is finally removed.
@@ -44,17 +44,18 @@ Undo is an Operation, `{ type: "undo", seq }`, appended to the Journal like any 
 
 ### Conflict
 
-- An undo of `seq` is refused with a `ConflictError` when a later entry still in the Journal:
-  - changed the same Field of the same Record;
+Amended by [Guarantee 6](ordered-changes.md): Records conflict by Version, the schema by touch (ADR 0012).
+
+- **Records conflict by Version**: an undo of `seq` N is refused with a `ConflictError` unless every Record N changed still has the Version N gave it, and every Record N deleted is still deleted. Any later change to the Record blocks it, even to another Field.
+  - An undo gives the Record back the Version it had before the undone entry, so an entry and its undo cancel out on their own: set `price` at seq 1 and at seq 2, undo seq 2 as seq 3, and undo of seq 1 is allowed, because the Record has Version 1 again. Redo seq 3 as seq 4 and undo of seq 1 conflicts with seq 2 again.
+- **A Table or Field covers its Records**: an undo that soft deletes a Table or Field, the undo of `createTable` or `addField` and the redo of a delete, is refused when any Record of that Table has a Version later than the undone entry.
+- **The schema conflicts by touch**: an undo of `seq` N is refused when a later entry still in the Journal and in effect:
   - changed, deleted or renamed the same Table or Field;
-  - took a Name the undo would restore.
-- Other Fields of the same Record do not conflict.
-- **A Table or Field covers what is inside it**: an undo that soft deletes a Table or Field, such as the undo of `createTable` or `addField`, conflicts when a later entry created or changed a Record, added a Field or wrote a Value in that Table, or wrote a Value in that Field.
-- **Cancelled pairs do not count**: when checking an undo of `seq` N, a later entry M is ignored while it stands undone, and so is the undo that undid it, provided M is also later than N; together they change nothing. Undoing that undo (a redo) puts M back in effect, so it conflicts again.
-  - Set `price` at seq 1 and at seq 2, undo seq 2 as seq 3: undo of seq 1 is allowed, because seq 2 and seq 3 cancel.
-  - Redo seq 3 as seq 4: undo of seq 1 conflicts with seq 2 again.
-- The Journal records what each entry touched, not the new Values (ADR 0012).
-- `ConflictError` carries the `seq` of the conflicting entry and, in `touched`, only those of its touches that overlap what the undo needs. It is distinct from `ZodError` and `UnknownIdError`.
+  - took a Name the undo would restore;
+  - added a Field to a Table the undo would soft delete.
+- **Cancelled pairs do not count** for schema touches: a later entry M is ignored while it stands undone, and so is the undo that undid it, provided M is also later than N; together they change nothing. Undoing that undo (a redo) puts M back in effect, so it conflicts again.
+- The Journal records the schema each entry touched and, for Records, the Versions its inverse expects, not the new Values (ADR 0012).
+- `ConflictError` carries the `seq` of the conflicting entry and, in `touched`, what of the undo it blocks: the overlapping schema touches, or `{ kind: "record" }` for each blocking Record. For a Record the conflicting entry is the latest entry in effect that changed it; for a Table or Field it is the latest Version among its Records. It is distinct from `ZodError` and `UnknownIdError`.
 - An undo of a `seq` that does not exist or was pruned is an `UnknownIdError` with `kind: "seq"`.
 
 ### Prune

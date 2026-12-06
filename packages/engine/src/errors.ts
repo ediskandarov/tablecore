@@ -1,4 +1,4 @@
-import type { Seq, Touch } from "@tablecore/schema";
+import { type Conflict, conflict } from "@tablecore/schema";
 
 export class UnknownIdError extends Error {
   override name = "UnknownIdError";
@@ -12,13 +12,28 @@ export class UnknownIdError extends Error {
   }
 }
 
+const messageOf = (refused: Conflict) => {
+  switch (refused.reason) {
+    case "revision":
+      return `The schema is at Revision ${refused.revision}`;
+    case "version":
+      return `Record ${refused.recordId} is at Version ${refused.version}`;
+    case "undo":
+      return `Undo conflicts with the later entry ${refused.seq}`;
+  }
+};
+
 export class ConflictError extends Error {
   override name = "ConflictError";
 
+  readonly conflict: Conflict;
+
   constructor(
-    readonly seq: Seq,
-    readonly touched: readonly Touch[],
+    refused: Conflict,
+    readonly path: readonly PropertyKey[] = [],
   ) {
-    super(`Undo conflicts with the later entry ${seq}`);
+    const parsed = conflict.parse(refused);
+    super(messageOf(parsed));
+    this.conflict = parsed;
   }
 }
