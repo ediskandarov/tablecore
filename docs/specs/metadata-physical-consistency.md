@@ -1,4 +1,4 @@
-# Guarantee 4: Metadata and physical schema consistency
+# Guarantee 2: Metadata and physical schema consistency
 
 Status: needs-triage
 

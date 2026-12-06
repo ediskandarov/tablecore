@@ -108,8 +108,8 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | Guarantee                      | Parts                                                                                                                               |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | 1 Round-trip fidelity          | `createTable`, `createRecord`, `updateRecord`, `read`, `recordSchema`, `schema`, storage-class invariant, Name and Label validation |
-| 2 Schema conformance           | `recordSchema` matches Metadata after any Operation                                                                                 |
-| 4 Metadata and physical schema | `renameTable`, `deleteTable`, `addField`, `renameField`, `deleteField`, soft delete                                                 |
+| 2 Metadata and physical schema | `renameTable`, `deleteTable`, `addField`, `renameField`, `deleteField`, soft delete                                                 |
+| 4 Schema conformance           | `recordSchema` and `read` follow the current Metadata after any Operation, record-conformance invariant                             |
 | 5 Reversibility                | Journal of inverses, undo, `prune`                                                                                                  |
 | 6 Ordered changes              | `seq`, Revision, `expectedRevision`, Journal invariants                                                                             |
 | 7 Identifier safety            | quoting of every identifier, Name validation as the only path for user text into SQL                                                |
