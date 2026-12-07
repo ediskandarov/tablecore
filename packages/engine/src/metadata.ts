@@ -22,7 +22,15 @@ import {
   isLinkField,
   type LinkField,
 } from "./links.ts";
-import { quote, type Sql, sql, type Sqlite, type SqlRow, type SqlValue } from "./sqlite.ts";
+import {
+  inOrder,
+  quote,
+  type Sql,
+  sql,
+  type Sqlite,
+  type SqlRow,
+  type SqlValue,
+} from "./sqlite.ts";
 
 const tables = quote("_tables");
 const fields = quote("_fields");
@@ -133,7 +141,7 @@ const tablesIn = async (db: Sqlite, lifecycle: Lifecycle) => {
   const rows = await db.all(
     sql`SELECT id, name, label FROM ${tables} WHERE ${lifecycleIs[lifecycle]} ORDER BY id`,
   );
-  return Promise.all(rows.map((row) => tableMetadataOf(db, row)));
+  return inOrder(rows, (row) => tableMetadataOf(db, row));
 };
 
 export const listTables = (db: Sqlite) => tablesIn(db, "live");

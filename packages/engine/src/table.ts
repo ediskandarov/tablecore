@@ -46,7 +46,7 @@ import {
   versionOf,
 } from "./records.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
-import { quote, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
+import { inOrder, quote, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export type Table<F extends FieldShapes = FieldShapes> = {
   apply(op: CreateRecordInput<F>, options?: ApplyOptions): Promise<Applied<CreateRecordResult>>;
@@ -105,13 +105,12 @@ const requireLiveTargets = async (
 
 const linkValuesOf = async (db: Sqlite, table: TableMetadata, record: RecordId) =>
   Object.fromEntries(
-    await Promise.all(
-      table.fields
-        .filter(isLinkField)
-        .map(async ({ id, name }): Promise<[string, RecordId[]]> => [
-          name,
-          await readLinks(db, id, record),
-        ]),
+    await inOrder(
+      table.fields.filter(isLinkField),
+      async ({ id, name }): Promise<[string, RecordId[]]> => [
+        name,
+        await readLinks(db, id, record),
+      ],
     ),
   );
 

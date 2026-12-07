@@ -35,6 +35,15 @@ export class Sql {
 
 export const { tag: sql, identifier: quote, join: joinSql } = Sql;
 
+export const inOrder = async <T, R>(
+  items: readonly T[],
+  work: (item: T) => Promise<R>,
+): Promise<R[]> => {
+  const results: R[] = [];
+  for (const item of items) results.push(await work(item));
+  return results;
+};
+
 export type Sqlite = {
   run(statement: Sql, params?: readonly SqlValue[]): Promise<{ lastInsertRowid: number }>;
   all(statement: Sql, params?: readonly SqlValue[]): Promise<SqlRow[]>;
@@ -54,19 +63,19 @@ export const openSqlite = async (path: string): Promise<Sqlite> => {
       return sqlRows.parse(rows);
     },
     transaction: async (work) => {
-      await db.exec("BEGIN IMMEDIATE");
+      await db.exec(sql`BEGIN IMMEDIATE`.text);
       try {
         const result = await work();
-        await db.exec("COMMIT");
+        await db.exec(sql`COMMIT`.text);
         return result;
       } catch (error) {
-        if (db.inTransaction) await db.exec("ROLLBACK");
+        if (db.inTransaction) await db.exec(sql`ROLLBACK`.text);
         throw error;
       }
     },
     close: async () => {
       try {
-        await db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        await db.exec(sql`PRAGMA wal_checkpoint(TRUNCATE)`.text);
       } finally {
         await db.close();
       }

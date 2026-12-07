@@ -41,7 +41,7 @@ import {
   updateField,
   updateTable,
 } from "./metadata.ts";
-import { joinSql, quote, type Sql, sql, type Sqlite } from "./sqlite.ts";
+import { inOrder, joinSql, quote, type Sql, sql, type Sqlite } from "./sqlite.ts";
 
 type SchemaOperationOf<T extends SchemaOperation["type"]> = Extract<SchemaOperation, { type: T }>;
 
@@ -53,10 +53,9 @@ const nameTakenError = (name: Name, owner: Parameters<typeof nameTaken>[2]) =>
   new ZodError([nameTaken(["name"], name, owner)]);
 
 const requireUnlinked = async (db: Sqlite, table: TableId) => {
-  const holdingFieldNames = await Promise.all(
-    (await linkFieldsInto(db, table)).map(
-      async ({ tableId, field }) => `${(await findTable(db, tableId)).name}.${field.name}`,
-    ),
+  const holdingFieldNames = await inOrder(
+    await linkFieldsInto(db, table),
+    async ({ tableId, field }) => `${(await findTable(db, tableId)).name}.${field.name}`,
   );
   if (holdingFieldNames.length === 0) return;
   throw new ZodError([

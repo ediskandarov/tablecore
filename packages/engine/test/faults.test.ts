@@ -7,7 +7,7 @@ import { type Document, openDocument } from "@tablecore/engine";
 import { fieldId, tableId } from "@tablecore/schema";
 import { connect } from "@tursodatabase/database";
 
-import { notesTable, writeRaw } from "./support.ts";
+import { notesTable, readRaw, writeRaw } from "./support.ts";
 
 const directories: string[] = [];
 
@@ -23,17 +23,6 @@ const notesDocument = async () => {
   await doc.apply(notesTable);
   await doc.close();
   return path;
-};
-
-const readRaw = async (path: string, queries: Record<string, string>) => {
-  const raw = await connect(path, { readonly: true });
-  try {
-    const rows: Record<string, unknown> = {};
-    for (const [key, query] of Object.entries(queries)) rows[key] = await raw.all(query);
-    return rows;
-  } finally {
-    await raw.close();
-  }
 };
 
 const fileContents = (path: string) =>

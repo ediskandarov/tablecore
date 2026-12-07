@@ -66,7 +66,7 @@ Document
   schema(): Promise<DocumentSchema & { revision }>
   prune(options: { keepLast: number }): Promise<void>
   checkInvariants(): Promise<Violation[]>      // empty when every invariant holds
-  close(): Promise<void>                       // finishes the calls made before it; later calls reject
+  close(): Promise<void>                       // finishes the calls made before it; later calls reject with ClosedError
 
 Table<F>
   apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): Promise<{ seq; result }>
@@ -90,7 +90,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                          |                       |
 
 - Every call that touches a Document returns a `Promise`, and the calls of one Document run one at a time in the order they were made, reads included. Each `Promise` settles with its own call's result or error; a failed call leaves the queue running.
-- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; a clock reading that is not an integer of epoch milliseconds in years 0001–9999 fails the Operation, batch or undo with a `ClockError` carrying the reading; all three are distinct from validation errors.
+- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; a clock reading that is not an integer of epoch milliseconds in years 0001–9999 fails the Operation, batch or undo with a `ClockError` carrying the reading; a call on a closed Document rejects with a `ClosedError`; all four are distinct from validation errors.
 - A **Timestamp** is a branded string, ISO 8601 UTC with milliseconds, `YYYY-MM-DDTHH:mm:ss.sssZ`, in years 0001–9999; it sorts as text in time order.
 - Changing a Field's type is not an Operation yet.
 - A **Link Field** has `fieldType: "link"` and a `targetTableId`, the id of a live Table, which only a Link Field has and which never changes. `createTable` may hold a Link Field only to a Table that already exists; a Link of a Table to itself is added with `addField`. A missing target is rejected with an `UnknownIdError` at `["targetTableId"]`, or `["fields", i, "targetTableId"]` in `createTable`.

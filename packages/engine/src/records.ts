@@ -25,7 +25,7 @@ import { placeholderOf } from "./codecs.ts";
 import { UnknownIdError } from "./errors.ts";
 import { deleteLinks, isColumnField, isLinkField, readLinks, writeLinks } from "./links.ts";
 import { fieldColumnsOf, linkFieldsOf } from "./metadata.ts";
-import { joinSql, quote, type Sql, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
+import { inOrder, joinSql, quote, type Sql, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export const idColumn = quote(engineColumn.id);
 
@@ -144,14 +144,12 @@ const readValues = async (
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
-  return Promise.all(
-    fields.map(async (field): Promise<StoredValues[number]> => [
-      field.id,
-      isLinkField(field)
-        ? await readLinks(db, field.id, recordId)
-        : storedValue.parse(row[field.name]),
-    ]),
-  );
+  return inOrder(fields, async (field): Promise<StoredValues[number]> => [
+    field.id,
+    isLinkField(field)
+      ? await readLinks(db, field.id, recordId)
+      : storedValue.parse(row[field.name]),
+  ]);
 };
 
 const writeValues = async (
@@ -246,11 +244,9 @@ export const deleteRow = async (db: Sqlite, table: TableMetadata, recordId: Reco
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
-  const links = await Promise.all(
-    (await linkFieldsOf(db, table)).map(async ({ id }): Promise<StoredValues[number]> => [
-      id,
-      await readLinks(db, id, recordId),
-    ]),
+  const links = await inOrder(
+    await linkFieldsOf(db, table),
+    async ({ id }): Promise<StoredValues[number]> => [id, await readLinks(db, id, recordId)],
   );
   for (const [fieldId] of links) await deleteLinks(db, fieldId, recordId);
   await db.run(sql`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);

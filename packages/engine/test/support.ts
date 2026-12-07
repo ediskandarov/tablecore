@@ -68,6 +68,17 @@ export const writeRaw = async (path: string, statements: readonly string[]) => {
   }
 };
 
+export const readRaw = async (path: string, queries: Record<string, string>) => {
+  const raw = await connect(path, { readonly: true });
+  try {
+    const rows: Record<string, unknown> = {};
+    for (const [key, query] of Object.entries(queries)) rows[key] = await raw.all(query);
+    return rows;
+  } finally {
+    await raw.close();
+  }
+};
+
 export const corruptDocument = <const F extends readonly FieldInput[]>(
   op: CreateTableInput<F>,
   corruption: readonly string[],

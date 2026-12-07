@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { type Document, openDocument, type Table } from "@tablecore/engine";
-import { recordId, seq, tableId } from "@tablecore/schema";
+import { recordId, seq, tableId, timestamp } from "@tablecore/schema";
 import fc from "fast-check";
 
 import { testClock, untyped, untypedPrune, withTempFile } from "./support.ts";
@@ -186,7 +186,7 @@ describe("close", () => {
         "due",
       ]);
       expect(await Promise.all(after)).toEqual(
-        after.map(() => ({ error: { name: "Error", message: "The Document is closed" } })),
+        after.map(() => ({ error: { name: "ClosedError", message: "The Document is closed" } })),
       );
 
       const reopened = await openDocument(path, { clock: testClock });
@@ -201,5 +201,26 @@ describe("close", () => {
         await reopened.close();
       }
     });
+  });
+});
+
+describe("the clock", () => {
+  test("is read when an Operation runs, not when it was called", async () => {
+    let now = Date.parse("2026-01-01T00:00:00.000Z");
+    const doc = await openDocument(":memory:", { clock: () => now });
+    try {
+      const { result } = await doc.apply(notes);
+      const table = await doc.table(result.tableId);
+      const first = table.apply({ type: "createRecord", values: { title: "first" } });
+      const queued = table.apply({ type: "createRecord", values: { title: "queued" } });
+      now = Date.parse("2026-01-02T00:00:00.000Z");
+
+      await first;
+      const record = await table.read((await queued).result.recordId);
+      expect(record.created_at).toBe(timestamp.parse("2026-01-02T00:00:00.000Z"));
+      expect(await doc.checkInvariants()).toEqual([]);
+    } finally {
+      await doc.close();
+    }
   });
 });

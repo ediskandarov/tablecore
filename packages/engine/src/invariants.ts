@@ -49,7 +49,7 @@ import {
 } from "./metadata.ts";
 import { idColumn, recordIdsOf } from "./records.ts";
 import { rowColumnNamesOf, selectRowColumns, storedRowDecoderOf } from "./rows.ts";
-import { quote, sql, type Sqlite } from "./sqlite.ts";
+import { inOrder, quote, sql, type Sqlite } from "./sqlite.ts";
 import { checkJournalTimes, type TimeCheck, timeCheckOf } from "./timeCheck.ts";
 import { type VersionCheck, versionCheckOf } from "./versions.ts";
 
@@ -281,23 +281,19 @@ const expectedLayout = async (db: Sqlite): Promise<SqlTable[]> => {
       .map((field) => ({ name: deletedColumnName(field.id), field })),
   ];
   return [
-    ...(await Promise.all(
-      (await listTables(db)).map(async (table): Promise<SqlTable> => ({
-        kind: "live",
-        tableId: table.id,
-        name: table.name,
-        columns: await columnsOf(table),
-        metadata: table,
-      })),
-    )),
-    ...(await Promise.all(
-      (await listDeletedTables(db)).map(async (table): Promise<SqlTable> => ({
-        kind: "deleted",
-        tableId: table.id,
-        name: deletedTableName(table.id),
-        columns: await columnsOf(table),
-      })),
-    )),
+    ...(await inOrder(await listTables(db), async (table): Promise<SqlTable> => ({
+      kind: "live",
+      tableId: table.id,
+      name: table.name,
+      columns: await columnsOf(table),
+      metadata: table,
+    }))),
+    ...(await inOrder(await listDeletedTables(db), async (table): Promise<SqlTable> => ({
+      kind: "deleted",
+      tableId: table.id,
+      name: deletedTableName(table.id),
+      columns: await columnsOf(table),
+    }))),
   ];
 };
 
@@ -380,28 +376,26 @@ const checkStorageClasses = async (
   columns: SqlColumn[],
 ): Promise<Violation[]> =>
   (
-    await Promise.all(
-      columns.map(async ({ name, field }): Promise<Violation[]> => {
-        const expected = codecs[field.fieldType].storageClass;
-        const column = quote(name);
-        const found = (
-          await db.all(
-            sql`SELECT DISTINCT typeof(${column}) AS class FROM ${quote(table.name)} WHERE ${column} IS NOT NULL`,
-          )
-        ).map((row) => storageClass.parse(row["class"]));
-        return found.some((storageClass) => storageClass !== expected)
-          ? [
-              {
-                invariant: "storageClass",
-                tableId: table.tableId,
-                fieldId: field.id,
-                expected,
-                found,
-              },
-            ]
-          : [];
-      }),
-    )
+    await inOrder(columns, async ({ name, field }): Promise<Violation[]> => {
+      const expected = codecs[field.fieldType].storageClass;
+      const column = quote(name);
+      const found = (
+        await db.all(
+          sql`SELECT DISTINCT typeof(${column}) AS class FROM ${quote(table.name)} WHERE ${column} IS NOT NULL`,
+        )
+      ).map((row) => storageClass.parse(row["class"]));
+      return found.some((storageClass) => storageClass !== expected)
+        ? [
+            {
+              invariant: "storageClass",
+              tableId: table.tableId,
+              fieldId: field.id,
+              expected,
+              found,
+            },
+          ]
+        : [];
+    })
   ).flat();
 
 const checkSeq = (counter: number, { seq, undoes }: Entry): Violation[] => {
@@ -512,27 +506,25 @@ const checkLiveLink = async (
 const checkLinks = async (db: Sqlite, present: readonly string[]): Promise<Violation[]> => {
   const holdings = await listLinkFields(db);
   const expected = new Set<string>(holdings.map(({ field }) => linkTableName(field.id)));
-  const checked = await Promise.all(
-    holdings.map(async ({ live, ...holding }): Promise<Violation[]> => {
-      const fieldId = holding.field.id;
-      const table = linkTableName(fieldId);
-      if (!present.includes(table)) {
-        return [{ invariant: "link", problem: "missingTable", fieldId, table }];
-      }
-      const columns = (await sqlColumnsOf(db, table)).map(({ name }) => name);
-      const differences = missingAndExtra(linkColumns, columns);
-      return [
-        ...differences.map(({ kind, name }): Violation => ({
-          invariant: "link",
-          problem: `${kind}Column`,
-          fieldId,
-          table,
-          column: name,
-        })),
-        ...(live ? await checkLiveLink(db, holding, differences.length === 0) : []),
-      ];
-    }),
-  );
+  const checked = await inOrder(holdings, async ({ live, ...holding }): Promise<Violation[]> => {
+    const fieldId = holding.field.id;
+    const table = linkTableName(fieldId);
+    if (!present.includes(table)) {
+      return [{ invariant: "link", problem: "missingTable", fieldId, table }];
+    }
+    const columns = (await sqlColumnsOf(db, table)).map(({ name }) => name);
+    const differences = missingAndExtra(linkColumns, columns);
+    return [
+      ...differences.map(({ kind, name }): Violation => ({
+        invariant: "link",
+        problem: `${kind}Column`,
+        fieldId,
+        table,
+        column: name,
+      })),
+      ...(live ? await checkLiveLink(db, holding, differences.length === 0) : []),
+    ];
+  });
   return [
     ...present
       .filter((table) => isLinkTable(table) && !expected.has(table))
@@ -550,10 +542,9 @@ export const checkInvariants = async (db: Sqlite): Promise<Violation[]> => {
     versions: await versionCheckOf(db),
     times: timeCheckOf(db, entries, await lastTime(db)),
   };
-  const checkedTables = await Promise.all(
-    tables
-      .filter((table) => present.includes(table.name))
-      .map((table) => checkTable(db, table, checks)),
+  const checkedTables = await inOrder(
+    tables.filter((table) => present.includes(table.name)),
+    (table) => checkTable(db, table, checks),
   );
   return [
     ...missingAndExtra(

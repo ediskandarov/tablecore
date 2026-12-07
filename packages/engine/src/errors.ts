@@ -48,3 +48,11 @@ export class ClockError extends Error {
     super(`The clock read ${describeReading(reading)}, not milliseconds in years 0001–9999`);
   }
 }
+
+export class ClosedError extends Error {
+  override name = "ClosedError";
+
+  constructor() {
+    super("The Document is closed");
+  }
+}
