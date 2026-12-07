@@ -15,7 +15,7 @@
     },
     "packages/engine": {
       "name": "@tablecore/engine",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@tablecore/schema": "workspace:*",
         "@tursodatabase/database": "0.8.4",
@@ -24,14 +24,14 @@
     },
     "packages/schema": {
       "name": "@tablecore/schema",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "zod": "^4.6.7",
       },
     },
     "packages/tanstack-table": {
       "name": "@tablecore/tanstack-table",
-      "version": "0.0.0",
+      "version": "0.1.0",
       "dependencies": {
         "@tablecore/schema": "workspace:*",
         "zod": "^4.6.7",
