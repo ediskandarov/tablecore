@@ -113,7 +113,7 @@ A Link is a new Field type. Its Value is an ordered list of `recordId`s of one t
 - `RecordId` branded by Table, so an id of one Table never stands in for another's.
 - Lookups, rollups and formulas over Links.
 - Changing a Link's target Table, or converting a Field to or from a Link.
-- Deleting Records: no such Operation yet.
+- Deleting Records: [Guarantee 15, Record deletion](record-deletion.md), which refuses a delete of a Record that a live Link points at.
 
 ## Further Notes
 
