@@ -1,13 +1,42 @@
 {
   "name": "@tablecore/schema",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Zod schemas and types shared by the tablecore client and engine.",
+  "keywords": [
+    "database",
+    "schema",
+    "spreadsheet",
+    "tablecore",
+    "zod"
+  ],
+  "homepage": "https://github.com/ediskandarov/tablecore/tree/main/packages/schema#readme",
+  "bugs": {
+    "url": "https://github.com/ediskandarov/tablecore/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ediskandarov/tablecore.git",
+    "directory": "packages/schema"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "@tablecore/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

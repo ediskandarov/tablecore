@@ -1,11 +1,36 @@
 {
   "name": "@tablecore/tanstack-table",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Pure functions between TanStack Table v8 and a tablecore Table.",
+  "keywords": [
+    "data-grid",
+    "spreadsheet",
+    "tablecore",
+    "tanstack-table"
+  ],
+  "homepage": "https://github.com/ediskandarov/tablecore/tree/main/packages/tanstack-table#readme",
+  "bugs": {
+    "url": "https://github.com/ediskandarov/tablecore/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ediskandarov/tablecore.git",
+    "directory": "packages/tanstack-table"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "@tablecore/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@tablecore/schema": "workspace:*",
@@ -17,5 +42,8 @@
   },
   "peerDependencies": {
     "@tanstack/table-core": "^8"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

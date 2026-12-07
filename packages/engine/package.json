@@ -1,15 +1,45 @@
 {
   "name": "@tablecore/engine",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Keeps user-defined tables, fields and records in one SQLite file, changed by Operations and read by Queries.",
+  "keywords": [
+    "database",
+    "embedded",
+    "spreadsheet",
+    "sqlite",
+    "tablecore",
+    "turso"
+  ],
+  "homepage": "https://github.com/ediskandarov/tablecore/tree/main/packages/engine#readme",
+  "bugs": {
+    "url": "https://github.com/ediskandarov/tablecore/issues"
+  },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ediskandarov/tablecore.git",
+    "directory": "packages/engine"
+  },
+  "files": [
+    "dist"
+  ],
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "@tablecore/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@tablecore/schema": "workspace:*",
     "@tursodatabase/database": "0.8.4",
     "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }

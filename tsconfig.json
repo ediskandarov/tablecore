@@ -1,5 +1,9 @@
 {
   "$schema": "https://json.schemastore.org/tsconfig",
   "extends": ["@tsconfig/bun/tsconfig.json", "@tsconfig/strictest/tsconfig.json"],
-  "include": ["packages"]
+  "compilerOptions": {
+    "customConditions": ["@tablecore/source"]
+  },
+  "include": ["packages"],
+  "exclude": ["packages/*/dist"]
 }
