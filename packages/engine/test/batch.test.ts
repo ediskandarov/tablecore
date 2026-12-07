@@ -12,7 +12,14 @@ import {
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { notesTable, testClock, untyped, versionAt, wellFormedText } from "./support.ts";
+import {
+  notesTable,
+  sequentially,
+  testClock,
+  untyped,
+  versionAt,
+  wellFormedText,
+} from "./support.ts";
 
 const unknownId = 999;
 
@@ -24,9 +31,9 @@ const pathOf = (error: unknown) => {
   throw error;
 };
 
-const attempt = (work: () => unknown) => {
+const attempt = async (work: () => Promise<unknown>) => {
   try {
-    return { result: work() };
+    return { result: await work() };
   } catch (error) {
     return { error };
   }
@@ -34,14 +41,15 @@ const attempt = (work: () => unknown) => {
 
 type OneByOne = { index: number; error: unknown } | { results: unknown[] };
 
-const applyOneByOne = (
-  target: { apply(op: unknown): unknown },
+const applyOneByOne = async (
+  target: { apply(op: unknown): Promise<unknown> },
   operations: unknown[],
   prepare: (op: unknown) => unknown = (op) => op,
-): OneByOne => {
+): Promise<OneByOne> => {
   const results: unknown[] = [];
   for (const [index, op] of operations.entries()) {
-    const outcome = attempt(() => target.apply(prepare(op)));
+    const prepared = await prepare(op);
+    const outcome = await attempt(() => target.apply(prepared));
     if ("error" in outcome) return { index, error: outcome.error };
     results.push(outcome.result);
   }
@@ -56,15 +64,18 @@ const expectSameRejection = (batch: unknown, oneByOne: { index: number; error: u
   );
 };
 
-const withNotesDocument = (
-  run: (doc: Document, created: CreateTableResult<typeof notesTable.fields>) => void,
+const withNotesDocument = async (
+  run: (
+    doc: Document,
+    created: CreateTableResult<typeof notesTable.fields>,
+  ) => Promise<void> | void,
 ) => {
-  const doc = openDocument(":memory:", { clock: testClock });
+  const doc = await openDocument(":memory:", { clock: testClock });
   try {
-    const { result } = doc.apply(notesTable);
-    run(doc, result);
+    const { result } = await doc.apply(notesTable);
+    await run(doc, result);
   } finally {
-    doc.close();
+    await doc.close();
   }
 };
 
@@ -89,33 +100,37 @@ const schemaOperation = (tableId: number, fieldIds: number[]) => {
 };
 
 describe("schema batch", () => {
-  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", () => {
-    fc.assert(
-      fc.property(
+  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.array(schemaOperation(1, [1, 2]), { minLength: 1, maxLength: 6 }),
-        (operations) => {
-          withNotesDocument((batchDoc, ids) => {
+        async (operations) => {
+          await withNotesDocument(async (batchDoc, ids) => {
             expect(ids).toEqual<unknown>({ tableId: 1, fieldIds: [1, 2] });
-            withNotesDocument((oneByOneDoc) => {
-              const before = batchDoc.schema();
-              const batch = attempt(() => untyped(batchDoc).apply({ type: "batch", operations }));
-              const oneByOne = applyOneByOne(untyped(oneByOneDoc), operations);
+            await withNotesDocument(async (oneByOneDoc) => {
+              const before = await batchDoc.schema();
+              const batch = await attempt(() =>
+                untyped(batchDoc).apply({ type: "batch", operations }),
+              );
+              const oneByOne = await applyOneByOne(untyped(oneByOneDoc), operations);
 
               if ("error" in oneByOne) {
                 expect("error" in batch).toBe(true);
                 if ("error" in batch) expectSameRejection(batch.error, oneByOne);
-                expect(batchDoc.schema()).toEqual(before);
+                expect(await batchDoc.schema()).toEqual(before);
               } else {
                 expect("result" in batch && resultOf(batch.result)).toEqual(
                   oneByOne.results.map((r) => resultOf(r)),
                 );
-                expect(batchDoc.schema().tables).toEqual(oneByOneDoc.schema().tables);
-                expect<number>(batchDoc.schema().revision).toBe(before.revision + 1);
-                expect<number>(oneByOneDoc.schema().revision).toBe(
+                expect((await batchDoc.schema()).tables).toEqual(
+                  (await oneByOneDoc.schema()).tables,
+                );
+                expect<number>((await batchDoc.schema()).revision).toBe(before.revision + 1);
+                expect<number>((await oneByOneDoc.schema()).revision).toBe(
                   before.revision + operations.length,
                 );
               }
-              expect(batchDoc.checkInvariants()).toEqual([]);
+              expect(await batchDoc.checkInvariants()).toEqual([]);
             });
           });
         },
@@ -123,26 +138,26 @@ describe("schema batch", () => {
     );
   });
 
-  test("an empty batch and a batch inside a batch are rejected", () => {
-    withNotesDocument((doc) => {
-      const before = doc.schema();
+  test("an empty batch and a batch inside a batch are rejected", async () => {
+    await withNotesDocument(async (doc) => {
+      const before = await doc.schema();
       expect(
-        pathOf(attempt(() => untyped(doc).apply({ type: "batch", operations: [] })).error),
+        pathOf((await attempt(() => untyped(doc).apply({ type: "batch", operations: [] }))).error),
       ).toEqual([["operations"]]);
       const nested = { type: "batch", operations: [{ type: "deleteTable", tableId: 1 }] };
       expect(
-        attempt(() => untyped(doc).apply({ type: "batch", operations: [nested] })).error,
+        (await attempt(() => untyped(doc).apply({ type: "batch", operations: [nested] }))).error,
       ).toBeInstanceOf(ZodError);
-      expect(doc.schema()).toEqual(before);
+      expect(await doc.schema()).toEqual(before);
     });
   });
 });
 
 const value = fc.oneof(fc.string(), fc.constant(null), fc.integer(), fc.constant("\ud800"));
 
-const versionOf = (table: Table<typeof notesTable.fields>, id: number) => {
+const versionOf = async (table: Table<typeof notesTable.fields>, id: number) => {
   try {
-    return table.read(recordId.parse(id)).version;
+    return (await table.read(recordId.parse(id))).version;
   } catch (error) {
     if (error instanceof UnknownIdError) return versionAt(1);
     throw error;
@@ -151,10 +166,10 @@ const versionOf = (table: Table<typeof notesTable.fields>, id: number) => {
 
 const updateRecord = z.looseObject({ type: z.literal("updateRecord"), recordId: z.number() });
 
-const stating = (expectedVersion: (id: number) => Seq) => (op: unknown) => {
+const stating = (expectedVersion: (id: number) => Promise<Seq>) => async (op: unknown) => {
   const update = updateRecord.safeParse(op);
   return update.success
-    ? { ...update.data, expectedVersion: expectedVersion(update.data.recordId) }
+    ? { ...update.data, expectedVersion: await expectedVersion(update.data.recordId) }
     : op;
 };
 
@@ -173,35 +188,41 @@ const recordOperation = (recordIds: number[]) =>
   );
 
 const withRecords = (
-  run: (doc: Document, table: Table<typeof notesTable.fields>, recordIds: number[]) => void,
+  run: (
+    doc: Document,
+    table: Table<typeof notesTable.fields>,
+    recordIds: number[],
+  ) => Promise<void> | void,
 ) =>
-  withNotesDocument((doc, { tableId }) => {
-    const table = doc.table(tableId);
-    const recordIds = ["a", "b"].map(
-      (title) => table.apply({ type: "createRecord", values: { title } }).result.recordId,
+  withNotesDocument(async (doc, { tableId }) => {
+    const table = await doc.table(tableId);
+    const recordIds = await sequentially(
+      ["a", "b"],
+      async (title) =>
+        (await table.apply({ type: "createRecord", values: { title } })).result.recordId,
     );
-    run(doc, table, recordIds);
+    await run(doc, table, recordIds);
   });
 
 describe("Record batch", () => {
-  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", () => {
-    fc.assert(
-      fc.property(
+  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.array(recordOperation([1, 2]), { minLength: 1, maxLength: 6 }),
-        (operations) => {
-          withRecords((batchDoc, batchTable, recordIds) => {
+        async (operations) => {
+          await withRecords(async (batchDoc, batchTable, recordIds) => {
             expect(recordIds).toEqual([1, 2]);
-            withRecords((oneByOneDoc, oneByOneTable) => {
+            await withRecords(async (oneByOneDoc, oneByOneTable) => {
               const known = recordIds.map((id) => recordId.parse(id));
-              const before = known.map((id) => batchTable.read(id));
-              const versionsBefore = stating((id) => versionOf(batchTable, id));
-              const batch = attempt(() =>
-                untyped(batchTable).apply({
-                  type: "batch",
-                  operations: operations.map(versionsBefore),
-                }),
+              const before = await sequentially(known, (id) => batchTable.read(id));
+              const stated = await sequentially(
+                operations,
+                stating((id) => versionOf(batchTable, id)),
               );
-              const oneByOne = applyOneByOne(
+              const batch = await attempt(() =>
+                untyped(batchTable).apply({ type: "batch", operations: stated }),
+              );
+              const oneByOne = await applyOneByOne(
                 untyped(oneByOneTable),
                 operations,
                 stating((id) => versionOf(oneByOneTable, id)),
@@ -210,8 +231,9 @@ describe("Record batch", () => {
               if ("error" in oneByOne) {
                 expect("error" in batch).toBe(true);
                 if ("error" in batch) expectSameRejection(batch.error, oneByOne);
-                expect(known.map((id) => batchTable.read(id))).toEqual(before);
-                const next = batchTable.apply({ type: "createRecord", values: {} }).result.recordId;
+                expect(await sequentially(known, (id) => batchTable.read(id))).toEqual(before);
+                const next = (await batchTable.apply({ type: "createRecord", values: {} })).result
+                  .recordId;
                 expect(next).toBe(recordId.parse(3));
               } else {
                 const applied = z.object({ seq, result: z.array(z.unknown()) }).parse(batch.result);
@@ -230,15 +252,17 @@ describe("Record batch", () => {
                   }),
                 ]);
                 for (const id of [...known, ...created]) {
-                  const read = batchTable.read(id);
-                  expect(withoutVersion(read)).toEqual(withoutVersion(oneByOneTable.read(id)));
+                  const read = await batchTable.read(id);
+                  expect(withoutVersion(read)).toEqual(
+                    withoutVersion(await oneByOneTable.read(id)),
+                  );
                   expect(read.version).toBe(
-                    changed.has(id) ? versionAt(applied.seq) : versionOf(oneByOneTable, id),
+                    changed.has(id) ? versionAt(applied.seq) : await versionOf(oneByOneTable, id),
                   );
                 }
               }
-              expect(batchDoc.checkInvariants()).toEqual([]);
-              expect(oneByOneDoc.checkInvariants()).toEqual([]);
+              expect(await batchDoc.checkInvariants()).toEqual([]);
+              expect(await oneByOneDoc.checkInvariants()).toEqual([]);
             });
           });
         },
@@ -256,16 +280,19 @@ const invalidSchemaOperation = fc.constantFrom(
 );
 
 describe("a batch with one invalid Operation after valid ones", () => {
-  test("a schema batch changes neither the schema nor any Record", () => {
-    fc.assert(
-      fc.property(
+  test("a schema batch changes neither the schema nor any Record", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.uniqueArray(validTableName, { minLength: 1, maxLength: 4 }),
         fc.nat(),
         invalidSchemaOperation,
-        (names, at, invalid) => {
-          withRecords((doc, table, recordIds) => {
+        async (names, at, invalid) => {
+          await withRecords(async (doc, table, recordIds) => {
             const known = recordIds.map((id) => recordId.parse(id));
-            const before = { schema: doc.schema(), records: known.map((id) => table.read(id)) };
+            const before = {
+              schema: await doc.schema(),
+              records: await sequentially(known, (id) => table.read(id)),
+            };
             const valid = [
               ...names.map((name) => ({ type: "createTable", name, label: "Label", fields: [] })),
               { type: "deleteField", fieldId: 2 },
@@ -274,24 +301,27 @@ describe("a batch with one invalid Operation after valid ones", () => {
             const index = at % (valid.length + 1);
             const operations = [...valid.slice(0, index), invalid, ...valid.slice(index)];
 
-            const { error } = attempt(() => untyped(doc).apply({ type: "batch", operations }));
+            const { error } = await attempt(() =>
+              untyped(doc).apply({ type: "batch", operations }),
+            );
 
             expect(
               pathOf(error).every((path) => path[0] === "operations" && path[1] === index),
             ).toBe(true);
-            expect({ schema: doc.schema(), records: known.map((id) => table.read(id)) }).toEqual(
-              before,
-            );
-            expect(doc.checkInvariants()).toEqual([]);
+            expect({
+              schema: await doc.schema(),
+              records: await sequentially(known, (id) => table.read(id)),
+            }).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           });
         },
       ),
     );
   });
 
-  test("a Record batch creates and changes no Record", () => {
-    fc.assert(
-      fc.property(
+  test("a Record batch creates and changes no Record", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.array(
           fc.string().filter((t) => t.isWellFormed()),
           { minLength: 1, maxLength: 5 },
@@ -302,32 +332,34 @@ describe("a batch with one invalid Operation after valid ones", () => {
           { type: "updateRecord", recordId: unknownId, expectedVersion: 1, values: {} },
           { type: "createRecord", values: { subtitle: "x" } },
         ),
-        (titles, at, invalid) => {
-          withRecords((doc, table, recordIds) => {
+        async (titles, at, invalid) => {
+          await withRecords(async (doc, table, recordIds) => {
             const known = recordIds.map((id) => recordId.parse(id));
-            const before = known.map((id) => table.read(id));
+            const before = await sequentially(known, (id) => table.read(id));
             const valid = [
               ...titles.map((title) => ({ type: "createRecord", values: { title } })),
               {
                 type: "updateRecord",
                 recordId: 1,
-                expectedVersion: table.read(recordId.parse(1)).version,
+                expectedVersion: (await table.read(recordId.parse(1))).version,
                 values: { title: "changed" },
               },
             ];
             const index = at % (valid.length + 1);
             const operations = [...valid.slice(0, index), invalid, ...valid.slice(index)];
 
-            const { error } = attempt(() => untyped(table).apply({ type: "batch", operations }));
+            const { error } = await attempt(() =>
+              untyped(table).apply({ type: "batch", operations }),
+            );
 
             expect(
               pathOf(error).every((path) => path[0] === "operations" && path[1] === index),
             ).toBe(true);
-            expect(known.map((id) => table.read(id))).toEqual(before);
-            expect(table.apply({ type: "createRecord", values: {} }).result.recordId).toBe(
+            expect(await sequentially(known, (id) => table.read(id))).toEqual(before);
+            expect((await table.apply({ type: "createRecord", values: {} })).result.recordId).toBe(
               recordId.parse(3),
             );
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           });
         },
       ),
@@ -364,16 +396,18 @@ const projectCount = 3;
 
 const taskCount = 2;
 
-const withLinkedTasks = (run: (doc: Document, tasks: Table<TasksFields>) => void) => {
-  const doc = openDocument(":memory:", { clock: testClock });
+const withLinkedTasks = async (
+  run: (doc: Document, tasks: Table<TasksFields>) => Promise<void> | void,
+) => {
+  const doc = await openDocument(":memory:", { clock: testClock });
   try {
-    const projectsId = doc.apply(projectsTable).result.tableId;
-    const projects = doc.table(projectsId);
+    const projectsId = (await doc.apply(projectsTable)).result.tableId;
+    const projects = await doc.table(projectsId);
     for (let i = 0; i < projectCount; i++) {
-      projects.apply({ type: "createRecord", values: { title: `p${i}` } });
+      await projects.apply({ type: "createRecord", values: { title: `p${i}` } });
     }
-    const { tableId } = doc.apply(tasksTable(projectsId)).result;
-    doc.apply({
+    const { tableId } = (await doc.apply(tasksTable(projectsId))).result;
+    await doc.apply({
       type: "addField",
       tableId,
       name: "parent",
@@ -381,13 +415,13 @@ const withLinkedTasks = (run: (doc: Document, tasks: Table<TasksFields>) => void
       fieldType: "link",
       targetTableId: tableId,
     });
-    const tasks = doc.table(tableId);
+    const tasks = await doc.table(tableId);
     for (let i = 0; i < taskCount; i++) {
-      tasks.apply({ type: "createRecord", values: { title: `t${i}` } });
+      await tasks.apply({ type: "createRecord", values: { title: `t${i}` } });
     }
-    run(doc, tasks);
+    await run(doc, tasks);
   } finally {
-    doc.close();
+    await doc.close();
   }
 };
 
@@ -419,77 +453,87 @@ const linkedRecordOperation = fc.oneof(
     .map((op) => ({ type: "updateRecord", ...op })),
 );
 
-const linkedVersionOf = (table: Table<TasksFields>, id: number) => {
+const linkedVersionOf = async (table: Table<TasksFields>, id: number) => {
   try {
-    return table.read(recordId.parse(id)).version;
+    return (await table.read(recordId.parse(id))).version;
   } catch (error) {
     if (error instanceof UnknownIdError) return versionAt(1);
     throw error;
   }
 };
 
-const readAll = (table: Table<TasksFields>, count: number) =>
-  ids(count).map((id) => withoutVersion(table.read(recordId.parse(id))));
+const readAll = async (table: Table<TasksFields>, count: number) =>
+  sequentially(ids(count), async (id) => withoutVersion(await table.read(recordId.parse(id))));
 
 describe("Record batch with Links", () => {
-  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", () => {
-    fc.assert(
-      fc.property(fc.array(linkedRecordOperation, { minLength: 1, maxLength: 6 }), (operations) => {
-        withLinkedTasks((batchDoc, batchTable) => {
-          withLinkedTasks((oneByOneDoc, oneByOneTable) => {
-            const before = ids(taskCount).map((id) => batchTable.read(recordId.parse(id)));
-            const batch = attempt(() =>
-              untyped(batchTable).apply({
-                type: "batch",
-                operations: operations.map(stating((id) => linkedVersionOf(batchTable, id))),
-              }),
-            );
-            const oneByOne = applyOneByOne(
-              untyped(oneByOneTable),
-              operations,
-              stating((id) => linkedVersionOf(oneByOneTable, id)),
-            );
-
-            if ("error" in oneByOne) {
-              expect("error" in batch).toBe(true);
-              if ("error" in batch) expectSameRejection(batch.error, oneByOne);
-              expect(ids(taskCount).map((id) => batchTable.read(recordId.parse(id)))).toEqual(
-                before,
+  test("applies like its Operations one by one, or rejects as the first failing one and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(linkedRecordOperation, { minLength: 1, maxLength: 6 }),
+        async (operations) => {
+          await withLinkedTasks(async (batchDoc, batchTable) => {
+            await withLinkedTasks(async (oneByOneDoc, oneByOneTable) => {
+              const before = await sequentially(ids(taskCount), (id) =>
+                batchTable.read(recordId.parse(id)),
               );
-              const next = batchTable.apply({
-                type: "createRecord",
-                values: {},
-              }).result.recordId;
-              expect(next).toBe(recordId.parse(taskCount + 1));
-            } else {
-              const applied = z.object({ seq, result: z.array(z.unknown()) }).parse(batch.result);
-              const results = oneByOne.results.map((r) => resultOf(r));
-              expect(applied.result.map(withoutVersion)).toEqual(results.map(withoutVersion));
-              const count =
-                taskCount +
-                results.filter((r) => z.object({ recordId }).safeParse(r).success).length;
-              expect(readAll(batchTable, count)).toEqual(readAll(oneByOneTable, count));
-            }
-            expect(batchDoc.checkInvariants()).toEqual([]);
-            expect(oneByOneDoc.checkInvariants()).toEqual([]);
+              const stated = await sequentially(
+                operations,
+                stating((id) => linkedVersionOf(batchTable, id)),
+              );
+              const batch = await attempt(() =>
+                untyped(batchTable).apply({ type: "batch", operations: stated }),
+              );
+              const oneByOne = await applyOneByOne(
+                untyped(oneByOneTable),
+                operations,
+                stating((id) => linkedVersionOf(oneByOneTable, id)),
+              );
+
+              if ("error" in oneByOne) {
+                expect("error" in batch).toBe(true);
+                if ("error" in batch) expectSameRejection(batch.error, oneByOne);
+                expect(
+                  await sequentially(ids(taskCount), (id) => batchTable.read(recordId.parse(id))),
+                ).toEqual(before);
+                const next = (
+                  await batchTable.apply({
+                    type: "createRecord",
+                    values: {},
+                  })
+                ).result.recordId;
+                expect(next).toBe(recordId.parse(taskCount + 1));
+              } else {
+                const applied = z.object({ seq, result: z.array(z.unknown()) }).parse(batch.result);
+                const results = oneByOne.results.map((r) => resultOf(r));
+                expect(applied.result.map(withoutVersion)).toEqual(results.map(withoutVersion));
+                const count =
+                  taskCount +
+                  results.filter((r) => z.object({ recordId }).safeParse(r).success).length;
+                expect(await readAll(batchTable, count)).toEqual(
+                  await readAll(oneByOneTable, count),
+                );
+              }
+              expect(await batchDoc.checkInvariants()).toEqual([]);
+              expect(await oneByOneDoc.checkInvariants()).toEqual([]);
+            });
           });
-        });
-      }),
+        },
+      ),
     );
   });
 
-  test("a Link to a Record created earlier in the same batch is rejected with an UnknownIdError at its position, and changes nothing", () => {
-    fc.assert(
-      fc.property(
+  test("a Link to a Record created earlier in the same batch is rejected with an UnknownIdError at its position, and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.integer({ min: 1, max: 4 }),
         fc.nat(),
         fc.array(fc.constantFrom(...ids(taskCount)), { maxLength: 2 }),
         fc.nat(),
         fc.boolean(),
-        (created, pick, existing, at, viaUpdate) => {
-          withLinkedTasks((doc, tasks) => {
-            const before = readAll(tasks, taskCount);
-            const versions = ids(taskCount).map((id) => linkedVersionOf(tasks, id));
+        async (created, pick, existing, at, viaUpdate) => {
+          await withLinkedTasks(async (doc, tasks) => {
+            const before = await readAll(tasks, taskCount);
+            const versions = await sequentially(ids(taskCount), (id) => linkedVersionOf(tasks, id));
             const fresh = taskCount + 1 + (pick % created);
             const valid = [...new Set(existing)];
             const index = at % (valid.length + 1);
@@ -510,7 +554,9 @@ describe("Record batch with Links", () => {
               linking,
             ];
 
-            const { error } = attempt(() => untyped(tasks).apply({ type: "batch", operations }));
+            const { error } = await attempt(() =>
+              untyped(tasks).apply({ type: "batch", operations }),
+            );
 
             expect(error).toBeInstanceOf(UnknownIdError);
             expect(error).toMatchObject({
@@ -518,12 +564,14 @@ describe("Record batch with Links", () => {
               id: fresh,
               path: ["operations", created, "values", "parent", index],
             });
-            expect(readAll(tasks, taskCount)).toEqual(before);
-            expect(ids(taskCount).map((id) => linkedVersionOf(tasks, id))).toEqual(versions);
-            expect(tasks.apply({ type: "createRecord", values: {} }).result.recordId).toBe(
+            expect(await readAll(tasks, taskCount)).toEqual(before);
+            expect(await sequentially(ids(taskCount), (id) => linkedVersionOf(tasks, id))).toEqual(
+              versions,
+            );
+            expect((await tasks.apply({ type: "createRecord", values: {} })).result.recordId).toBe(
               recordId.parse(taskCount + 1),
             );
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           });
         },
       ),

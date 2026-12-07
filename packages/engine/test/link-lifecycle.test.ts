@@ -13,7 +13,7 @@ import {
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { rejectionOf, untyped } from "./support.ts";
+import { rejectionOf, sequentially, untyped } from "./support.ts";
 
 type Linked = {
   doc: Document;
@@ -24,32 +24,38 @@ type Linked = {
   holders: { tableId: TableId; name: string; linkId: FieldId; linkName: string; seq: Seq }[];
 };
 
-const withLinked = (holderCount: number, run: (setup: Linked) => void) => {
-  const doc = openDocument(":memory:");
+const withLinked = async (holderCount: number, run: (setup: Linked) => Promise<void> | void) => {
+  const doc = await openDocument(":memory:");
   try {
-    const projects = doc.apply({
-      type: "createTable",
-      name: "projects",
-      label: "Projects",
-      fields: [{ name: "title", label: "Title", fieldType: "text" }],
-    }).result.tableId;
-    const createdProjects = Array.from({ length: 3 }, () =>
-      doc.table(projects).apply({ type: "createRecord", values: {} }),
+    const projects = (
+      await doc.apply({
+        type: "createTable",
+        name: "projects",
+        label: "Projects",
+        fields: [{ name: "title", label: "Title", fieldType: "text" }],
+      })
+    ).result.tableId;
+    const createdProjects = await sequentially(Array.from({ length: 3 }), async () =>
+      (await doc.table(projects)).apply({ type: "createRecord", values: {} }),
     );
     const projectIds = createdProjects.map(({ result }) => result.recordId);
     const projectSeqs = createdProjects.map(({ seq }) => seq);
-    const holders = Array.from({ length: holderCount }, (_, i) => {
+    const holders = await sequentially(Array.from({ length: holderCount }), async (_, i) => {
       const name = `holder${i}`;
       const linkName = `link${i}`;
-      const created = doc.apply({
-        type: "createTable",
-        name,
-        label: name,
-        fields: [{ name: linkName, label: linkName, fieldType: "link", targetTableId: projects }],
-      }).result;
+      const created = (
+        await doc.apply({
+          type: "createTable",
+          name,
+          label: name,
+          fields: [{ name: linkName, label: linkName, fieldType: "link", targetTableId: projects }],
+        })
+      ).result;
       const [linkId] = created.fieldIds;
       if (linkId === undefined) throw new Error("the Link Field is created");
-      const { seq } = doc.table(created.tableId).apply({
+      const { seq } = await (
+        await doc.table(created.tableId)
+      ).apply({
         type: "createRecord",
         values: { [linkName]: projectIds.slice(i % projectIds.length) },
       });
@@ -57,18 +63,18 @@ const withLinked = (holderCount: number, run: (setup: Linked) => void) => {
     });
     const lastSeq = holders.at(-1)?.seq ?? projectSeqs.at(-1);
     if (lastSeq === undefined) throw new Error("entries exist");
-    run({ doc, projects, projectIds, projectSeqs, lastSeq, holders });
+    await run({ doc, projects, projectIds, projectSeqs, lastSeq, holders });
   } finally {
-    doc.close();
+    await doc.close();
   }
 };
 
-const stateOf = ({ doc, holders, projects }: Linked) => ({
-  schema: doc.schema(),
-  records: [projects, ...holders.map(({ tableId }) => tableId)].map((tableId) =>
-    [1, 2, 3].map((id) => {
+const stateOf = async ({ doc, holders, projects }: Linked) => ({
+  schema: await doc.schema(),
+  records: await sequentially([projects, ...holders.map(({ tableId }) => tableId)], (tableId) =>
+    sequentially([1, 2, 3], async (id) => {
       try {
-        return doc.table(tableId).read(recordId.parse(id));
+        return await (await doc.table(tableId)).read(recordId.parse(id));
       } catch (error) {
         return error;
       }
@@ -77,14 +83,16 @@ const stateOf = ({ doc, holders, projects }: Linked) => ({
 });
 
 describe("deleteTable of a Table that Link Fields point at", () => {
-  test("is rejected with a ZodError at tableId naming those Fields, and the Document is unchanged", () => {
-    fc.assert(
-      fc.property(fc.integer({ min: 1, max: 3 }), (holderCount) => {
-        withLinked(holderCount, (setup) => {
+  test("is rejected with a ZodError at tableId naming those Fields, and the Document is unchanged", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.integer({ min: 1, max: 3 }), async (holderCount) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, projects, holders } = setup;
-          const before = stateOf(setup);
+          const before = await stateOf(setup);
 
-          const error = rejectionOf(() => doc.apply({ type: "deleteTable", tableId: projects }));
+          const error = await rejectionOf(() =>
+            doc.apply({ type: "deleteTable", tableId: projects }),
+          );
 
           expect(error).toBeInstanceOf(ZodError);
           if (!(error instanceof ZodError)) return;
@@ -92,8 +100,8 @@ describe("deleteTable of a Table that Link Fields point at", () => {
           for (const { name, linkName } of holders) {
             expect(error.issues[0]?.message).toContain(`${name}.${linkName}`);
           }
-          expect(stateOf(setup)).toEqual(before);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await stateOf(setup)).toEqual(before);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
@@ -103,38 +111,38 @@ describe("deleteTable of a Table that Link Fields point at", () => {
 const holderCountArb = fc.integer({ min: 1, max: 3 });
 
 describe("deleting Link Fields and the Table they point at", () => {
-  test("a schema batch that deletes the Link Fields and then the Table succeeds, and its undo brings every Link back", () => {
-    fc.assert(
-      fc.property(holderCountArb, (holderCount) => {
-        withLinked(holderCount, (setup) => {
+  test("a schema batch that deletes the Link Fields and then the Table succeeds, and its undo brings every Link back", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, async (holderCount) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, projects, holders } = setup;
-          const before = stateOf(setup);
+          const before = await stateOf(setup);
 
           const [first, ...rest] = [
             ...holders.map(({ linkId }) => ({ type: "deleteField", fieldId: linkId }) as const),
             { type: "deleteTable", tableId: projects } as const,
           ];
-          const { seq } = doc.apply({ type: "batch", operations: [first, ...rest] });
-          expect<string[]>(doc.schema().tables.map(({ name }) => name)).toEqual(
+          const { seq } = await doc.apply({ type: "batch", operations: [first, ...rest] });
+          expect<string[]>((await doc.schema()).tables.map(({ name }) => name)).toEqual(
             holders.map(({ name }) => name),
           );
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
 
-          doc.apply({ type: "undo", seq });
+          await doc.apply({ type: "undo", seq });
 
-          expect(stateOf(setup)).toEqual({ ...before, schema: doc.schema() });
-          expect(doc.schema().tables).toEqual(before.schema.tables);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await stateOf(setup)).toEqual({ ...before, schema: await doc.schema() });
+          expect((await doc.schema()).tables).toEqual(before.schema.tables);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 
-  test("a Table with a Link to itself can be deleted, and its undo brings the Links back", () => {
-    fc.assert(
-      fc.property(fc.array(fc.nat({ max: 2 }), { maxLength: 3 }), (picks) => {
-        withLinked(0, ({ doc, projects, projectIds }) => {
-          doc.apply({
+  test("a Table with a Link to itself can be deleted, and its undo brings the Links back", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(fc.nat({ max: 2 }), { maxLength: 3 }), async (picks) => {
+        await withLinked(0, async ({ doc, projects, projectIds }) => {
+          await doc.apply({
             type: "addField",
             tableId: projects,
             name: "parents",
@@ -142,139 +150,142 @@ describe("deleting Link Fields and the Table they point at", () => {
             fieldType: "link",
             targetTableId: projects,
           });
-          const table = doc.table(projects);
+          const table = await doc.table(projects);
           const [first] = projectIds;
           if (first === undefined) throw new Error("projects exist");
           const parents = [...new Set(picks.map((pick) => projectIds[pick]))];
-          untyped(table).apply({
+          await untyped(table).apply({
             type: "updateRecord",
             recordId: first,
-            expectedVersion: table.read(first).version,
+            expectedVersion: (await table.read(first)).version,
             values: { parents },
           });
-          const before = table.read(first);
+          const before = await table.read(first);
 
-          const { seq } = doc.apply({ type: "deleteTable", tableId: projects });
-          expect(doc.schema().tables).toEqual([]);
-          expect(doc.checkInvariants()).toEqual([]);
-          doc.apply({ type: "undo", seq });
+          const { seq } = await doc.apply({ type: "deleteTable", tableId: projects });
+          expect((await doc.schema()).tables).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
+          await doc.apply({ type: "undo", seq });
 
-          expect(table.read(first)).toEqual(before);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await table.read(first)).toEqual(before);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 
-  test("undo of deleting a Link to its own Table is refused once a linked Record is gone", () => {
-    withLinked(0, (setup) => {
+  test("undo of deleting a Link to its own Table is refused once a linked Record is gone", async () => {
+    await withLinked(0, async (setup) => {
       const { doc, projects, projectIds, projectSeqs } = setup;
-      const { fieldId } = doc.apply({
-        type: "addField",
-        tableId: projects,
-        name: "parents",
-        label: "Parents",
-        fieldType: "link",
-        targetTableId: projects,
-      }).result;
-      const table = doc.table(projects);
+      const { fieldId } = (
+        await doc.apply({
+          type: "addField",
+          tableId: projects,
+          name: "parents",
+          label: "Parents",
+          fieldType: "link",
+          targetTableId: projects,
+        })
+      ).result;
+      const table = await doc.table(projects);
       const [first, , last] = projectIds;
       const lastCreated = projectSeqs.at(-1);
       if (first === undefined || last === undefined || lastCreated === undefined) {
         throw new Error("projects exist");
       }
-      untyped(table).apply({
+      await untyped(table).apply({
         type: "updateRecord",
         recordId: first,
-        expectedVersion: table.read(first).version,
+        expectedVersion: (await table.read(first)).version,
         values: { parents: [last] },
       });
-      const { seq: deleted } = doc.apply({ type: "deleteField", fieldId });
-      const { seq: removed } = doc.apply({ type: "undo", seq: lastCreated });
+      const { seq: deleted } = await doc.apply({ type: "deleteField", fieldId });
+      const { seq: removed } = await doc.apply({ type: "undo", seq: lastCreated });
 
-      expectUndoConflict(setup, deleted, removed);
+      await expectUndoConflict(setup, deleted, removed);
     });
   });
 });
 
 describe("undo of deleting a Link Field or the Table holding one", () => {
-  test("brings its Links back exactly", () => {
-    fc.assert(
-      fc.property(holderCountArb, fc.boolean(), (holderCount, wholeTable) => {
-        withLinked(holderCount, (setup) => {
+  test("brings its Links back exactly", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, fc.boolean(), async (holderCount, wholeTable) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, holders } = setup;
-          const before = stateOf(setup);
+          const before = await stateOf(setup);
           const [holder] = holders;
           if (holder === undefined) throw new Error("a holder exists");
 
           const { seq } = wholeTable
-            ? doc.apply({ type: "deleteTable", tableId: holder.tableId })
-            : doc.apply({ type: "deleteField", fieldId: holder.linkId });
-          expect(doc.checkInvariants()).toEqual([]);
-          doc.apply({ type: "undo", seq });
+            ? await doc.apply({ type: "deleteTable", tableId: holder.tableId })
+            : await doc.apply({ type: "deleteField", fieldId: holder.linkId });
+          expect(await doc.checkInvariants()).toEqual([]);
+          await doc.apply({ type: "undo", seq });
 
-          expect(stateOf(setup)).toEqual({ ...before, schema: doc.schema() });
-          expect(doc.schema().tables).toEqual(before.schema.tables);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await stateOf(setup)).toEqual({ ...before, schema: await doc.schema() });
+          expect((await doc.schema()).tables).toEqual(before.schema.tables);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 });
 
-const expectUndoConflict = (setup: Linked, target: Seq, blocker: Seq) => {
-  const before = stateOf(setup);
-  const error = rejectionOf(() => setup.doc.apply({ type: "undo", seq: target }));
+const expectUndoConflict = async (setup: Linked, target: Seq, blocker: Seq) => {
+  const before = await stateOf(setup);
+  const error = await rejectionOf(() => setup.doc.apply({ type: "undo", seq: target }));
   expect(error).toBeInstanceOf(ConflictError);
   if (error instanceof ConflictError) {
     expect(error.conflict).toMatchObject({ reason: "undo", seq: blocker });
   }
-  expect(stateOf(setup)).toEqual(before);
-  expect(setup.doc.checkInvariants()).toEqual([]);
+  expect(await stateOf(setup)).toEqual(before);
+  expect(await setup.doc.checkInvariants()).toEqual([]);
 };
 
 describe("undo of deleting a Link Field or the Table holding one, once its target is gone", () => {
-  test("is refused with a ConflictError when the target Table is not live", () => {
-    fc.assert(
-      fc.property(holderCountArb, fc.boolean(), (holderCount, wholeTable) => {
-        withLinked(holderCount, (setup) => {
+  test("is refused with a ConflictError when the target Table is not live", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, fc.boolean(), async (holderCount, wholeTable) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, projects, holders } = setup;
-          const deletions = holders.map((holder, index) =>
+          const deletions = await sequentially(holders, async (holder, index) =>
             wholeTable && index === 0
-              ? doc.apply({ type: "deleteTable", tableId: holder.tableId }).seq
-              : doc.apply({ type: "deleteField", fieldId: holder.linkId }).seq,
+              ? (await doc.apply({ type: "deleteTable", tableId: holder.tableId })).seq
+              : (await doc.apply({ type: "deleteField", fieldId: holder.linkId })).seq,
           );
-          const { seq: removed } = doc.apply({ type: "deleteTable", tableId: projects });
-          expect(doc.checkInvariants()).toEqual([]);
+          const { seq: removed } = await doc.apply({ type: "deleteTable", tableId: projects });
+          expect(await doc.checkInvariants()).toEqual([]);
 
-          for (const deletion of deletions) expectUndoConflict(setup, deletion, removed);
+          for (const deletion of deletions) await expectUndoConflict(setup, deletion, removed);
         });
       }),
     );
   });
 
-  test("is refused with a ConflictError when a linked Record is gone, and applies once it is back", () => {
-    fc.assert(
-      fc.property(holderCountArb, fc.boolean(), (holderCount, wholeTable) => {
-        withLinked(holderCount, (setup) => {
+  test("is refused with a ConflictError when a linked Record is gone, and applies once it is back", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, fc.boolean(), async (holderCount, wholeTable) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, holders, projectSeqs } = setup;
-          const before = stateOf(setup);
-          const deletions = holders.map((holder, index) =>
+          const before = await stateOf(setup);
+          const deletions = await sequentially(holders, async (holder, index) =>
             wholeTable && index === 0
-              ? doc.apply({ type: "deleteTable", tableId: holder.tableId }).seq
-              : doc.apply({ type: "deleteField", fieldId: holder.linkId }).seq,
+              ? (await doc.apply({ type: "deleteTable", tableId: holder.tableId })).seq
+              : (await doc.apply({ type: "deleteField", fieldId: holder.linkId })).seq,
           );
           const lastProject = projectSeqs.at(-1);
           if (lastProject === undefined) throw new Error("projects exist");
-          const { seq: removed } = doc.apply({ type: "undo", seq: lastProject });
-          expect(doc.checkInvariants()).toEqual([]);
+          const { seq: removed } = await doc.apply({ type: "undo", seq: lastProject });
+          expect(await doc.checkInvariants()).toEqual([]);
 
-          for (const deletion of deletions) expectUndoConflict(setup, deletion, removed);
+          for (const deletion of deletions) await expectUndoConflict(setup, deletion, removed);
 
-          doc.apply({ type: "undo", seq: removed });
-          for (const deletion of deletions.toReversed()) doc.apply({ type: "undo", seq: deletion });
-          expect(stateOf(setup).records).toEqual(before.records);
-          expect(doc.checkInvariants()).toEqual([]);
+          await doc.apply({ type: "undo", seq: removed });
+          for (const deletion of deletions.toReversed())
+            await doc.apply({ type: "undo", seq: deletion });
+          expect((await stateOf(setup)).records).toEqual(before.records);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
@@ -282,31 +293,37 @@ describe("undo of deleting a Link Field or the Table holding one, once its targe
 });
 
 describe("undo of deleting a Link Field whose Links came back to a Record removed before the delete", () => {
-  test("is refused with the seq of the later entry that brought back the Link", () => {
-    fc.assert(
-      fc.property(holderCountArb, fc.boolean(), (holderCount, reversed) => {
-        withLinked(holderCount, (setup) => {
+  test("is refused with the seq of the later entry that brought back the Link", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, fc.boolean(), async (holderCount, reversed) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, holders, projectSeqs } = setup;
-          const unwritten = holders
-            .toReversed()
-            .map(({ seq }) => doc.apply({ type: "undo", seq }).seq)
-            .toReversed();
+          const unwritten = (
+            await sequentially(
+              holders.toReversed(),
+              async ({ seq }) => (await doc.apply({ type: "undo", seq })).seq,
+            )
+          ).toReversed();
           const lastProject = projectSeqs.at(-1);
           if (lastProject === undefined) throw new Error("projects exist");
-          doc.apply({ type: "undo", seq: lastProject });
-          const deletions = holders.map(
-            ({ linkId }) => doc.apply({ type: "deleteField", fieldId: linkId }).seq,
+          await doc.apply({ type: "undo", seq: lastProject });
+          const deletions = await sequentially(
+            holders,
+            async ({ linkId }) => (await doc.apply({ type: "deleteField", fieldId: linkId })).seq,
           );
           const order = reversed ? unwritten.toReversed() : unwritten;
           const broughtBack = new Map(
-            order.map((seq) => [seq, doc.apply({ type: "undo", seq }).seq]),
+            await sequentially(order, async (seq) => [
+              seq,
+              (await doc.apply({ type: "undo", seq })).seq,
+            ]),
           );
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
 
           for (const [index, deletion] of deletions.entries()) {
             const blocker = broughtBack.get(unwritten[index] ?? lastProject);
             if (blocker === undefined) throw new Error("the holding Record came back");
-            expectUndoConflict(setup, deletion, blocker);
+            await expectUndoConflict(setup, deletion, blocker);
           }
         });
       }),
@@ -315,37 +332,41 @@ describe("undo of deleting a Link Field whose Links came back to a Record remove
 });
 
 describe("undo that would write a Link to a Record removed before it, into a Link Field made live since", () => {
-  test("is refused with the seq of the later entry that made the Link Field live, and changes nothing", () => {
-    fc.assert(
-      fc.property(holderCountArb, fc.boolean(), (holderCount, reversed) => {
-        withLinked(holderCount, (setup) => {
+  test("is refused with the seq of the later entry that made the Link Field live, and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, fc.boolean(), async (holderCount, reversed) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, holders, projectSeqs } = setup;
-          const unwritten = holders.map(({ seq }) => doc.apply({ type: "undo", seq }).seq);
+          const unwritten = await sequentially(
+            holders,
+            async ({ seq }) => (await doc.apply({ type: "undo", seq })).seq,
+          );
           const lastProject = projectSeqs.at(-1);
           if (lastProject === undefined) throw new Error("projects exist");
-          doc.apply({ type: "undo", seq: lastProject });
-          const deletions = holders.map(
-            ({ linkId }) => doc.apply({ type: "deleteField", fieldId: linkId }).seq,
+          await doc.apply({ type: "undo", seq: lastProject });
+          const deletions = await sequentially(
+            holders,
+            async ({ linkId }) => (await doc.apply({ type: "deleteField", fieldId: linkId })).seq,
           );
-          const removedAgain = unwritten.map((seq) => {
-            const broughtBack = doc.apply({ type: "undo", seq }).seq;
-            return doc.apply({ type: "undo", seq: broughtBack }).seq;
+          const removedAgain = await sequentially(unwritten, async (seq) => {
+            const broughtBack = (await doc.apply({ type: "undo", seq })).seq;
+            return (await doc.apply({ type: "undo", seq: broughtBack })).seq;
           });
           const relinked = new Map(
-            (reversed ? deletions.toReversed() : deletions).map((seq) => [
+            await sequentially(reversed ? deletions.toReversed() : deletions, async (seq) => [
               seq,
-              doc.apply({ type: "undo", seq }).seq,
+              (await doc.apply({ type: "undo", seq })).seq,
             ]),
           );
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
 
           for (const [index, { tableId, linkId }] of holders.entries()) {
             const target = removedAgain[index];
             const blocker = relinked.get(deletions[index] ?? lastProject);
             if (target === undefined || blocker === undefined) throw new Error("each holder");
-            const before = stateOf(setup);
+            const before = await stateOf(setup);
 
-            const error = rejectionOf(() => doc.apply({ type: "undo", seq: target }));
+            const error = await rejectionOf(() => doc.apply({ type: "undo", seq: target }));
 
             expect(error).toBeInstanceOf(ConflictError);
             if (error instanceof ConflictError) {
@@ -355,8 +376,8 @@ describe("undo that would write a Link to a Record removed before it, into a Lin
                 touched: [{ kind: "field", tableId, fieldId: linkId }],
               });
             }
-            expect(stateOf(setup)).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await stateOf(setup)).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           }
         });
       }),
@@ -365,25 +386,28 @@ describe("undo that would write a Link to a Record removed before it, into a Lin
 });
 
 describe("undo of createRecord of a Record that a restored Link Field points at", () => {
-  test("is refused with the seq of the undo that made the Link Field live again", () => {
-    fc.assert(
-      fc.property(holderCountArb, fc.boolean(), (holderCount, wholeTable) => {
-        withLinked(holderCount, (setup) => {
+  test("is refused with the seq of the undo that made the Link Field live again", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, fc.boolean(), async (holderCount, wholeTable) => {
+        await withLinked(holderCount, async (setup) => {
           const { doc, holders, projectSeqs } = setup;
-          const deletions = holders.map((holder) =>
+          const deletions = await sequentially(holders, async (holder) =>
             wholeTable
-              ? doc.apply({ type: "deleteTable", tableId: holder.tableId }).seq
-              : doc.apply({ type: "deleteField", fieldId: holder.linkId }).seq,
+              ? (await doc.apply({ type: "deleteTable", tableId: holder.tableId })).seq
+              : (await doc.apply({ type: "deleteField", fieldId: holder.linkId })).seq,
           );
           const lastProject = projectSeqs.at(-1);
           if (lastProject === undefined) throw new Error("projects exist");
-          const { seq: removed } = doc.apply({ type: "undo", seq: lastProject });
-          const { seq: back } = doc.apply({ type: "undo", seq: removed });
-          const [relinked] = deletions.map((seq) => doc.apply({ type: "undo", seq }).seq);
+          const { seq: removed } = await doc.apply({ type: "undo", seq: lastProject });
+          const { seq: back } = await doc.apply({ type: "undo", seq: removed });
+          const [relinked] = await sequentially(
+            deletions,
+            async (seq) => (await doc.apply({ type: "undo", seq })).seq,
+          );
           if (relinked === undefined) throw new Error("a Link Field came back");
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
 
-          expectUndoConflict(setup, back, relinked);
+          await expectUndoConflict(setup, back, relinked);
         });
       }),
     );
@@ -391,34 +415,35 @@ describe("undo of createRecord of a Record that a restored Link Field points at"
 });
 
 describe("Links of a deleted Link Field", () => {
-  test("block neither deleteTable of the target nor undo of createRecord of a linked Record", () => {
-    fc.assert(
-      fc.property(holderCountArb, (holderCount) => {
-        withLinked(holderCount, ({ doc, projects, holders, projectSeqs }) => {
-          for (const { linkId } of holders) doc.apply({ type: "deleteField", fieldId: linkId });
+  test("block neither deleteTable of the target nor undo of createRecord of a linked Record", async () => {
+    await fc.assert(
+      fc.asyncProperty(holderCountArb, async (holderCount) => {
+        await withLinked(holderCount, async ({ doc, projects, holders, projectSeqs }) => {
+          for (const { linkId } of holders)
+            await doc.apply({ type: "deleteField", fieldId: linkId });
 
           for (const created of projectSeqs.toReversed()) {
-            doc.apply({ type: "undo", seq: created });
-            expect(doc.checkInvariants()).toEqual([]);
+            await doc.apply({ type: "undo", seq: created });
+            expect(await doc.checkInvariants()).toEqual([]);
           }
-          doc.apply({ type: "deleteTable", tableId: projects });
+          await doc.apply({ type: "deleteTable", tableId: projects });
 
-          expect(doc.schema().tables.map(({ id }) => id)).toEqual(
+          expect((await doc.schema()).tables.map(({ id }) => id)).toEqual(
             holders.map(({ tableId }) => tableId),
           );
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 });
 
-const linkedTableStateOf = (doc: Document, holders: readonly TableId[]) => ({
-  schema: doc.schema(),
-  records: holders.map((tableId) =>
-    [1, 2].map((id) => {
+const linkedTableStateOf = async (doc: Document, holders: readonly TableId[]) => ({
+  schema: await doc.schema(),
+  records: await sequentially(holders, (tableId) =>
+    sequentially([1, 2], async (id) => {
       try {
-        return doc.table(tableId).read(recordId.parse(id));
+        return await (await doc.table(tableId)).read(recordId.parse(id));
       } catch (error) {
         return error;
       }
@@ -427,25 +452,30 @@ const linkedTableStateOf = (doc: Document, holders: readonly TableId[]) => ({
 });
 
 describe("undo that would delete a Table that live Link Fields point at", () => {
-  test("is refused with a ConflictError naming the entry in effect that made a Link Field live, and changes nothing", () => {
-    fc.assert(
-      fc.property(
+  test("is refused with a ConflictError naming the entry in effect that made a Link Field live, and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.array(fc.boolean(), { minLength: 1, maxLength: 3 }),
         fc.boolean(),
         fc.boolean(),
-        (byCreate, restored, reversed) => {
-          const doc = openDocument(":memory:");
+        async (byCreate, restored, reversed) => {
+          const doc = await openDocument(":memory:");
           try {
-            const created = doc.apply({ type: "createTable", name: "p", label: "P", fields: [] });
+            const created = await doc.apply({
+              type: "createTable",
+              name: "p",
+              label: "P",
+              fields: [],
+            });
             const projects = created.result.tableId;
-            const holders = byCreate.map((withLink, index) => {
+            const holders = await sequentially(byCreate, async (withLink, index) => {
               const link = {
                 name: "l",
                 label: "L",
                 fieldType: "link",
                 targetTableId: projects,
               } satisfies FieldInput;
-              const table = doc.apply({
+              const table = await doc.apply({
                 type: "createTable",
                 name: `h${index}`,
                 label: `H${index}`,
@@ -454,8 +484,8 @@ describe("undo that would delete a Table that live Link Fields point at", () => 
               const { tableId } = table.result;
               const added = withLink
                 ? undefined
-                : doc.apply({ type: "addField", tableId, ...link });
-              doc.table(tableId).apply({ type: "createRecord", values: {} });
+                : await doc.apply({ type: "addField", tableId, ...link });
+              await (await doc.table(tableId)).apply({ type: "createRecord", values: {} });
               const fieldId = added?.result.fieldId ?? table.result.fieldIds[0];
               if (fieldId === undefined) throw new Error("the Link Field");
               return { tableId, fieldId, madeLive: added?.seq ?? table.seq };
@@ -469,13 +499,15 @@ describe("undo that would delete a Table that live Link Fields point at", () => 
             let target = created.seq;
             let blocker = holders.at(-1)?.madeLive;
             if (restored) {
-              const deleted = holders.map(
-                ({ fieldId }) => doc.apply({ type: "deleteField", fieldId }).seq,
+              const deleted = await sequentially(
+                holders,
+                async ({ fieldId }) => (await doc.apply({ type: "deleteField", fieldId })).seq,
               );
-              const removed = doc.apply({ type: "deleteTable", tableId: projects }).seq;
-              target = doc.apply({ type: "undo", seq: removed }).seq;
-              const relinked = (reversed ? deleted.toReversed() : deleted).map(
-                (seq) => doc.apply({ type: "undo", seq }).seq,
+              const removed = (await doc.apply({ type: "deleteTable", tableId: projects })).seq;
+              target = (await doc.apply({ type: "undo", seq: removed })).seq;
+              const relinked = await sequentially(
+                reversed ? deleted.toReversed() : deleted,
+                async (seq) => (await doc.apply({ type: "undo", seq })).seq,
               );
               blocker = relinked.at(-1);
               for (const [index, seq] of relinked.entries()) {
@@ -485,9 +517,9 @@ describe("undo that would delete a Table that live Link Fields point at", () => 
             }
             if (blocker === undefined) throw new Error("a Link Field was made live");
             const holderIds = holders.map(({ tableId }) => tableId);
-            const before = linkedTableStateOf(doc, holderIds);
+            const before = await linkedTableStateOf(doc, holderIds);
 
-            const error = rejectionOf(() => doc.apply({ type: "undo", seq: target }));
+            const error = await rejectionOf(() => doc.apply({ type: "undo", seq: target }));
 
             expect(error).toBeInstanceOf(ConflictError);
             if (error instanceof ConflictError) {
@@ -497,10 +529,10 @@ describe("undo that would delete a Table that live Link Fields point at", () => 
                 touched: touchedBy(blocker),
               });
             }
-            expect(linkedTableStateOf(doc, holderIds)).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await linkedTableStateOf(doc, holderIds)).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
@@ -511,47 +543,49 @@ describe("undo that would delete a Table that live Link Fields point at", () => 
 const deletionArb = fc.constantFrom("none", "field", "table", "fieldThenTable");
 
 describe("prune", () => {
-  test("drops the link tables of Link Fields deleted in dropped entries, and kept entries still undo", () => {
-    fc.assert(
-      fc.property(
+  test("drops the link tables of Link Fields deleted in dropped entries, and kept entries still undo", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.array(deletionArb, { minLength: 1, maxLength: 3 }),
         fc.boolean(),
         fc.nat({ max: 6 }),
-        (deletions, dropTarget, keepLast) => {
-          withLinked(deletions.length, (setup) => {
+        async (deletions, dropTarget, keepLast) => {
+          await withLinked(deletions.length, async (setup) => {
             const { doc, projects, holders } = setup;
-            const before = stateOf(setup);
-            const deleted = holders.flatMap((holder, index) => {
-              const deletion = deletions[index];
-              const field =
-                deletion === "field" || deletion === "fieldThenTable"
-                  ? [doc.apply({ type: "deleteField", fieldId: holder.linkId }).seq]
-                  : [];
-              const table =
-                deletion === "table" || deletion === "fieldThenTable"
-                  ? [doc.apply({ type: "deleteTable", tableId: holder.tableId }).seq]
-                  : [];
-              return [...field, ...table];
-            });
+            const before = await stateOf(setup);
+            const deleted = (
+              await sequentially(holders, async (holder, index) => {
+                const deletion = deletions[index];
+                const field =
+                  deletion === "field" || deletion === "fieldThenTable"
+                    ? [(await doc.apply({ type: "deleteField", fieldId: holder.linkId })).seq]
+                    : [];
+                const table =
+                  deletion === "table" || deletion === "fieldThenTable"
+                    ? [(await doc.apply({ type: "deleteTable", tableId: holder.tableId })).seq]
+                    : [];
+                return [...field, ...table];
+              })
+            ).flat();
             const targetDeleted = dropTarget && deletions.every((deletion) => deletion !== "none");
             const target = targetDeleted
-              ? [doc.apply({ type: "deleteTable", tableId: projects }).seq]
+              ? [(await doc.apply({ type: "deleteTable", tableId: projects })).seq]
               : [];
             const lastSeq = [setup.lastSeq, ...deleted, ...target].at(-1) ?? setup.lastSeq;
-            const live = stateOf(setup);
+            const live = await stateOf(setup);
 
-            doc.prune({ keepLast });
+            await doc.prune({ keepLast });
 
-            expect(doc.checkInvariants()).toEqual([]);
-            expect(stateOf(setup)).toEqual(live);
+            expect(await doc.checkInvariants()).toEqual([]);
+            expect(await stateOf(setup)).toEqual(live);
             const kept = deleted.filter((seq) => seq > lastSeq - keepLast);
             if (targetDeleted) return;
             for (const seq of kept.toReversed()) {
-              doc.apply({ type: "undo", seq });
-              expect(doc.checkInvariants()).toEqual([]);
+              await doc.apply({ type: "undo", seq });
+              expect(await doc.checkInvariants()).toEqual([]);
             }
             if (kept.length === deleted.length) {
-              expect(stateOf(setup).records).toEqual(before.records);
+              expect((await stateOf(setup)).records).toEqual(before.records);
             }
           });
         },

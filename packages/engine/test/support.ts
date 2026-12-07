@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +13,7 @@ import {
   urlLimit,
   version,
 } from "@tablecore/schema";
+import { connect } from "@tursodatabase/database";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
@@ -33,70 +33,89 @@ export const testClock = () => Date.parse(testTime);
 
 export const stamped = { created_at: testTime, updated_at: testTime };
 
-export const withTable = <const F extends readonly FieldInput[]>(
+export const withTable = async <const F extends readonly FieldInput[]>(
   op: CreateTableInput<F>,
-  run: (table: Table<F>, doc: Document) => void,
+  run: (table: Table<F>, doc: Document) => Promise<void> | void,
 ) => {
-  const doc = openDocument(":memory:", { clock: testClock });
+  const doc = await openDocument(":memory:", { clock: testClock });
   try {
-    const { result } = doc.apply(op);
-    run(doc.table(result.tableId), doc);
+    const { result } = await doc.apply(op);
+    await run(await doc.table(result.tableId), doc);
   } finally {
-    doc.close();
+    await doc.close();
   }
 };
 
-export const withNotes = (run: (table: Table<typeof notesTable.fields>, doc: Document) => void) =>
-  withTable(notesTable, run);
+export const withNotes = (
+  run: (table: Table<typeof notesTable.fields>, doc: Document) => Promise<void> | void,
+) => withTable(notesTable, run);
 
-export const withTempFile = <T>(run: (path: string) => T): T => {
+export const withTempFile = async <T>(run: (path: string) => Promise<T>): Promise<T> => {
   const directory = mkdtempSync(join(tmpdir(), "tablecore-"));
   try {
-    return run(join(directory, "document.sqlite"));
+    return await run(join(directory, "document.sqlite"));
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+export const writeRaw = async (path: string, statements: readonly string[]) => {
+  const raw = await connect(path);
+  try {
+    for (const statement of statements) await raw.exec(statement);
+  } finally {
+    await raw.close();
   }
 };
 
 export const corruptDocument = <const F extends readonly FieldInput[]>(
   op: CreateTableInput<F>,
   corruption: readonly string[],
-  setup: (doc: Document, result: CreateTableResult<F>) => void = () => {},
+  setup: (doc: Document, result: CreateTableResult<F>) => Promise<unknown> | void = () => {},
 ) =>
-  withTempFile((path) => {
-    const created = openDocument(path, { clock: testClock });
-    const { result } = created.apply(op);
-    setup(created, result);
-    expect(created.checkInvariants()).toEqual([]);
-    created.close();
+  withTempFile(async (path) => {
+    const created = await openDocument(path, { clock: testClock });
+    const { result } = await created.apply(op);
+    await setup(created, result);
+    expect(await created.checkInvariants()).toEqual([]);
+    await created.close();
 
-    const raw = new Database(path);
-    for (const sql of corruption) raw.run(sql);
-    raw.close();
+    await writeRaw(path, corruption);
 
-    const reopened = openDocument(path, { clock: testClock });
+    const reopened = await openDocument(path, { clock: testClock });
     try {
-      return { result, violations: reopened.checkInvariants() };
+      return { result, violations: await reopened.checkInvariants() };
     } finally {
-      reopened.close();
+      await reopened.close();
     }
   });
 
 export const versionAt = (seq: number) => version.parse(seq);
 
-export const untyped = (target: { apply(op: unknown, options?: unknown): unknown }) => target;
+export const sequentially = async <T, R>(
+  items: Iterable<T>,
+  run: (item: T, index: number) => Promise<R>,
+): Promise<R[]> => {
+  const results: R[] = [];
+  for (const [index, item] of [...items].entries()) results.push(await run(item, index));
+  return results;
+};
 
-export const untypedOpen = (target: { openDocument(path: string, options?: unknown): Document }) =>
+export const untyped = (target: { apply(op: unknown, options?: unknown): Promise<unknown> }) =>
   target;
 
-export const untypedPrune = (target: { prune(options: unknown): void }) => target;
+export const untypedOpen = (target: {
+  openDocument(path: string, options?: unknown): Promise<Document>;
+}) => target;
+
+export const untypedPrune = (target: { prune(options: unknown): Promise<void> }) => target;
 
 export const issuePaths = (error: unknown) =>
   error instanceof ZodError ? error.issues.map((issue) => issue.path) : error;
 
-export const rejectionOf = (attempt: () => unknown) => {
+export const rejectionOf = async (attempt: () => Promise<unknown>) => {
   try {
-    attempt();
+    await attempt();
   } catch (error) {
     return error;
   }

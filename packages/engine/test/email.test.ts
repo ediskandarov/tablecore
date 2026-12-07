@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
 import { openDocument } from "@tablecore/engine";
@@ -18,6 +17,7 @@ import {
   untyped,
   withTable,
   withTempFile,
+  writeRaw,
 } from "./support.ts";
 
 const contactsTable = {
@@ -31,34 +31,34 @@ const contactsTable = {
 } as const satisfies CreateTableInput;
 
 describe("email", () => {
-  test("an email Value written with createRecord reads back", () => {
-    withTable(contactsTable, (table, doc) => {
-      const { result } = table.apply({
+  test("an email Value written with createRecord reads back", async () => {
+    await withTable(contactsTable, async (table, doc) => {
+      const { result } = await table.apply({
         type: "createRecord",
         values: { work: "someone@example.com" },
       });
 
-      expect(table.read(result.recordId)).toEqual<unknown>({
+      expect(await table.read(result.recordId)).toEqual<unknown>({
         id: result.recordId,
         version: result.version,
         ...stamped,
         work: "someone@example.com",
         private: null,
       });
-      expect(doc.schema().tables[0]?.fields.map((field) => field.fieldType)).toEqual([
+      expect((await doc.schema()).tables[0]?.fields.map((field) => field.fieldType)).toEqual([
         "email",
         "email",
       ]);
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("addField adds an email Field that schema() lists and recordSchema() validates", () => {
-    withTable(contactsTable, (_, doc) => {
-      const [described] = doc.schema().tables;
+  test("addField adds an email Field that schema() lists and recordSchema() validates", async () => {
+    await withTable(contactsTable, async (_, doc) => {
+      const [described] = (await doc.schema()).tables;
       if (described === undefined) throw new Error("the Table is described");
 
-      const { result } = doc.apply({
+      const { result } = await doc.apply({
         type: "addField",
         tableId: described.id,
         name: "mail",
@@ -66,52 +66,52 @@ describe("email", () => {
         fieldType: "email",
       });
 
-      expect(doc.schema().tables[0]?.fields.at(-1)).toEqual<unknown>({
+      expect((await doc.schema()).tables[0]?.fields.at(-1)).toEqual<unknown>({
         id: result.fieldId,
         name: "mail",
         label: "Mail",
         fieldType: "email",
       });
-      const table = doc.table(described.id);
-      const values = table.recordSchema().shape;
+      const table = await doc.table(described.id);
+      const values = (await table.recordSchema()).shape;
       expect(values["mail"]?.safeParse("someone@example.com").success).toBe(true);
       expect(values["mail"]?.safeParse("").success).toBe(false);
-      const { result: created } = table.apply({
+      const { result: created } = await table.apply({
         type: "createRecord",
         values: { mail: "someone@example.com" },
       });
-      expect<unknown>(table.read(created.recordId)["mail"]).toBe("someone@example.com");
-      expect(doc.checkInvariants()).toEqual([]);
+      expect<unknown>((await table.read(created.recordId))["mail"]).toBe("someone@example.com");
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("reads do not check the rules again: an email Value stored under another rule reads back", () => {
-    withTempFile((path) => {
-      const written = openDocument(path, { clock: testClock });
-      const { result } = written.apply(contactsTable);
-      const created = written.table(result.tableId).apply({ type: "createRecord", values: {} });
-      written.close();
+  test("reads do not check the rules again: an email Value stored under another rule reads back", async () => {
+    await withTempFile(async (path) => {
+      const written = await openDocument(path, { clock: testClock });
+      const { result } = await written.apply(contactsTable);
+      const created = await (
+        await written.table(result.tableId)
+      ).apply({ type: "createRecord", values: {} });
+      await written.close();
 
-      const raw = new Database(path);
-      raw.run("UPDATE contacts SET work = 'someone@localhost'");
-      raw.close();
+      await writeRaw(path, ["UPDATE contacts SET work = 'someone@localhost'"]);
 
-      const reopened = openDocument(path, { clock: testClock });
+      const reopened = await openDocument(path, { clock: testClock });
       try {
-        const record = reopened.table(result.tableId).read(created.result.recordId);
+        const record = await (await reopened.table(result.tableId)).read(created.result.recordId);
         expect<unknown>(record.work).toBe("someone@localhost");
       } finally {
-        reopened.close();
+        await reopened.close();
       }
     });
   });
 
-  test("checkInvariants() checks the rules again: a stored email Value that breaks them is a recordConformance violation", () => {
-    const { result, violations } = corruptDocument(
+  test("checkInvariants() checks the rules again: a stored email Value that breaks them is a recordConformance violation", async () => {
+    const { result, violations } = await corruptDocument(
       contactsTable,
       ["UPDATE contacts SET work = 'someone@localhost'"],
-      (doc, created) => {
-        doc.table(created.tableId).apply({ type: "createRecord", values: {} });
+      async (doc, created) => {
+        await (await doc.table(created.tableId)).apply({ type: "createRecord", values: {} });
       },
     );
 
@@ -127,56 +127,56 @@ describe("email", () => {
 
   test.each(pinnedEmails.accepted.map((email) => [email.slice(0, 60), email]))(
     "accepts and reads back exactly %p",
-    (_, email) => {
-      withTable(contactsTable, (table) => {
-        const { result } = table.apply({ type: "createRecord", values: { work: email } });
+    async (_, email) => {
+      await withTable(contactsTable, async (table) => {
+        const { result } = await table.apply({ type: "createRecord", values: { work: email } });
 
-        expect<unknown>(table.read(result.recordId)["work"]).toBe(email);
+        expect<unknown>((await table.read(result.recordId))["work"]).toBe(email);
       });
     },
   );
 
   test.each(pinnedEmails.rejected.map((bad) => [JSON.stringify(bad).slice(0, 60), bad]))(
     "rejects %s, naming the Field",
-    (_, bad) => {
-      withTable(contactsTable, (table, doc) => {
-        const error = rejectionOf(() =>
+    async (_, bad) => {
+      await withTable(contactsTable, async (table, doc) => {
+        const error = await rejectionOf(() =>
           untyped(table).apply({ type: "createRecord", values: { work: bad } }),
         );
 
         expect(error).toBeInstanceOf(ZodError);
         expect(issuePaths(error)).toEqual([["values", "work"]]);
-        expect(doc.checkInvariants()).toEqual([]);
+        expect(await doc.checkInvariants()).toEqual([]);
       });
     },
   );
 
-  test("any address of the documented form reads back exactly", () => {
-    fc.assert(
-      fc.property(acceptedEmail, (email) => {
-        withTable(contactsTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: {} });
-          table.apply({
+  test("any address of the documented form reads back exactly", async () => {
+    await fc.assert(
+      fc.asyncProperty(acceptedEmail, async (email) => {
+        await withTable(contactsTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: {} });
+          await table.apply({
             type: "updateRecord",
             recordId: result.recordId,
             expectedVersion: result.version,
             values: { work: email },
           });
 
-          expect<unknown>(table.read(result.recordId)["work"]).toBe(email);
+          expect<unknown>((await table.read(result.recordId))["work"]).toBe(email);
         });
       }),
     );
   });
 
-  test("an address without a domain, with surrounding space, quotes, an IP literal, non-ASCII letters, or a non-string is rejected, naming the Field", () => {
-    fc.assert(
-      fc.property(fc.option(acceptedEmail), notAnEmail, (before, bad) => {
-        withTable(contactsTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: { work: before } });
-          const read = table.read(result.recordId);
+  test("an address without a domain, with surrounding space, quotes, an IP literal, non-ASCII letters, or a non-string is rejected, naming the Field", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.option(acceptedEmail), notAnEmail, async (before, bad) => {
+        await withTable(contactsTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: { work: before } });
+          const read = await table.read(result.recordId);
 
-          const error = rejectionOf(() =>
+          const error = await rejectionOf(() =>
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
@@ -187,44 +187,44 @@ describe("email", () => {
 
           expect(error).toBeInstanceOf(ZodError);
           expect(issuePaths(error)).toEqual([["values", "work"]]);
-          expect(table.read(result.recordId)).toEqual(read);
+          expect(await table.read(result.recordId)).toEqual(read);
         });
       }),
     );
   });
 
-  test("null clears a Value", () => {
-    fc.assert(
-      fc.property(acceptedEmail, (email) => {
-        withTable(contactsTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: { work: email } });
-          table.apply({
+  test("null clears a Value", async () => {
+    await fc.assert(
+      fc.asyncProperty(acceptedEmail, async (email) => {
+        await withTable(contactsTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: { work: email } });
+          await table.apply({
             type: "updateRecord",
             recordId: result.recordId,
             expectedVersion: result.version,
             values: { work: null },
           });
 
-          expect(table.read(result.recordId)["work"]).toBeNull();
+          expect((await table.read(result.recordId))["work"]).toBeNull();
         });
       }),
     );
   });
 
-  test("round-trip fidelity: a write is rejected and changes nothing, or reads back exactly as written", () => {
+  test("round-trip fidelity: a write is rejected and changes nothing, or reads back exactly as written", async () => {
     const normalize = fieldValue.email.nullable();
     const anyInput = fc.oneof(acceptedEmail, notAnEmail, fc.constant(null));
 
-    fc.assert(
-      fc.property(fc.option(acceptedEmail), anyInput, (before, input) => {
-        withTable(contactsTable, (table, doc) => {
-          const { result } = table.apply({ type: "createRecord", values: { work: before } });
-          expect(doc.checkInvariants()).toEqual([]);
-          const previous = table.read(result.recordId);
+    await fc.assert(
+      fc.asyncProperty(fc.option(acceptedEmail), anyInput, async (before, input) => {
+        await withTable(contactsTable, async (table, doc) => {
+          const { result } = await table.apply({ type: "createRecord", values: { work: before } });
+          expect(await doc.checkInvariants()).toEqual([]);
+          const previous = await table.read(result.recordId);
 
           let rejected = false;
           try {
-            untyped(table).apply({
+            await untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               expectedVersion: result.version,
@@ -235,7 +235,7 @@ describe("email", () => {
             rejected = true;
           }
 
-          const read = table.read(result.recordId);
+          const read = await table.read(result.recordId);
           if (rejected) {
             expect(read).toEqual(previous);
           } else {
@@ -243,7 +243,7 @@ describe("email", () => {
             expect<unknown>(read["work"]).toBe(normalize.parse(read["work"]));
           }
           expect(JSON.parse(JSON.stringify(read))).toEqual(read);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );

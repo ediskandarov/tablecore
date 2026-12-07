@@ -5,7 +5,14 @@ import { columnFieldType, tableId } from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { stamped, versionAt, wellFormedText, withNotes } from "./support.ts";
+import {
+  rejectionOf,
+  sequentially,
+  stamped,
+  versionAt,
+  wellFormedText,
+  withNotes,
+} from "./support.ts";
 
 const valueOf = {
   text: wellFormedText,
@@ -21,12 +28,12 @@ const addedValues = fc
   .chain((type) => fc.tuple(fc.constant(type), valueOf[type], valueOf[type]));
 
 describe("addField", () => {
-  test("adds a Field that schema() lists after the Table's other Fields", () => {
-    withNotes((_, doc) => {
-      const [notes] = doc.schema().tables;
+  test("adds a Field that schema() lists after the Table's other Fields", async () => {
+    await withNotes(async (_, doc) => {
+      const [notes] = (await doc.schema()).tables;
       if (notes === undefined) throw new Error("the notes Table is described");
 
-      const { result } = doc.apply({
+      const { result } = await doc.apply({
         type: "addField",
         tableId: notes.id,
         name: "due",
@@ -34,7 +41,7 @@ describe("addField", () => {
         fieldType: "date",
       });
 
-      expect(doc.schema().tables).toEqual<unknown>([
+      expect((await doc.schema()).tables).toEqual<unknown>([
         {
           ...notes,
           fields: [
@@ -43,28 +50,30 @@ describe("addField", () => {
           ],
         },
       ]);
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("existing Records have no Value in an added Field, and keep their other Values", () => {
-    fc.assert(
-      fc.property(
+  test("existing Records have no Value in an added Field, and keep their other Values", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.array(fc.option(wellFormedText), { maxLength: 5 }),
         fc.constantFrom(...columnFieldType.options),
-        (titles, type) => {
-          withNotes((notes, doc) => {
-            const records = titles.map((title) => {
-              const { recordId, version } = notes.apply({
-                type: "createRecord",
-                values: { title },
-              }).result;
+        async (titles, type) => {
+          await withNotes(async (notes, doc) => {
+            const records = await sequentially(titles, async (title) => {
+              const { recordId, version } = (
+                await notes.apply({
+                  type: "createRecord",
+                  values: { title },
+                })
+              ).result;
               return { id: recordId, version, title };
             });
-            const [described] = doc.schema().tables;
+            const [described] = (await doc.schema()).tables;
             if (described === undefined) throw new Error("the notes Table is described");
 
-            doc.apply({
+            await doc.apply({
               type: "addField",
               tableId: described.id,
               name: "added",
@@ -72,8 +81,8 @@ describe("addField", () => {
               fieldType: type,
             });
 
-            const table = doc.table(described.id);
-            expect(records.map(({ id }) => table.read(id))).toEqual(
+            const table = await doc.table(described.id);
+            expect(await sequentially(records, ({ id }) => table.read(id))).toEqual(
               records.map(({ id, version, title }) => ({
                 id,
                 version,
@@ -83,38 +92,38 @@ describe("addField", () => {
                 added: null,
               })),
             );
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           });
         },
       ),
     );
   });
 
-  test("a Table handle opened before addField reads, writes and validates the new Field", () => {
-    fc.assert(
-      fc.property(addedValues, ([type, first, second]) => {
-        withNotes((_, doc) => {
-          const [described] = doc.schema().tables;
+  test("a Table handle opened before addField reads, writes and validates the new Field", async () => {
+    await fc.assert(
+      fc.asyncProperty(addedValues, async ([type, first, second]) => {
+        await withNotes(async (_, doc) => {
+          const [described] = (await doc.schema()).tables;
           if (described === undefined) throw new Error("the notes Table is described");
-          const table = doc.table(described.id);
-          const old = table.apply({ type: "createRecord", values: { title: "old" } });
+          const table = await doc.table(described.id);
+          const old = await table.apply({ type: "createRecord", values: { title: "old" } });
 
-          doc.apply({
+          await doc.apply({
             type: "addField",
             tableId: described.id,
             name: "added",
             label: "Added",
             fieldType: type,
           });
-          const created = table.apply({ type: "createRecord", values: { added: first } });
-          const updated = table.apply({
+          const created = await table.apply({ type: "createRecord", values: { added: first } });
+          const updated = await table.apply({
             type: "updateRecord",
             recordId: old.result.recordId,
             expectedVersion: old.result.version,
             values: { added: second },
           });
 
-          expect(table.read(created.result.recordId)).toEqual({
+          expect(await table.read(created.result.recordId)).toEqual({
             id: created.result.recordId,
             version: versionAt(created.seq),
             ...stamped,
@@ -122,7 +131,7 @@ describe("addField", () => {
             body: null,
             added: first,
           });
-          expect(table.read(old.result.recordId)).toEqual({
+          expect(await table.read(old.result.recordId)).toEqual({
             id: old.result.recordId,
             version: versionAt(updated.seq),
             ...stamped,
@@ -130,7 +139,7 @@ describe("addField", () => {
             body: null,
             added: second,
           });
-          expect(table.recordSchema().keyof().options).toEqual<unknown>([
+          expect((await table.recordSchema()).keyof().options).toEqual<unknown>([
             "title",
             "body",
             "added",
@@ -139,15 +148,15 @@ describe("addField", () => {
             "created_at",
             "updated_at",
           ]);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 
-  test("an unknown tableId is rejected with an UnknownIdError, and the Document is unchanged", () => {
-    withNotes((_, doc) => {
-      const before = doc.schema();
+  test("an unknown tableId is rejected with an UnknownIdError, and the Document is unchanged", async () => {
+    await withNotes(async (_, doc) => {
+      const before = await doc.schema();
       const attempt = () =>
         doc.apply({
           type: "addField",
@@ -157,9 +166,10 @@ describe("addField", () => {
           fieldType: "date",
         });
 
-      expect(attempt).toThrow(UnknownIdError);
-      expect(attempt).not.toThrow(ZodError);
-      expect(doc.schema()).toEqual(before);
+      const error = await rejectionOf(attempt);
+      expect(error).toBeInstanceOf(UnknownIdError);
+      expect(error).not.toBeInstanceOf(ZodError);
+      expect(await doc.schema()).toEqual(before);
     });
   });
 });

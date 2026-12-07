@@ -16,9 +16,9 @@ const tasksTable = {
   ],
 } as const satisfies CreateTableInput;
 
-const rejection = (write: () => unknown) => {
+const rejection = async (write: () => Promise<unknown>) => {
   try {
-    write();
+    await write();
   } catch (error) {
     return error;
   }
@@ -26,11 +26,11 @@ const rejection = (write: () => unknown) => {
 };
 
 describe("checkbox", () => {
-  test("a checkbox Value written with createRecord reads back as a boolean", () => {
-    withTable(tasksTable, (table) => {
-      const { result } = table.apply({ type: "createRecord", values: { done: true } });
+  test("a checkbox Value written with createRecord reads back as a boolean", async () => {
+    await withTable(tasksTable, async (table) => {
+      const { result } = await table.apply({ type: "createRecord", values: { done: true } });
 
-      expect(table.read(result.recordId)).toEqual({
+      expect(await table.read(result.recordId)).toEqual({
         id: result.recordId,
         version: result.version,
         ...stamped,
@@ -40,32 +40,32 @@ describe("checkbox", () => {
     });
   });
 
-  test("true and false written with updateRecord read back as booleans", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (checked) => {
-        withTable(tasksTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: {} });
-          table.apply({
+  test("true and false written with updateRecord read back as booleans", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.boolean(), async (checked) => {
+        await withTable(tasksTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: {} });
+          await table.apply({
             type: "updateRecord",
             recordId: result.recordId,
             expectedVersion: result.version,
             values: { done: checked },
           });
 
-          expect(table.read(result.recordId)["done"]).toBe(checked);
+          expect((await table.read(result.recordId))["done"]).toBe(checked);
         });
       }),
     );
   });
 
-  test("a non-boolean, including 0 and 1, is rejected naming the Field and changes nothing", () => {
-    fc.assert(
-      fc.property(fc.option(fc.boolean()), nonBoolean, (before, bad) => {
-        withTable(tasksTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: { done: before } });
-          const read = table.read(result.recordId);
+  test("a non-boolean, including 0 and 1, is rejected naming the Field and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.option(fc.boolean()), nonBoolean, async (before, bad) => {
+        await withTable(tasksTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: { done: before } });
+          const read = await table.read(result.recordId);
 
-          const error = rejection(() =>
+          const error = await rejection(() =>
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
@@ -78,55 +78,55 @@ describe("checkbox", () => {
           expect(error instanceof ZodError && error.issues.map((issue) => issue.path)).toEqual([
             ["values", "done"],
           ]);
-          expect(table.read(result.recordId)).toEqual(read);
+          expect(await table.read(result.recordId)).toEqual(read);
         });
       }),
     );
   });
 
-  test("null clears a Value", () => {
-    fc.assert(
-      fc.property(fc.boolean(), (checked) => {
-        withTable(tasksTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: { done: checked } });
-          table.apply({
+  test("null clears a Value", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.boolean(), async (checked) => {
+        await withTable(tasksTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: { done: checked } });
+          await table.apply({
             type: "updateRecord",
             recordId: result.recordId,
             expectedVersion: result.version,
             values: { done: null },
           });
 
-          expect(table.read(result.recordId)["done"]).toBeNull();
+          expect((await table.read(result.recordId))["done"]).toBeNull();
         });
       }),
     );
   });
 
-  test("a Field never written has no Value, distinct from false", () => {
-    withTable(tasksTable, (table) => {
-      const unwritten = table.apply({ type: "createRecord", values: {} }).result.recordId;
-      const unchecked = table.apply({ type: "createRecord", values: { done: false } }).result
-        .recordId;
+  test("a Field never written has no Value, distinct from false", async () => {
+    await withTable(tasksTable, async (table) => {
+      const unwritten = (await table.apply({ type: "createRecord", values: {} })).result.recordId;
+      const unchecked = (await table.apply({ type: "createRecord", values: { done: false } }))
+        .result.recordId;
 
-      expect(table.read(unwritten)["done"]).toBeNull();
-      expect(table.read(unchecked)["done"]).toBe(false);
+      expect((await table.read(unwritten))["done"]).toBeNull();
+      expect((await table.read(unchecked))["done"]).toBe(false);
     });
   });
 
-  test("round-trip fidelity: a write is rejected and changes nothing, or reads back normalized", () => {
+  test("round-trip fidelity: a write is rejected and changes nothing, or reads back normalized", async () => {
     const normalize = fieldValue.checkbox.nullable();
     const anyInput = fc.oneof(fc.boolean(), nonBoolean, fc.constant(null));
 
-    fc.assert(
-      fc.property(fc.option(fc.boolean()), anyInput, (before, input) => {
-        withTable(tasksTable, (table, doc) => {
-          const { result } = table.apply({ type: "createRecord", values: { done: before } });
-          expect(doc.checkInvariants()).toEqual([]);
-          const previous = table.read(result.recordId);
+    await fc.assert(
+      fc.asyncProperty(fc.option(fc.boolean()), anyInput, async (before, input) => {
+        await withTable(tasksTable, async (table, doc) => {
+          const { result } = await table.apply({ type: "createRecord", values: { done: before } });
+          expect(await doc.checkInvariants()).toEqual([]);
+          const previous = await table.read(result.recordId);
 
           let rejected = false;
           try {
-            untyped(table).apply({
+            await untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               expectedVersion: result.version,
@@ -137,7 +137,7 @@ describe("checkbox", () => {
             rejected = true;
           }
 
-          const read = table.read(result.recordId);
+          const read = await table.read(result.recordId);
           if (rejected) {
             expect(read).toEqual(previous);
           } else {
@@ -145,7 +145,7 @@ describe("checkbox", () => {
             expect(read["done"]).toBe(normalize.parse(read["done"]));
           }
           expect(JSON.parse(JSON.stringify(read))).toEqual(read);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
