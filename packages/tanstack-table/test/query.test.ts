@@ -303,7 +303,7 @@ describe("a Query states the Revision its columns were built from", () => {
     await withTasks(async ({ doc, tasks, meta, revision }) => {
       const state = { sorting: [{ id: "title", desc: false }], columnFilters: [], pagination };
       const query = queryOf(meta, state, revision);
-      await expect(tasks.query(query)).resolves.toMatchObject({ rowCount: 0, revision });
+      expect(await tasks.query(query)).toMatchObject({ rowCount: 0, revision });
       const [title] = meta.fields;
       if (title === undefined) throw new Error("tasks has Fields");
       const renamed = await doc.apply({ type: "renameField", fieldId: title.id, label: "Name" });

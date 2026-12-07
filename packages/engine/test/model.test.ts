@@ -1121,7 +1121,9 @@ class RecordOperations extends Command {
     }
     const stale = [...real.handles].find(([id]) => !model.tables.some((table) => table.id === id));
     if (stale === undefined) {
-      await expect(real.doc.table(unknownTableId(model))).rejects.toThrow(UnknownIdError);
+      expect(await rejectionOf(() => real.doc.table(unknownTableId(model)))).toBeInstanceOf(
+        UnknownIdError,
+      );
       return undefined;
     }
     const [id, handle] = stale;

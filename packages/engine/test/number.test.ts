@@ -8,6 +8,7 @@ import {
   acceptedNumber,
   nonNumber,
   rejectedNumber,
+  rejectionOf,
   stamped,
   untyped,
   withTable,
@@ -86,9 +87,11 @@ describe("number", () => {
 
   test("a numeric string is rejected, not converted", async () => {
     await withTable(pricesTable, async (table) => {
-      await expect(
-        untyped(table).apply({ type: "createRecord", values: { amount: "10" } }),
-      ).rejects.toThrow(ZodError);
+      expect(
+        await rejectionOf(() =>
+          untyped(table).apply({ type: "createRecord", values: { amount: "10" } }),
+        ),
+      ).toBeInstanceOf(ZodError);
     });
   });
 

@@ -172,7 +172,7 @@ describe("undo of createRecord", () => {
 
       const undone = await doc.apply({ type: "undo", seq: created.seq });
 
-      await expect(notes.read(recordId)).rejects.toThrow(UnknownIdError);
+      expect(await rejectionOf(() => notes.read(recordId))).toBeInstanceOf(UnknownIdError);
       expect(await doc.checkInvariants()).toEqual([]);
 
       await doc.apply({ type: "undo", seq: undone.seq });
@@ -354,7 +354,9 @@ describe("undo of schema Operations", () => {
       const undone = await doc.apply({ type: "undo", seq: created.seq });
 
       expect((await doc.schema()).tables.map(({ name }) => name)).toEqual<string[]>(["notes"]);
-      await expect(doc.table(created.result.tableId)).rejects.toThrow(UnknownIdError);
+      expect(await rejectionOf(() => doc.table(created.result.tableId))).toBeInstanceOf(
+        UnknownIdError,
+      );
       expect(await doc.checkInvariants()).toEqual([]);
 
       await doc.apply({ type: "undo", seq: undone.seq });
@@ -822,7 +824,9 @@ describe("undo of a batch", () => {
         title: "a",
         body: null,
       });
-      await expect(notes.read(batch.result[0].recordId)).rejects.toThrow(UnknownIdError);
+      expect(await rejectionOf(() => notes.read(batch.result[0].recordId))).toBeInstanceOf(
+        UnknownIdError,
+      );
       expect(await doc.checkInvariants()).toEqual([]);
     });
   });

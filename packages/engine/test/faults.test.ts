@@ -7,7 +7,7 @@ import { type Document, openDocument } from "@tablecore/engine";
 import { fieldId, tableId } from "@tablecore/schema";
 import { connect } from "@tursodatabase/database";
 
-import { notesTable, readRaw, writeRaw } from "./support.ts";
+import { notesTable, readRaw, rejectionOf, writeRaw } from "./support.ts";
 
 const directories: string[] = [];
 
@@ -40,7 +40,7 @@ const failsAfterPreparing = async (sql: string, operation: (doc: Document) => Pr
   const doc = await openDocument(path);
   try {
     const before = { schema: await doc.schema(), file: await fileContents(path) };
-    await expect(operation(doc)).rejects.toThrow();
+    expect(await rejectionOf(() => operation(doc))).toBeInstanceOf(Error);
     expect({ schema: await doc.schema(), file: await fileContents(path) }).toEqual(before);
   } finally {
     await doc.close();
@@ -116,7 +116,7 @@ describe("an undo that fails half-way changes nothing", () => {
     const reopened = await openDocument(path);
     try {
       const before = { schema: await reopened.schema(), file: await metadataContents(path) };
-      await expect(reopened.apply({ type: "undo", seq })).rejects.toThrow();
+      expect(await rejectionOf(() => reopened.apply({ type: "undo", seq }))).toBeInstanceOf(Error);
       expect({ schema: await reopened.schema(), file: await metadataContents(path) }).toEqual(
         before,
       );
@@ -135,9 +135,11 @@ describe("write lock", () => {
       const before = await doc.schema();
       await other.exec("BEGIN IMMEDIATE");
 
-      await expect(
-        doc.apply({ type: "createTable", name: "tasks", label: "Tasks", fields: [] }),
-      ).rejects.toThrow();
+      expect(
+        await rejectionOf(() =>
+          doc.apply({ type: "createTable", name: "tasks", label: "Tasks", fields: [] }),
+        ),
+      ).toBeInstanceOf(Error);
 
       await other.exec("ROLLBACK");
       expect(await doc.schema()).toEqual(before);
