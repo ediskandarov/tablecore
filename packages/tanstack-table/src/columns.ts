@@ -5,7 +5,7 @@ import type {
   RecordOf,
   TableMetadata,
 } from "@tablecore/schema";
-import type { ColumnDef, FilterFn, Row, RowData, SortingFn } from "@tanstack/table-core";
+import type { ColumnDef, FilterFn, Row, RowData } from "@tanstack/table-core";
 
 import {
   type ColumnType,
@@ -42,13 +42,13 @@ const filterFnOf = <T extends RowData>(type: ColumnType): FilterFn<T> => {
   return filterFn;
 };
 
-const isDescending = (row: Row<RowData>, columnId: string) =>
+const isDescending = <T extends RowData>(row: Row<T>, columnId: string) =>
   row
     .getAllCells()
     .find(({ column }) => column.id === columnId)
     ?.column.getIsSorted() === "desc";
 
-const sortingFn: SortingFn<RowData> = (rowA, rowB, columnId) => {
+const sortingFn = <T extends RowData>(rowA: Row<T>, rowB: Row<T>, columnId: string) => {
   const a = rowA.getValue(columnId);
   const b = rowB.getValue(columnId);
   if (a !== undefined && b !== undefined) return compareValues(a, b);
