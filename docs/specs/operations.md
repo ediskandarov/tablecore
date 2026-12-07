@@ -56,6 +56,8 @@ recordOperation: z.ZodDiscriminatedUnion       // by "type"
 documentSchema, tableMetadata, fieldMetadata   // what schema() returns; a link Field also has targetTableId
 recordSchemaOf(fields): RecordSchema<F>        // the same Record schema on client and engine
 querySchemaOf(fields): QuerySchema<F>          // the same Query schema on client and engine
+operators, engineOperators                     // the filter operators of each Field type and engine Column, with their Value schemas
+pageSizeLimit                                  // 500, the largest page a Query returns
 QuerySchema<F>: {                              // strict; a Field or engine Column is named by its Name
   filter?: { field; op; value? }[]             // default []; AND; op and value fixed by the Field type
   sort?: { field; desc?: boolean }[]           // default []; no Link, no field twice; id ascending is the last key

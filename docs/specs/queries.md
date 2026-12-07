@@ -120,7 +120,7 @@ QueryResult<F> = { records: RecordOf<F>[]; rowCount: number; revision: Revision 
 ### SQL
 
 - Every statement is built with the `sql` tag; Names are quoted, Values bound (Guarantee 7).
-- Only SQL that Turso supports (ADR 0014): `instr` for `contains`, `EXISTS` on the Link's link table for `includes` and `isEmpty`, ordering with `IS NULL` before each key for missing-last, `LIMIT` and `OFFSET`, and `count(*)` with the same filter.
+- Only SQL that Turso supports (ADR 0014): `instr` for `contains`, `json_each` for `in`, `EXISTS` on the Link's link table for `includes` and `isEmpty`, ordering with `IS NULL` before each key for missing-last, `LIMIT` and `OFFSET`, and `count(*)` with the same filter.
 - No index is created; a Query scans the Table.
 
 ### Interface

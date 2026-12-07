@@ -121,8 +121,6 @@ export {
   engineOperators,
   operators,
   pageSizeLimit,
-  queryPage,
-  queryResult,
   querySchemaOf,
   type Condition,
   type Operator,

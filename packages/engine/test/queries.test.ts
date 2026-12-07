@@ -494,6 +494,16 @@ const rejected: [string, unknown, (string | number)[][]][] = [
     [["filter", 0, "value", 0]],
   ],
   [
+    "ids not in a list",
+    { filter: [{ field: "id", op: "in", value: 1 }], page },
+    [["filter", 0, "value"]],
+  ],
+  [
+    "a Link includes a value that is no RecordId",
+    { filter: [{ field: "parent", op: "includes", value: "1" }], page },
+    [["filter", 0, "value"]],
+  ],
+  [
     "more than 500 ids",
     {
       filter: [{ field: "id", op: "in", value: Array.from({ length: 501 }, (_, i) => i + 1) }],

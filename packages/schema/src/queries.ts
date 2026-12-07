@@ -130,7 +130,11 @@ const sortedOnce = (keys: readonly { field: unknown }[], ctx: z.RefinementCtx) =
 
 const expectedRevision: z.ZodType = revision.optional();
 
-const columnNames = Object.keys(engineOperators) as QueryColumn[];
+const columnNames: readonly QueryColumn[] = [
+  engineColumn.id,
+  engineColumn.createdAt,
+  engineColumn.updatedAt,
+];
 
 export const querySchemaOf = <const F extends FieldShapes>(fields: F) => {
   const conditions = nonEmpty([

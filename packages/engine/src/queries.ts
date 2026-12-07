@@ -13,8 +13,7 @@ import {
 import { z } from "zod";
 
 import { codecs } from "./codecs.ts";
-import { ConflictError } from "./errors.ts";
-import { currentRevision } from "./journal.ts";
+import { requireRevision } from "./journal.ts";
 import { isLinkField, type LinkField, linkTable, linkValuesOf } from "./links.ts";
 import { idColumn } from "./records.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
@@ -130,15 +129,14 @@ const statedRevision = z.looseObject({ expectedRevision: revision.optional() });
 
 export const runQuery = async <F extends FieldShapes>(
   db: Sqlite,
-  tableNow: () => Promise<TableMetadata>,
+  current: () => Promise<TableMetadata>,
   input: unknown,
 ): Promise<QueryResult<F>> => {
-  const current = await currentRevision(db);
-  const stated = statedRevision.safeParse(input);
-  if (stated.data?.expectedRevision !== undefined && stated.data.expectedRevision !== current) {
-    throw new ConflictError({ reason: "revision", revision: current });
-  }
-  const table = await tableNow();
+  const atRevision = await requireRevision(
+    db,
+    statedRevision.safeParse(input).data?.expectedRevision,
+  );
+  const table = await current();
   const query: Query = querySchemaOf(table.fields).parse(input);
   const where = whereOf(table, query.filter);
   const [row] = await db.all(
@@ -147,7 +145,7 @@ export const runQuery = async <F extends FieldShapes>(
   );
   const { count: rowCount } = counted.parse(row);
   const offset = query.page.index * query.page.size;
-  if (offset >= rowCount) return { records: [], rowCount, revision: current };
+  if (offset >= rowCount) return { records: [], rowCount, revision: atRevision };
   const rows = await db.all(
     sql`SELECT ${selectRowColumns(table.fields)} FROM ${quote(table.name)}${where.sql} ORDER BY ${orderOf(table, query.sort)} LIMIT ? OFFSET ?`,
     [...where.params, query.page.size, offset],
@@ -159,5 +157,5 @@ export const runQuery = async <F extends FieldShapes>(
       ...(await linkValuesOf(db, table.fields, recordId.parse(stored[engineColumn.id]))),
     }),
   );
-  return { records, rowCount, revision: current };
+  return { records, rowCount, revision: atRevision };
 };
