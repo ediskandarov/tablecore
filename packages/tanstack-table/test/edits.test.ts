@@ -12,6 +12,11 @@ const garbage = fc
   .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
   .filter((value) => value !== undefined);
 
+const isLinkToRecords = (value: unknown) =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every((id) => Number.isSafeInteger(id) && id > 0);
+
 const editArb = fc.oneof(
   fc.record({
     column: fc.constant("title"),
@@ -39,7 +44,10 @@ const editArb = fc.oneof(
   }),
   fc.record({
     column: fc.constant("parent"),
-    value: fc.oneof(fc.constantFrom([], [1], [1, 1], [0], ["1"], null), garbage),
+    value: fc.oneof(
+      fc.constantFrom([], [1], [1, 1], [0], ["1"], null),
+      garbage.filter((value) => !isLinkToRecords(value)),
+    ),
   }),
 );
 
