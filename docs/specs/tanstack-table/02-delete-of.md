@@ -13,11 +13,11 @@ None. Guarantee 15 is done.
 
 ## Acceptance criteria
 
-- [ ] `deleteOf(records)` returns `{ type: "batch", operations: [...] }` with one `deleteRecord` per Record, in the order given, with `recordId` and `expectedVersion` from the Record's `id` and `version`; a list of one also gives a Batch.
-- [ ] Applied with `table.apply`, it deletes exactly the listed Records; others are unchanged.
-- [ ] Two Records linking each other are deleted by one `deleteOf`, and one undo brings both back.
-- [ ] A stale Record is refused with `ConflictError` of reason `version`, a Record linked from outside the list with reason `linked`; the Document is unchanged.
-- [ ] A Record listed twice throws a `ZodError` at `[i, "id"]` of its second position; a wrong `id` or `version` at `[i, "id"]` or `[i, "version"]`.
-- [ ] The type test proves that `table.apply(deleteOf([a, b]))` compiles and returns a tuple of empty results, and that an empty list is a compile error.
-- [ ] `deleteOf` is exported; `CLAUDE.md` describes the package with "delete of selected Records".
-- [ ] `bun run verify` passes.
+- [x] `deleteOf(records)` returns `{ type: "batch", operations: [...] }` with one `deleteRecord` per Record, in the order given, with `recordId` and `expectedVersion` from the Record's `id` and `version`; a list of one also gives a Batch.
+- [x] Applied with `table.apply`, it deletes exactly the listed Records; others are unchanged.
+- [x] Two Records linking each other are deleted by one `deleteOf`, and one undo brings both back.
+- [x] A stale Record is refused with `ConflictError` of reason `version`, a Record linked from outside the list with reason `linked`; the Document is unchanged.
+- [x] A Record listed twice throws a `ZodError` at `[i, "id"]` of its second position; a wrong `id` or `version` at `[i, "id"]` or `[i, "version"]`.
+- [x] The type test proves that `table.apply(deleteOf([a, b]))` compiles and returns a tuple of empty results, and that an empty list is a compile error.
+- [x] `deleteOf` is exported; `CLAUDE.md` describes the package with "delete of selected Records".
+- [x] `bun run verify` passes.
