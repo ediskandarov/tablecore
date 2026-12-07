@@ -43,6 +43,7 @@ import {
   softDeletesOutsideJournal,
 } from "./journal.ts";
 import { createMetadata, listTables, removeSoftDeletes } from "./metadata.ts";
+import { createQueue } from "./queue.ts";
 import { runSchemaOperation } from "./schemaOperations.ts";
 import { openSqlite } from "./sqlite.ts";
 import { openTable, type Table } from "./table.ts";
@@ -52,68 +53,88 @@ export type Document = {
   apply<const F extends readonly FieldInput[]>(
     op: CreateTableInput<F>,
     options?: ApplyOptions,
-  ): Revised<CreateTableResult<F>>;
-  apply(op: AddFieldInput, options?: ApplyOptions): Revised<AddFieldResult>;
-  apply(op: RenameTableInput, options?: ApplyOptions): Revised<RenameTableResult>;
-  apply(op: RenameFieldInput, options?: ApplyOptions): Revised<RenameFieldResult>;
-  apply(op: DeleteTableInput, options?: ApplyOptions): Revised<DeleteTableResult>;
-  apply(op: DeleteFieldInput, options?: ApplyOptions): Revised<DeleteFieldResult>;
+  ): Promise<Revised<CreateTableResult<F>>>;
+  apply(op: AddFieldInput, options?: ApplyOptions): Promise<Revised<AddFieldResult>>;
+  apply(op: RenameTableInput, options?: ApplyOptions): Promise<Revised<RenameTableResult>>;
+  apply(op: RenameFieldInput, options?: ApplyOptions): Promise<Revised<RenameFieldResult>>;
+  apply(op: DeleteTableInput, options?: ApplyOptions): Promise<Revised<DeleteTableResult>>;
+  apply(op: DeleteFieldInput, options?: ApplyOptions): Promise<Revised<DeleteFieldResult>>;
   apply<const Ops extends readonly [SchemaOperationInput, ...SchemaOperationInput[]]>(
     op: SchemaBatchInput<Ops>,
     options?: ApplyOptions,
-  ): Revised<SchemaBatchResult<Ops>>;
-  apply(op: UndoInput, options?: ApplyOptions): Revised<UndoResult>;
-  table<F extends FieldShapes>(tableId: TableId<F>): Table<F>;
-  schema(): DocumentSchema;
-  prune(options: PruneOptions): void;
-  checkInvariants(): Violation[];
-  close(): void;
+  ): Promise<Revised<SchemaBatchResult<Ops>>>;
+  apply(op: UndoInput, options?: ApplyOptions): Promise<Revised<UndoResult>>;
+  table<F extends FieldShapes>(tableId: TableId<F>): Promise<Table<F>>;
+  schema(): Promise<DocumentSchema>;
+  prune(options: PruneOptions): Promise<void>;
+  checkInvariants(): Promise<Violation[]>;
+  close(): Promise<void>;
 };
 
-export const openDocument = (path: string, options?: DocumentOptions): Document => {
+const openStorage = async (path: string) => {
+  const db = await openSqlite(path);
+  try {
+    await createMetadata(db);
+    await createJournal(db);
+    return db;
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
+};
+
+export const openDocument = async (path: string, options?: DocumentOptions): Promise<Document> => {
   const { clock } = documentOptions.parse(options ?? {});
-  const db = openSqlite(path);
-  createMetadata(db);
-  createJournal(db);
+  const db = await openStorage(path);
+  const queue = createQueue();
 
   function apply<const F extends readonly FieldInput[]>(
     op: CreateTableInput<F>,
     options?: ApplyOptions,
-  ): Revised<CreateTableResult<F>>;
-  function apply(op: AddFieldInput, options?: ApplyOptions): Revised<AddFieldResult>;
-  function apply(op: RenameTableInput, options?: ApplyOptions): Revised<RenameTableResult>;
-  function apply(op: RenameFieldInput, options?: ApplyOptions): Revised<RenameFieldResult>;
-  function apply(op: DeleteTableInput, options?: ApplyOptions): Revised<DeleteTableResult>;
-  function apply(op: DeleteFieldInput, options?: ApplyOptions): Revised<DeleteFieldResult>;
+  ): Promise<Revised<CreateTableResult<F>>>;
+  function apply(op: AddFieldInput, options?: ApplyOptions): Promise<Revised<AddFieldResult>>;
+  function apply(op: RenameTableInput, options?: ApplyOptions): Promise<Revised<RenameTableResult>>;
+  function apply(op: RenameFieldInput, options?: ApplyOptions): Promise<Revised<RenameFieldResult>>;
+  function apply(op: DeleteTableInput, options?: ApplyOptions): Promise<Revised<DeleteTableResult>>;
+  function apply(op: DeleteFieldInput, options?: ApplyOptions): Promise<Revised<DeleteFieldResult>>;
   function apply<const Ops extends readonly [SchemaOperationInput, ...SchemaOperationInput[]]>(
     op: SchemaBatchInput<Ops>,
     options?: ApplyOptions,
-  ): Revised<SchemaBatchResult<Ops>>;
-  function apply(op: UndoInput, options?: ApplyOptions): Revised<UndoResult>;
+  ): Promise<Revised<SchemaBatchResult<Ops>>>;
+  function apply(op: UndoInput, options?: ApplyOptions): Promise<Revised<UndoResult>>;
   function apply(input: unknown, options?: ApplyOptions) {
-    return hasType(input, "undo")
-      ? journaled(db, clock, options, (undoSeq) =>
-          undo(db, undoSeq, undoOperation.parse(input).seq),
-        )
-      : journaled(db, clock, options, (seq) =>
-          changedOneOrBatch(
-            applyOneOrBatch(input, schemaOperation, (op) => runSchemaOperation(db, seq, op)),
+    return queue.run(() =>
+      hasType(input, "undo")
+        ? journaled(db, clock, options, (undoSeq) =>
+            undo(db, undoSeq, undoOperation.parse(input).seq),
+          )
+        : journaled(db, clock, options, async (seq) =>
+            changedOneOrBatch(
+              await applyOneOrBatch(input, schemaOperation, (op) =>
+                runSchemaOperation(db, seq, op),
+              ),
+            ),
           ),
-        );
+    );
   }
 
   return {
     apply,
-    table: (tableId) => openTable(db, clock, tableId),
-    schema: () => ({ revision: currentRevision(db), tables: listTables(db) }),
-    prune: (options) => {
-      const { keepLast } = pruneOptions.parse(options);
-      db.transaction(() => {
-        pruneJournal(db, keepLast);
-        removeSoftDeletes(db, softDeletesOutsideJournal(db));
-      });
-    },
-    checkInvariants: () => checkInvariants(db),
-    close: () => db.close(),
+    table: (tableId) => queue.run(() => openTable(db, clock, queue, tableId)),
+    schema: () =>
+      queue.run(async () => ({
+        revision: await currentRevision(db),
+        tables: await listTables(db),
+      })),
+    prune: (options) =>
+      queue.run(async () => {
+        const { keepLast } = pruneOptions.parse(options);
+        await db.transaction(async () => {
+          await pruneJournal(db, keepLast);
+          await removeSoftDeletes(db, await softDeletesOutsideJournal(db));
+        });
+      }),
+    checkInvariants: () => queue.run(() => checkInvariants(db)),
+    close: () => queue.close(() => db.close()),
   };
 };

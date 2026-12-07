@@ -234,24 +234,22 @@ export type Violation = z.output<typeof violation>;
 
 const engineTables = new Set(["_tables", "_fields", "_journal", "_document"]);
 
-const isEngineTable = (name: string) => engineTables.has(name) || name.startsWith("sqlite_");
+const isEngineTable = (name: string) =>
+  engineTables.has(name) || name.startsWith("sqlite_") || name.startsWith("__turso_internal_");
 
 const isLinkTable = (name: string) => name.startsWith(linkTablePrefix);
 
-const allSqlTables = (db: Sqlite) =>
-  db
-    .all(sql`SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name`)
+const allSqlTables = async (db: Sqlite) =>
+  (await db.all(sql`SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name`))
     .map((row) => z.string().parse(row["name"]))
     .filter((name) => !isEngineTable(name));
 
-const sqlTables = (db: Sqlite) => allSqlTables(db).filter((name) => !isLinkTable(name));
-
 const sqlColumn = z.object({ name: z.string(), type: z.string() });
 
-const sqlColumnsOf = (db: Sqlite, table: string) =>
-  db
-    .all(sql`SELECT name, type FROM pragma_table_xinfo(?)`, [table])
-    .map((row) => sqlColumn.parse(row));
+const sqlColumnsOf = async (db: Sqlite, table: string) =>
+  (await db.all(sql`SELECT name, type FROM pragma_table_xinfo(?)`, [table])).map((row) =>
+    sqlColumn.parse(row),
+  );
 
 type Difference = { kind: "missing" | "extra"; name: string };
 
@@ -275,34 +273,42 @@ type SqlTable = { tableId: TableId; columns: SqlColumn[] } & (
   | { kind: "deleted"; name: DeletedTableName }
 );
 
-const expectedLayout = (db: Sqlite): SqlTable[] => {
-  const columnsOf = (table: TableMetadata): SqlColumn[] => [
+const expectedLayout = async (db: Sqlite): Promise<SqlTable[]> => {
+  const columnsOf = async (table: TableMetadata): Promise<SqlColumn[]> => [
     ...table.fields.filter(isColumnField).map((field) => ({ name: field.name, field })),
-    ...deletedFieldsOf(db, table.id)
+    ...(await deletedFieldsOf(db, table.id))
       .filter(isColumnField)
       .map((field) => ({ name: deletedColumnName(field.id), field })),
   ];
   return [
-    ...listTables(db).map((table): SqlTable => ({
-      kind: "live",
-      tableId: table.id,
-      name: table.name,
-      columns: columnsOf(table),
-      metadata: table,
-    })),
-    ...listDeletedTables(db).map((table): SqlTable => ({
-      kind: "deleted",
-      tableId: table.id,
-      name: deletedTableName(table.id),
-      columns: columnsOf(table),
-    })),
+    ...(await Promise.all(
+      (await listTables(db)).map(async (table): Promise<SqlTable> => ({
+        kind: "live",
+        tableId: table.id,
+        name: table.name,
+        columns: await columnsOf(table),
+        metadata: table,
+      })),
+    )),
+    ...(await Promise.all(
+      (await listDeletedTables(db)).map(async (table): Promise<SqlTable> => ({
+        kind: "deleted",
+        tableId: table.id,
+        name: deletedTableName(table.id),
+        columns: await columnsOf(table),
+      })),
+    )),
   ];
 };
 
 type RecordChecks = { versions: VersionCheck; times: TimeCheck };
 
-const checkTable = (db: Sqlite, table: SqlTable, checks: RecordChecks): Violation[] => {
-  const sqlColumns = sqlColumnsOf(db, table.name);
+const checkTable = async (
+  db: Sqlite,
+  table: SqlTable,
+  checks: RecordChecks,
+): Promise<Violation[]> => {
+  const sqlColumns = await sqlColumnsOf(db, table.name);
   const columns = sqlColumns.map((column) => column.name);
   const expected = [...engineColumns, ...table.columns.map((column) => column.name)];
   return [
@@ -321,61 +327,82 @@ const checkTable = (db: Sqlite, table: SqlTable, checks: RecordChecks): Violatio
         column: column.name,
         declaredType: column.type,
       })),
-    ...checkStorageClasses(
+    ...(await checkStorageClasses(
       db,
       table,
       table.columns.filter((column) => columns.includes(column.name)),
-    ),
-    ...checkRecords(db, table, columns),
+    )),
+    ...(await checkRecords(db, table, columns)),
     ...(engineColumns.every((name) => columns.includes(name))
       ? [
           ...(table.kind === "live"
-            ? checks.versions(table.metadata).map((wrong): Violation => ({
+            ? (await checks.versions(table.metadata)).map((wrong): Violation => ({
                 invariant: "version",
                 ...wrong,
               }))
             : []),
-          ...checks.times(table),
+          ...(await checks.times(table)),
         ]
       : []),
   ];
 };
 
-const checkRecords = (db: Sqlite, table: SqlTable, columns: readonly string[]): Violation[] => {
+const checkRecords = async (
+  db: Sqlite,
+  table: SqlTable,
+  columns: readonly string[],
+): Promise<Violation[]> => {
   if (table.kind === "deleted") return [];
   const fields = table.metadata.fields.filter(isColumnField);
   if (!rowColumnNamesOf(fields).every((name) => columns.includes(name))) return [];
   const decoder = storedRowDecoderOf(fields, "allRules");
-  return db
-    .all(sql`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${idColumn}`)
-    .flatMap((row): Violation[] => {
-      const parsed = decoder.safeParse(row);
-      return parsed.success
-        ? []
-        : [
-            {
-              invariant: "recordConformance",
-              tableId: table.tableId,
-              recordId: recordId.safeParse(row[engineColumn.id]).data ?? null,
-              issues: parsed.error.issues.map((issue) => ({ ...issue })),
-            },
-          ];
-    });
+  const rows = await db.all(
+    sql`SELECT ${selectRowColumns(fields)} FROM ${quote(table.name)} ORDER BY ${idColumn}`,
+  );
+  return rows.flatMap((row): Violation[] => {
+    const parsed = decoder.safeParse(row);
+    return parsed.success
+      ? []
+      : [
+          {
+            invariant: "recordConformance",
+            tableId: table.tableId,
+            recordId: recordId.safeParse(row[engineColumn.id]).data ?? null,
+            issues: parsed.error.issues.map((issue) => ({ ...issue })),
+          },
+        ];
+  });
 };
 
-const checkStorageClasses = (db: Sqlite, table: SqlTable, columns: SqlColumn[]): Violation[] =>
-  columns.flatMap(({ name, field }) => {
-    const expected = codecs[field.fieldType].storageClass;
-    const column = quote(name);
-    const found = db
-      .all(
-        sql`SELECT DISTINCT typeof(${column}) AS class FROM ${quote(table.name)} WHERE ${column} IS NOT NULL`,
-      )
-      .map((row) => storageClass.parse(row["class"]));
-    return found.some((storageClass) => storageClass !== expected)
-      ? [{ invariant: "storageClass", tableId: table.tableId, fieldId: field.id, expected, found }]
-      : [];
-  });
+const checkStorageClasses = async (
+  db: Sqlite,
+  table: SqlTable,
+  columns: SqlColumn[],
+): Promise<Violation[]> =>
+  (
+    await Promise.all(
+      columns.map(async ({ name, field }): Promise<Violation[]> => {
+        const expected = codecs[field.fieldType].storageClass;
+        const column = quote(name);
+        const found = (
+          await db.all(
+            sql`SELECT DISTINCT typeof(${column}) AS class FROM ${quote(table.name)} WHERE ${column} IS NOT NULL`,
+          )
+        ).map((row) => storageClass.parse(row["class"]));
+        return found.some((storageClass) => storageClass !== expected)
+          ? [
+              {
+                invariant: "storageClass",
+                tableId: table.tableId,
+                fieldId: field.id,
+                expected,
+                found,
+              },
+            ]
+          : [];
+      }),
+    )
+  ).flat();
 
 const checkSeq = (counter: number, { seq, undoes }: Entry): Violation[] => {
   const undoesLater: Violation[] =
@@ -401,26 +428,32 @@ const checkDocumentRevision = (last: Entry | undefined, found: Revision): Violat
     ? []
     : [{ invariant: "revision", problem: "document", expected: last.revision, found }];
 
-const checkJournal = (db: Sqlite, entries: readonly Entry[]): Violation[] => {
-  const counter = seqCounter(db);
+const checkJournal = async (db: Sqlite, entries: readonly Entry[]): Promise<Violation[]> => {
+  const counter = await seqCounter(db);
   return [
     ...entries.flatMap((entry) => checkSeq(counter, entry)),
     ...entries.flatMap((entry, index) =>
       checkRevisionStep(entry, entry.seq === 1 ? revision.parse(0) : entries[index - 1]?.revision),
     ),
-    ...checkDocumentRevision(entries.at(-1), currentRevision(db)),
-    ...checkJournalTimes(entries, lastTime(db)),
+    ...checkDocumentRevision(entries.at(-1), await currentRevision(db)),
+    ...checkJournalTimes(entries, await lastTime(db)),
   ];
 };
 
-const checkLinkRows = (db: Sqlite, holding: Holding, target: TableMetadata): Violation[] => {
+const checkLinkRows = async (
+  db: Sqlite,
+  holding: Holding,
+  target: TableMetadata,
+): Promise<Violation[]> => {
   const fieldId = holding.field.id;
-  const holdingTable = liveTable(db, holding.tableId);
-  const holdingRecords = new Set(holdingTable === undefined ? [] : recordIdsOf(db, holdingTable));
-  const targets = new Set(recordIdsOf(db, target));
+  const holdingTable = await liveTable(db, holding.tableId);
+  const holdingRecords = new Set(
+    holdingTable === undefined ? [] : await recordIdsOf(db, holdingTable),
+  );
+  const targets = new Set(await recordIdsOf(db, target));
   const seen = new Set<string>();
   const missingRecords = new Set<RecordId>();
-  return storedLinks(db, fieldId).flatMap(({ recordId, targetId }): Violation[] => {
+  return (await storedLinks(db, fieldId)).flatMap(({ recordId, targetId }): Violation[] => {
     const key = `${recordId}:${targetId}`;
     const duplicate = seen.has(key);
     seen.add(key);
@@ -463,29 +496,30 @@ const checkLinkRows = (db: Sqlite, holding: Holding, target: TableMetadata): Vio
   });
 };
 
-const checkLiveLink = (db: Sqlite, holding: Holding, readable: boolean): Violation[] => {
+const checkLiveLink = async (
+  db: Sqlite,
+  holding: Holding,
+  readable: boolean,
+): Promise<Violation[]> => {
   const { id: fieldId, targetTableId } = holding.field;
-  const target = liveTable(db, targetTableId);
+  const target = await liveTable(db, targetTableId);
   if (target === undefined) {
     return [{ invariant: "link", problem: "missingTargetTable", fieldId, targetTableId }];
   }
   return readable ? checkLinkRows(db, holding, target) : [];
 };
 
-const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
-  const holdings = listLinkFields(db);
+const checkLinks = async (db: Sqlite, present: readonly string[]): Promise<Violation[]> => {
+  const holdings = await listLinkFields(db);
   const expected = new Set<string>(holdings.map(({ field }) => linkTableName(field.id)));
-  return [
-    ...present
-      .filter((table) => isLinkTable(table) && !expected.has(table))
-      .map((table): Violation => ({ invariant: "link", problem: "extraTable", table })),
-    ...holdings.flatMap(({ live, ...holding }): Violation[] => {
+  const checked = await Promise.all(
+    holdings.map(async ({ live, ...holding }): Promise<Violation[]> => {
       const fieldId = holding.field.id;
       const table = linkTableName(fieldId);
       if (!present.includes(table)) {
         return [{ invariant: "link", problem: "missingTable", fieldId, table }];
       }
-      const columns = sqlColumnsOf(db, table).map(({ name }) => name);
+      const columns = (await sqlColumnsOf(db, table)).map(({ name }) => name);
       const differences = missingAndExtra(linkColumns, columns);
       return [
         ...differences.map(({ kind, name }): Violation => ({
@@ -495,17 +529,32 @@ const checkLinks = (db: Sqlite, present: readonly string[]): Violation[] => {
           table,
           column: name,
         })),
-        ...(live ? checkLiveLink(db, holding, differences.length === 0) : []),
+        ...(live ? await checkLiveLink(db, holding, differences.length === 0) : []),
       ];
     }),
+  );
+  return [
+    ...present
+      .filter((table) => isLinkTable(table) && !expected.has(table))
+      .map((table): Violation => ({ invariant: "link", problem: "extraTable", table })),
+    ...checked.flat(),
   ];
 };
 
-export const checkInvariants = (db: Sqlite): Violation[] => {
-  const tables = expectedLayout(db);
-  const present = sqlTables(db);
-  const entries = listEntries(db);
-  const checks = { versions: versionCheckOf(db), times: timeCheckOf(db, entries, lastTime(db)) };
+export const checkInvariants = async (db: Sqlite): Promise<Violation[]> => {
+  const tables = await expectedLayout(db);
+  const allPresent = await allSqlTables(db);
+  const present = allPresent.filter((name) => !isLinkTable(name));
+  const entries = await listEntries(db);
+  const checks = {
+    versions: await versionCheckOf(db),
+    times: timeCheckOf(db, entries, await lastTime(db)),
+  };
+  const checkedTables = await Promise.all(
+    tables
+      .filter((table) => present.includes(table.name))
+      .map((table) => checkTable(db, table, checks)),
+  );
   return [
     ...missingAndExtra(
       tables.map((table) => table.name),
@@ -515,14 +564,12 @@ export const checkInvariants = (db: Sqlite): Violation[] => {
       problem: `${kind}Table`,
       table: name,
     })),
-    ...tables
-      .filter((table) => present.includes(table.name))
-      .flatMap((table) => checkTable(db, table, checks)),
-    ...checkLinks(db, allSqlTables(db)),
-    ...softDeletesOutsideJournal(db).map((softDelete): Violation => ({
+    ...checkedTables.flat(),
+    ...(await checkLinks(db, allPresent)),
+    ...(await softDeletesOutsideJournal(db)).map((softDelete): Violation => ({
       invariant: "softDelete",
       ...softDelete,
     })),
-    ...checkJournal(db, entries),
+    ...(await checkJournal(db, entries)),
   ];
 };

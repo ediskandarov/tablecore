@@ -1,10 +1,14 @@
-import { Database } from "bun:sqlite";
-
 import type { EngineColumn, Name } from "@tablecore/schema";
+import { connect } from "@tursodatabase/database";
+import { z } from "zod";
 
-export type SqlValue = string | number | bigint | Uint8Array | null;
+const sqlValue = z.union([z.string(), z.number(), z.bigint(), z.instanceof(Uint8Array), z.null()]);
 
-export type SqlRow = Record<string, SqlValue>;
+export type SqlValue = z.output<typeof sqlValue>;
+
+const sqlRows = z.array(z.record(z.string(), sqlValue));
+
+export type SqlRow = z.output<typeof sqlRows>[number];
 
 type EngineName = EngineColumn | `_${string}`;
 
@@ -32,21 +36,34 @@ export class Sql {
 export const { tag: sql, identifier: quote, join: joinSql } = Sql;
 
 export type Sqlite = {
-  run(statement: Sql, params?: readonly SqlValue[]): { lastInsertRowid: number };
-  all(statement: Sql, params?: readonly SqlValue[]): SqlRow[];
-  transaction<T>(work: () => T): T;
-  close(): void;
+  run(statement: Sql, params?: readonly SqlValue[]): Promise<{ lastInsertRowid: number }>;
+  all(statement: Sql, params?: readonly SqlValue[]): Promise<SqlRow[]>;
+  transaction<T>(work: () => Promise<T>): Promise<T>;
+  close(): Promise<void>;
 };
 
-export const openSqlite = (path: string): Sqlite => {
-  const db = new Database(path);
+export const openSqlite = async (path: string): Promise<Sqlite> => {
+  const db = await connect(path);
   return {
-    run: (statement, params = []) => {
-      const { lastInsertRowid } = db.prepare(statement.text).run(...params);
-      return { lastInsertRowid: Number(lastInsertRowid) };
+    run: async (statement, params = []) => {
+      const { lastInsertRowid } = await db.run(statement.text, ...params);
+      return { lastInsertRowid };
     },
-    all: (statement, params = []) => db.prepare<SqlRow, SqlValue[]>(statement.text).all(...params),
-    transaction: (work) => db.transaction(work).immediate(),
+    all: async (statement, params = []) => {
+      const rows: unknown = await db.all(statement.text, ...params);
+      return sqlRows.parse(rows);
+    },
+    transaction: async (work) => {
+      await db.exec("BEGIN IMMEDIATE");
+      try {
+        const result = await work();
+        await db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        if (db.inTransaction) await db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     close: () => db.close(),
   };
 };

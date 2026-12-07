@@ -43,8 +43,8 @@ export type Undoing = { db: Sqlite; target: Entry; later: Entry[] };
 
 type CommonHandling<T extends Action["type"]> = {
   requirements: (action: ActionOf<T>) => Requirement[];
-  conflict: (undoing: Undoing, action: ActionOf<T>) => ConflictError | undefined;
-  run: (db: Sqlite, undoSeq: Seq, action: ActionOf<T>) => Action;
+  conflict: (undoing: Undoing, action: ActionOf<T>) => Promise<ConflictError | undefined>;
+  run: (db: Sqlite, undoSeq: Seq, action: ActionOf<T>) => Promise<Action>;
 };
 
 type SchemaHandling<T extends Action["type"]> = CommonHandling<T> & {
@@ -62,27 +62,27 @@ type Handling<T extends Action["type"]> = SchemaHandling<T> | RecordHandling<T>;
 
 const none = (): Requirement[] => [];
 
-const noConflict = () => undefined;
+const noConflict = () => Promise.resolve(undefined);
 
 const itsTable = ({ tableId }: { tableId: TableId }): Requirement[] => [{ kind: "table", tableId }];
 
 const itsRecord = ({ tableId, recordId }: RecordRef): RecordRef => ({ tableId, recordId });
 
-const recordConflict = (
+const recordConflict = async (
   { db, later }: Undoing,
   action: RecordRef,
   expected: Version | undefined,
 ) => {
   const record = itsRecord(action);
-  if (findVersion(db, findTable(db, record.tableId), record.recordId) === expected)
+  if ((await findVersion(db, await findTable(db, record.tableId), record.recordId)) === expected)
     return undefined;
   const changer = later.find(({ inverse }) => inverse.some(changes(record)));
   assert(changer !== undefined, `a later entry in effect changed Record ${record.recordId}`);
   return new ConflictError({ reason: "undo", seq: changer.seq, touched: touched.record(record) });
 };
 
-const containerConflict = ({ db, target }: Undoing, tableId: TableId) => {
-  const changed = recordsChangedAfter(db, findTable(db, tableId), target.seq);
+const containerConflict = async ({ db, target }: Undoing, tableId: TableId) => {
+  const changed = await recordsChangedAfter(db, await findTable(db, tableId), target.seq);
   const latest = changed.toSorted((a, b) => b.version - a.version)[0]?.version;
   if (latest === undefined) return undefined;
   return new ConflictError({
@@ -100,18 +100,19 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     touches: ({ tableId }) => touched.table(tableId),
     covers: true,
     requirements: none,
-    conflict: (undoing, { tableId }) =>
-      linkedTableConflict(undoing, tableId) ?? containerConflict(undoing, tableId),
-    run: (db, undoSeq, { tableId }) => deleteTable(db, undoSeq, tableId).change.inverse,
+    conflict: async (undoing, { tableId }) =>
+      (await linkedTableConflict(undoing, tableId)) ?? containerConflict(undoing, tableId),
+    run: async (db, undoSeq, { tableId }) =>
+      (await deleteTable(db, undoSeq, tableId)).change.inverse,
   },
   restoreTable: {
     kind: "schema",
     touches: ({ tableId, name }) => touched.table(tableId, name),
     covers: false,
     requirements: none,
-    conflict: (undoing, { tableId }) =>
-      restoredTableConflict(undoing, findDeletedTable(undoing.db, tableId)),
-    run: (db, _, { tableId }) => restoreTable(db, tableId).change.inverse,
+    conflict: async (undoing, { tableId }) =>
+      restoredTableConflict(undoing, await findDeletedTable(undoing.db, tableId)),
+    run: async (db, _, { tableId }) => (await restoreTable(db, tableId)).change.inverse,
   },
   renameTable: {
     kind: "schema",
@@ -119,7 +120,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     covers: false,
     requirements: none,
     conflict: noConflict,
-    run: (db, _, action) => renameTable(db, action).change.inverse,
+    run: async (db, _, action) => (await renameTable(db, action)).change.inverse,
   },
   deleteField: {
     kind: "schema",
@@ -127,16 +128,20 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     covers: false,
     requirements: itsTable,
     conflict: (undoing, { tableId }) => containerConflict(undoing, tableId),
-    run: (db, undoSeq, { fieldId }) => deleteField(db, undoSeq, fieldId).change.inverse,
+    run: async (db, undoSeq, { fieldId }) =>
+      (await deleteField(db, undoSeq, fieldId)).change.inverse,
   },
   restoreField: {
     kind: "schema",
     touches: ({ tableId, fieldId, name }) => touched.field(tableId, fieldId, name),
     covers: false,
     requirements: itsTable,
-    conflict: (undoing, { tableId, fieldId }) =>
-      restoredLinksConflict(undoing, tableId, [findDeletedField(undoing.db, tableId, fieldId)]),
-    run: (db, _, { tableId, fieldId }) => restoreField(db, tableId, fieldId).change.inverse,
+    conflict: async (undoing, { tableId, fieldId }) =>
+      restoredLinksConflict(undoing, tableId, [
+        await findDeletedField(undoing.db, tableId, fieldId),
+      ]),
+    run: async (db, _, { tableId, fieldId }) =>
+      (await restoreField(db, tableId, fieldId)).change.inverse,
   },
   renameField: {
     kind: "schema",
@@ -144,7 +149,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     covers: false,
     requirements: itsTable,
     conflict: noConflict,
-    run: (db, _, action) => renameField(db, action).change.inverse,
+    run: async (db, _, action) => (await renameField(db, action)).change.inverse,
   },
   writeValues: {
     kind: "record",
@@ -153,14 +158,14 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
       { kind: "table", tableId },
       ...values.map(([fieldId]): Requirement => ({ kind: "field", tableId, fieldId })),
     ],
-    conflict: (undoing, action) =>
-      recordConflict(undoing, action, action.expectedVersion) ??
+    conflict: async (undoing, action) =>
+      (await recordConflict(undoing, action, action.expectedVersion)) ??
       goneTargetConflict(undoing, action, action.values),
-    run: (db, _, action) => {
-      const table = findTable(db, action.tableId);
-      const updatedAt = updatedAtOf(db, table, action.recordId);
-      const values = replaceValues(db, table, action.recordId, action.values);
-      markWritten(db, table, action.recordId, action.version, action.updatedAt);
+    run: async (db, _, action) => {
+      const table = await findTable(db, action.tableId);
+      const updatedAt = await updatedAtOf(db, table, action.recordId);
+      const values = await replaceValues(db, table, action.recordId, action.values);
+      await markWritten(db, table, action.recordId, action.version, action.updatedAt);
       return {
         ...action,
         expectedVersion: action.version,
@@ -174,25 +179,32 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     kind: "record",
     record: itsRecord,
     requirements: itsTable,
-    conflict: (undoing, action) =>
-      recordConflict(undoing, action, action.expectedVersion) ??
+    conflict: async (undoing, action) =>
+      (await recordConflict(undoing, action, action.expectedVersion)) ??
       holdingRecordConflict(undoing, action),
-    run: (db, _, { tableId, recordId }) => ({
+    run: async (db, _, { tableId, recordId }) => ({
       type: "insertRecord",
       tableId,
       recordId,
-      ...deleteRow(db, findTable(db, tableId), recordId),
+      ...(await deleteRow(db, await findTable(db, tableId), recordId)),
     }),
   },
   insertRecord: {
     kind: "record",
     record: itsRecord,
     requirements: itsTable,
-    conflict: (undoing, action) =>
-      recordConflict(undoing, action, undefined) ??
+    conflict: async (undoing, action) =>
+      (await recordConflict(undoing, action, undefined)) ??
       goneTargetConflict(undoing, action, action.values),
-    run: (db, _, { tableId, recordId, version, createdAt, updatedAt, values }) => {
-      insertRow(db, findTable(db, tableId), recordId, version, { createdAt, updatedAt }, values);
+    run: async (db, _, { tableId, recordId, version, createdAt, updatedAt, values }) => {
+      await insertRow(
+        db,
+        await findTable(db, tableId),
+        recordId,
+        version,
+        { createdAt, updatedAt },
+        values,
+      );
       return { type: "deleteRecord", tableId, recordId, expectedVersion: version };
     },
   },

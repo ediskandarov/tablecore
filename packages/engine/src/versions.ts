@@ -15,10 +15,10 @@ import { quote, sql, type Sqlite } from "./sqlite.ts";
 
 export type WrongVersion = RecordRef & { version: Version };
 
-export type VersionCheck = (table: TableMetadata) => WrongVersion[];
+export type VersionCheck = (table: TableMetadata) => Promise<WrongVersion[]>;
 
-const changesByRecord = (db: Sqlite) => {
-  const entries = listEntries(db);
+const changesByRecord = async (db: Sqlite) => {
+  const entries = await listEntries(db);
   const changes = new Map<string, Set<Seq>>();
   for (const { seq, inverse } of entries) {
     for (const record of inverse.map(changedRecord)) {
@@ -30,22 +30,24 @@ const changesByRecord = (db: Sqlite) => {
   return { oldestKept: entries[0]?.seq, changes };
 };
 
-export const versionCheckOf = (db: Sqlite): VersionCheck => {
-  const { oldestKept, changes } = changesByRecord(db);
-  const counter = seqCounter(db);
+export const versionCheckOf = async (db: Sqlite): Promise<VersionCheck> => {
+  const { oldestKept, changes } = await changesByRecord(db);
+  const counter = await seqCounter(db);
   const isRight = (record: RecordRef, found: Version) =>
     found <= counter &&
     (oldestKept === undefined ||
       found < oldestKept ||
       changes.get(keyOf(record))?.has(found) === true);
-  return (table) =>
-    db
-      .all(sql`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} ORDER BY ${idColumn}`)
-      .flatMap((row): WrongVersion[] => {
-        const id = recordId.safeParse(row[engineColumn.id]);
-        const found = version.safeParse(row[engineColumn.version]);
-        if (!id.success || !found.success) return [];
-        const record = { tableId: table.id, recordId: id.data };
-        return isRight(record, found.data) ? [] : [{ ...record, version: found.data }];
-      });
+  return async (table) =>
+    (
+      await db.all(
+        sql`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} ORDER BY ${idColumn}`,
+      )
+    ).flatMap((row): WrongVersion[] => {
+      const id = recordId.safeParse(row[engineColumn.id]);
+      const found = version.safeParse(row[engineColumn.version]);
+      if (!id.success || !found.success) return [];
+      const record = { tableId: table.id, recordId: id.data };
+      return isRight(record, found.data) ? [] : [{ ...record, version: found.data }];
+    });
 };

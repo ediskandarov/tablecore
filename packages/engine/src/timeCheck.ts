@@ -13,7 +13,10 @@ import type { DeletedTableName } from "./metadata.ts";
 import { engineColumnsSql, idColumn } from "./records.ts";
 import { joinSql, quote, sql, type Sqlite } from "./sqlite.ts";
 
-export type TimeCheck = (table: { tableId: TableId; name: Name | DeletedTableName }) => Violation[];
+export type TimeCheck = (table: {
+  tableId: TableId;
+  name: Name | DeletedTableName;
+}) => Promise<Violation[]>;
 
 export const checkJournalTimes = (entries: readonly Entry[], last: Timestamp): Violation[] => [
   ...entries.flatMap(({ seq, at }, index): Violation[] => {
@@ -88,11 +91,13 @@ export const timeCheckOf = (db: Sqlite, entries: readonly Entry[], last: Timesta
     afterLastTime(last),
     notAtVersion(new Map(entries.map(({ seq, at }) => [seq, at]))),
   ];
-  return ({ tableId, name }) =>
-    db
-      .all(sql`SELECT ${joinSql(engineColumnsSql)} FROM ${quote(name)} ORDER BY ${idColumn}`)
-      .flatMap((row) => {
-        const parsed = engineRow.safeParse(row);
-        return parsed.success ? checks.flatMap((check) => check(tableId, parsed.data)) : [];
-      });
+  return async ({ tableId, name }) =>
+    (
+      await db.all(
+        sql`SELECT ${joinSql(engineColumnsSql)} FROM ${quote(name)} ORDER BY ${idColumn}`,
+      )
+    ).flatMap((row) => {
+      const parsed = engineRow.safeParse(row);
+      return parsed.success ? checks.flatMap((check) => check(tableId, parsed.data)) : [];
+    });
 };

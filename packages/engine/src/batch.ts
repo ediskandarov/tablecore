@@ -24,17 +24,19 @@ const atOperation = (index: number, error: unknown) => {
   return error;
 };
 
-export const applyOneOrBatch = <Op, R>(
+export const applyOneOrBatch = async <Op, R>(
   input: unknown,
   operation: z.ZodType<Op>,
-  apply: (op: Op) => R,
-): R | R[] => {
+  apply: (op: Op) => Promise<R>,
+): Promise<R | R[]> => {
   if (!hasType(input, "batch")) return apply(operation.parse(input));
-  return batch.parse(input).operations.map((op, index) => {
+  const results: R[] = [];
+  for (const [index, op] of batch.parse(input).operations.entries()) {
     try {
-      return apply(operation.parse(op));
+      results.push(await apply(operation.parse(op)));
     } catch (error) {
       throw atOperation(index, error);
     }
-  });
+  }
+  return results;
 };

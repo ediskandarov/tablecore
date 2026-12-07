@@ -37,42 +37,50 @@ export const engineColumnsSql = engineColumns.map(quote);
 
 export const versionAt = (seq: Seq): Version => version.parse(seq);
 
-export const findVersion = (
+export const findVersion = async (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
-): Version | undefined => {
-  const [row] = db.all(
+): Promise<Version | undefined> => {
+  const [row] = await db.all(
     sql`SELECT ${versionColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   return row === undefined ? undefined : version.parse(row[engineColumn.version]);
 };
 
-export const versionOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Version => {
-  const found = findVersion(db, table, recordId);
+export const versionOf = async (
+  db: Sqlite,
+  table: TableMetadata,
+  recordId: RecordId,
+): Promise<Version> => {
+  const found = await findVersion(db, table, recordId);
   if (found === undefined) throw new UnknownIdError("record", recordId);
   return found;
 };
 
-export const recordIdsOf = (db: Sqlite, table: TableMetadata) =>
-  db
-    .all(sql`SELECT ${idColumn} FROM ${quote(table.name)}`)
-    .map((row) => recordId.parse(row[engineColumn.id]));
+export const recordIdsOf = async (db: Sqlite, table: TableMetadata) =>
+  (await db.all(sql`SELECT ${idColumn} FROM ${quote(table.name)}`)).map((row) =>
+    recordId.parse(row[engineColumn.id]),
+  );
 
-export const recordsChangedAfter = (db: Sqlite, table: TableMetadata, after: Seq) =>
-  db
-    .all(
+export const recordsChangedAfter = async (db: Sqlite, table: TableMetadata, after: Seq) =>
+  (
+    await db.all(
       sql`SELECT ${idColumn}, ${versionColumn} FROM ${quote(table.name)} WHERE ${versionColumn} > ? ORDER BY ${idColumn}`,
       [after],
     )
-    .map((row) => ({
-      recordId: recordId.parse(row[engineColumn.id]),
-      version: version.parse(row[engineColumn.version]),
-    }));
+  ).map((row) => ({
+    recordId: recordId.parse(row[engineColumn.id]),
+    version: version.parse(row[engineColumn.version]),
+  }));
 
-export const updatedAtOf = (db: Sqlite, table: TableMetadata, recordId: RecordId): Timestamp => {
-  const [row] = db.all(
+export const updatedAtOf = async (
+  db: Sqlite,
+  table: TableMetadata,
+  recordId: RecordId,
+): Promise<Timestamp> => {
+  const [row] = await db.all(
     sql`SELECT ${updatedAtColumn} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
@@ -122,27 +130,31 @@ const splitWritten = (written: readonly Written[]) => ({
 const writtenOf = (table: TableMetadata, values: StoredValues): Written[] =>
   values.map(([fieldId, value]) => ({ field: fieldOf(table, fieldId), value }));
 
-const readValues = (
+const readValues = async (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
   fieldIds: readonly FieldId[],
-): StoredValues => {
+): Promise<StoredValues> => {
   const fields = fieldIds.map((fieldId) => fieldOf(table, fieldId));
   if (fields.length === 0) return [];
   const columns = fields.filter(isColumnField);
-  const [row] = db.all(
+  const [row] = await db.all(
     sql`SELECT ${joinSql([idColumn, ...columns.map(({ name }) => quote(name))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
-  return fields.map((field) => [
-    field.id,
-    isLinkField(field) ? readLinks(db, field.id, recordId) : storedValue.parse(row[field.name]),
-  ]);
+  return Promise.all(
+    fields.map(async (field): Promise<StoredValues[number]> => [
+      field.id,
+      isLinkField(field)
+        ? await readLinks(db, field.id, recordId)
+        : storedValue.parse(row[field.name]),
+    ]),
+  );
 };
 
-const writeValues = (
+const writeValues = async (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
@@ -153,27 +165,27 @@ const writeValues = (
     const assignments = columns.map(
       ({ field }) => sql`${quote(field.name)} = ${placeholderOf(field.fieldType)}`,
     );
-    db.run(sql`UPDATE ${quote(table.name)} SET ${joinSql(assignments)} WHERE ${idColumn} = ?`, [
-      ...columns.map(({ value }) => value),
-      recordId,
-    ]);
+    await db.run(
+      sql`UPDATE ${quote(table.name)} SET ${joinSql(assignments)} WHERE ${idColumn} = ?`,
+      [...columns.map(({ value }) => value), recordId],
+    );
   }
-  for (const { field, value } of links) writeLinks(db, field.id, recordId, value);
+  for (const { field, value } of links) await writeLinks(db, field.id, recordId, value);
 };
 
-export const replaceValues = (
+export const replaceValues = async (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
   values: StoredValues,
-): StoredValues => {
-  const old = readValues(
+): Promise<StoredValues> => {
+  const old = await readValues(
     db,
     table,
     recordId,
     values.map(([fieldId]) => fieldId),
   );
-  writeValues(db, table, recordId, values);
+  await writeValues(db, table, recordId, values);
   return old;
 };
 
@@ -181,7 +193,7 @@ type EngineValues = { id: RecordId | null; version: Version } & RecordTimes;
 
 type ColumnWrite = { column: Sql; placeholder: Sql; value: SqlValue };
 
-const insertInto = (
+const insertInto = async (
   db: Sqlite,
   table: TableMetadata,
   { id, version: written, createdAt, updatedAt }: EngineValues,
@@ -198,15 +210,14 @@ const insertInto = (
     ...engineColumns.map(() => sql`?`),
     ...columns.map(({ placeholder }) => placeholder),
   ];
-  return recordId.parse(
-    db.run(
-      sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
-      [...engineColumns.map((name) => engineValues[name]), ...columns.map(({ value }) => value)],
-    ).lastInsertRowid,
+  const { lastInsertRowid } = await db.run(
+    sql`INSERT INTO ${quote(table.name)} (${joinSql(names)}) VALUES (${joinSql(placeholders)})`,
+    [...engineColumns.map((name) => engineValues[name]), ...columns.map(({ value }) => value)],
   );
+  return recordId.parse(lastInsertRowid);
 };
 
-export const insertRecord = (
+export const insertRecord = async (
   db: Sqlite,
   table: TableMetadata,
   newVersion: Version,
@@ -214,7 +225,7 @@ export const insertRecord = (
   values: StoredValues,
 ) => {
   const { columns, links } = splitWritten(writtenOf(table, values));
-  const created = insertInto(
+  const created = await insertInto(
     db,
     table,
     { id: null, version: newVersion, createdAt: at, updatedAt: at },
@@ -224,23 +235,25 @@ export const insertRecord = (
       value,
     })),
   );
-  for (const { field, value } of links) writeLinks(db, field.id, created, value);
+  for (const { field, value } of links) await writeLinks(db, field.id, created, value);
   return created;
 };
 
-export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
-  const columns = fieldColumnsOf(db, table);
-  const [row] = db.all(
+export const deleteRow = async (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
+  const columns = await fieldColumnsOf(db, table);
+  const [row] = await db.all(
     sql`SELECT ${joinSql([...engineColumnsSql, ...columns.map(({ column }) => quote(column))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
     [recordId],
   );
   if (row === undefined) throw new UnknownIdError("record", recordId);
-  const links = linkFieldsOf(db, table).map(({ id }): StoredValues[number] => [
-    id,
-    readLinks(db, id, recordId),
-  ]);
-  for (const [fieldId] of links) deleteLinks(db, fieldId, recordId);
-  db.run(sql`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
+  const links = await Promise.all(
+    (await linkFieldsOf(db, table)).map(async ({ id }): Promise<StoredValues[number]> => [
+      id,
+      await readLinks(db, id, recordId),
+    ]),
+  );
+  for (const [fieldId] of links) await deleteLinks(db, fieldId, recordId);
+  await db.run(sql`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
   return {
     version: version.parse(row[engineColumn.version]),
     ...recordTimes.parse({
@@ -257,7 +270,7 @@ export const deleteRow = (db: Sqlite, table: TableMetadata, recordId: RecordId) 
   };
 };
 
-export const insertRow = (
+export const insertRow = async (
   db: Sqlite,
   table: TableMetadata,
   recordId: RecordId,
@@ -265,13 +278,13 @@ export const insertRow = (
   times: RecordTimes,
   values: StoredValues,
 ) => {
-  const columns = fieldColumnsOf(db, table);
-  const linkFields = linkFieldsOf(db, table);
+  const columns = await fieldColumnsOf(db, table);
+  const linkFields = await linkFieldsOf(db, table);
   const written = values.flatMap(([fieldId, value]) => {
     const found = columns.find(({ field }) => field.id === fieldId);
     return found === undefined ? [] : [{ ...found, value: columnValue(value) }];
   });
-  insertInto(
+  await insertInto(
     db,
     table,
     { id: recordId, version: restoredVersion, ...times },
@@ -283,7 +296,7 @@ export const insertRow = (
   );
   for (const [fieldId, value] of values) {
     if (linkFields.some(({ id }) => id === fieldId)) {
-      writeLinks(db, fieldId, recordId, linkValue(value));
+      await writeLinks(db, fieldId, recordId, linkValue(value));
     }
   }
 };
