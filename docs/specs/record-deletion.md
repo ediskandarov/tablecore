@@ -1,6 +1,6 @@
 # Guarantee 15: Record deletion
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
