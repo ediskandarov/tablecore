@@ -77,16 +77,18 @@ const isRenaming = ({ name, label }: { name?: string; label?: string }) =>
 
 const renamingOf = ({ kind: _, ...renaming }: StepOf<"renameTable" | "renameField">) => renaming;
 
-const tableOf = (doc: Document, id: TableId) => doc.schema().tables.find((t) => t.id === id);
+const tableOf = async (doc: Document, id: TableId) =>
+  (await doc.schema()).tables.find((t) => t.id === id);
 
-const fieldOf = (doc: Document, table: TableId, id: FieldId) =>
-  tableOf(doc, table)?.fields.find((f) => f.id === id);
+const fieldOf = async (doc: Document, table: TableId, id: FieldId) =>
+  (await tableOf(doc, table))?.fields.find((f) => f.id === id);
 
-const titleName = (doc: Document): string => fieldOf(doc, notes, title)?.name ?? "title";
+const titleName = async (doc: Document): Promise<string> =>
+  (await fieldOf(doc, notes, title))?.name ?? "title";
 
-const titleOf = (doc: Document, id: RecordId) => {
-  const read: Record<string, unknown> = doc.table(notes).read(id);
-  return read[titleName(doc)];
+const titleOf = async (doc: Document, id: RecordId) => {
+  const read: Record<string, unknown> = await (await doc.table(notes)).read(id);
+  return read[await titleName(doc)];
 };
 
 const created = z.object({ result: z.object({ tableId, fieldIds: z.array(fieldId) }) });
@@ -94,9 +96,14 @@ const added = z.object({ result: z.object({ fieldId }) });
 const createdRecord = z.object({ result: z.object({ recordId }) });
 
 type Kind<K extends Step["kind"]> = {
-  apply: (doc: Document, target: RecordId, s: StepOf<K>) => unknown;
+  apply: (doc: Document, target: RecordId, s: StepOf<K>) => Promise<unknown>;
   isValid: (s: StepOf<K>) => boolean;
-  expectApplied: (doc: Document, target: RecordId, s: StepOf<K>, result: unknown) => void;
+  expectApplied: (
+    doc: Document,
+    target: RecordId,
+    s: StepOf<K>,
+    result: unknown,
+  ) => Promise<void> | void;
 };
 
 const kinds: { [K in Step["kind"]]: Kind<K> } = {
@@ -109,9 +116,9 @@ const kinds: { [K in Step["kind"]]: Kind<K> } = {
         fields: [{ name: s.field, label: s.label, fieldType: "text" }],
       }),
     isValid: (s) => isName(s.name) && isName(s.field) && isLabel(s.label),
-    expectApplied: (doc, _, s, result) => {
+    expectApplied: async (doc, _, s, result) => {
       const { tableId: id, fieldIds } = created.parse(result).result;
-      expect(tableOf(doc, id)).toEqual<unknown>({
+      expect(await tableOf(doc, id)).toEqual<unknown>({
         id,
         name: s.name,
         label: s.label,
@@ -129,9 +136,9 @@ const kinds: { [K in Step["kind"]]: Kind<K> } = {
         fieldType: "text",
       }),
     isValid: (s) => isName(s.name) && isLabel(s.label),
-    expectApplied: (doc, _, s, result) => {
+    expectApplied: async (doc, _, s, result) => {
       const id = added.parse(result).result.fieldId;
-      expect(fieldOf(doc, notes, id)).toEqual<unknown>({
+      expect(await fieldOf(doc, notes, id)).toEqual<unknown>({
         id,
         name: s.name,
         label: s.label,
@@ -143,8 +150,8 @@ const kinds: { [K in Step["kind"]]: Kind<K> } = {
     apply: (doc, _, s) =>
       untyped(doc).apply({ ...renamingOf(s), type: "renameTable", tableId: notes }),
     isValid: isRenaming,
-    expectApplied: (doc, _, s) => {
-      const table = tableOf(doc, notes);
+    expectApplied: async (doc, _, s) => {
+      const table = await tableOf(doc, notes);
       if (s.name !== undefined) expect<string | undefined>(table?.name).toBe(s.name);
       if (s.label !== undefined) expect(table?.label).toBe(s.label);
     },
@@ -153,34 +160,34 @@ const kinds: { [K in Step["kind"]]: Kind<K> } = {
     apply: (doc, _, s) =>
       untyped(doc).apply({ ...renamingOf(s), type: "renameField", fieldId: title }),
     isValid: isRenaming,
-    expectApplied: (doc, _, s) => {
-      const field = fieldOf(doc, notes, title);
+    expectApplied: async (doc, _, s) => {
+      const field = await fieldOf(doc, notes, title);
       if (s.name !== undefined) expect<string | undefined>(field?.name).toBe(s.name);
       if (s.label !== undefined) expect(field?.label).toBe(s.label);
     },
   },
   createRecord: {
-    apply: (doc, _, s) =>
-      untyped(doc.table(notes)).apply({
+    apply: async (doc, _, s) =>
+      untyped(await doc.table(notes)).apply({
         type: "createRecord",
-        values: { [titleName(doc)]: s.value },
+        values: { [await titleName(doc)]: s.value },
       }),
     isValid: () => true,
-    expectApplied: (doc, _, s, result) => {
-      expect(titleOf(doc, createdRecord.parse(result).result.recordId)).toBe(s.value);
+    expectApplied: async (doc, _, s, result) => {
+      expect(await titleOf(doc, createdRecord.parse(result).result.recordId)).toBe(s.value);
     },
   },
   updateRecord: {
-    apply: (doc, target, s) =>
-      untyped(doc.table(notes)).apply({
+    apply: async (doc, target, s) =>
+      untyped(await doc.table(notes)).apply({
         type: "updateRecord",
         recordId: target,
-        expectedVersion: doc.table(notes).read(target).version,
-        values: { [titleName(doc)]: s.value },
+        expectedVersion: (await (await doc.table(notes)).read(target)).version,
+        values: { [await titleName(doc)]: s.value },
       }),
     isValid: () => true,
-    expectApplied: (doc, target, s) => {
-      expect(titleOf(doc, target)).toBe(s.value);
+    expectApplied: async (doc, target, s) => {
+      expect(await titleOf(doc, target)).toBe(s.value);
     },
   },
 };
@@ -191,47 +198,52 @@ const isNameTaken = (error: unknown) =>
   error instanceof ZodError &&
   error.issues.every((issue) => issue.message.startsWith("This Name is already used"));
 
-const withNotesDocument = (run: (doc: Document, target: RecordId) => void) => {
-  const doc = openDocument(":memory:");
+const withNotesDocument = async (
+  run: (doc: Document, target: RecordId) => Promise<void> | void,
+) => {
+  const doc = await openDocument(":memory:");
   try {
-    doc.apply(notesTable);
-    run(doc, doc.table(notes).apply({ type: "createRecord", values: {} }).result.recordId);
+    await doc.apply(notesTable);
+    await run(
+      doc,
+      (await (await doc.table(notes)).apply({ type: "createRecord", values: {} })).result.recordId,
+    );
   } finally {
-    doc.close();
+    await doc.close();
   }
 };
 
-const attempt = (work: () => unknown) => {
+const attempt = async (work: () => Promise<unknown>) => {
   try {
-    return { result: work() };
+    return { result: await work() };
   } catch (error) {
     return { error };
   }
 };
 
 describe("hostile input", () => {
-  test("never changes the structure of a statement: valid input applies exactly, invalid input is rejected by validation and changes nothing", () => {
-    fc.assert(
-      fc.property(fc.array(step, { minLength: 1, maxLength: 12 }), (steps) => {
-        withNotesDocument((doc, target) => {
+  test("never changes the structure of a statement: valid input applies exactly, invalid input is rejected by validation and changes nothing", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { minLength: 1, maxLength: 12 }), async (steps) => {
+        await withNotesDocument(async (doc, target) => {
           for (const s of steps) {
             const kind = kindOf(s);
-            const snapshot = () => ({
-              schema: doc.schema(),
-              record: doc.table(notes).read(target),
+            const snapshot = async () => ({
+              schema: await doc.schema(),
+              record: await (await doc.table(notes)).read(target),
             });
-            const before = snapshot();
-            const outcome = attempt(() => kind.apply(doc, target, s));
+            const before = await snapshot();
+            const outcome = await attempt(() => kind.apply(doc, target, s));
 
             if ("error" in outcome) {
               expect(outcome.error).toBeInstanceOf(ZodError);
               if (kind.isValid(s)) expect(isNameTaken(outcome.error)).toBe(true);
-              expect(snapshot()).toEqual(before);
+              expect(await snapshot()).toEqual(before);
             } else {
               expect(kind.isValid(s)).toBe(true);
-              kind.expectApplied(doc, target, s, outcome.result);
+              await kind.expectApplied(doc, target, s, outcome.result);
             }
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           }
         });
       }),

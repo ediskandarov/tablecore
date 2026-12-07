@@ -1,6 +1,6 @@
 # Guarantee 12: Engine on Turso
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -45,6 +45,7 @@ The engine replaces `bun:sqlite` with Turso's driver (ADR 0014) and becomes asyn
 - The thin driver layer keeps its shape (`run`, `all`, `transaction`, `close`, statements only as `Sql`) but becomes asynchronous. It stays the one place that talks to the driver, so Turso Cloud can later come in behind it.
 - Each Operation is still one `BEGIN IMMEDIATE` transaction (Guarantee 3), rolled back on any error.
 - Turso modes that change the file format, such as MVCC, stay off (ADR 0014).
+- `close` checkpoints the `-wal` file into the Document file, so the file alone holds every committed change.
 - The engine uses only SQL that Turso supports. Every statement the engine runs today was checked on Turso 0.8.4: `AUTOINCREMENT`, `REFERENCES`, composite keys, `typeof`, `json_each`, `sqlite_schema`, `pragma_table_xinfo`, every `ALTER TABLE` form in use, `DROP TABLE`, `BEGIN IMMEDIATE`, `ROLLBACK` and `SAVEPOINT`.
 - Facts Guarantee 1 relies on, such as how `NaN`, large integers, `-0` and lone surrogates bind and read back, are rechecked on Turso by the existing property tests. Where Turso differs, the engine adapts so that Guarantee 1's Normalization table holds unchanged.
 
@@ -61,7 +62,7 @@ The engine replaces `bun:sqlite` with Turso's driver (ADR 0014) and becomes asyn
 - Each open Document has one queue. Every call that touches the Document waits for the calls made before it, writes and reads alike, so a read sees every write called before it.
 - A call that fails settles its own `Promise` with its error; the calls after it still run.
 - The clock is read when an Operation runs, so Timestamps follow `seq` (Guarantee 9).
-- `close` waits for the calls already queued, then closes; a call made after `close` rejects.
+- `close` waits for the calls already queued, then closes; a call made after `close` rejects with a `ClosedError`.
 - Two Documents open on one file, in one process or several, are left to Turso's file locking, as they were to SQLite's.
 
 ### Invariants

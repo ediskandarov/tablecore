@@ -47,16 +47,16 @@ const blamed = (later: Entry[], matches: (action: Action) => boolean) => {
   return entry.seq;
 };
 
-const holdingRecordsLinking = (db: Sqlite, holding: Holding, target: RecordRef) =>
-  holdingRecordsOf(db, holding.field.id, target.recordId).map((recordId): RecordRef => ({
+const holdingRecordsLinking = async (db: Sqlite, holding: Holding, target: RecordRef) =>
+  (await holdingRecordsOf(db, holding.field.id, target.recordId)).map((recordId): RecordRef => ({
     tableId: holding.tableId,
     recordId,
   }));
 
-export const holdingRecordConflict = ({ db, later }: Undoing, record: RecordRef) => {
-  for (const { live, ...holding } of listLinkFields(db)) {
+export const holdingRecordConflict = async ({ db, later }: Undoing, record: RecordRef) => {
+  for (const { live, ...holding } of await listLinkFields(db)) {
     if (!live || holding.field.targetTableId !== record.tableId) continue;
-    const [holdingRecord] = holdingRecordsLinking(db, holding, record);
+    const [holdingRecord] = await holdingRecordsLinking(db, holding, record);
     if (holdingRecord === undefined) continue;
     const wrote = wroteLink(holding, holdingRecord);
     const madeHoldingLive = madeLive(holding);
@@ -100,16 +100,16 @@ const goneRecordConflict = (
   assert.fail(`a later entry in effect is in the way of a Link to Record ${target.recordId}`);
 };
 
-export const goneTargetConflict = (
+export const goneTargetConflict = async (
   { db, later }: Undoing,
   record: RecordRef,
   values: StoredValues,
 ) => {
   for (const { field, value } of linkValuesIn(
-    liveTable(db, record.tableId)?.fields ?? [],
+    (await liveTable(db, record.tableId))?.fields ?? [],
     values,
   )) {
-    const gone = firstGoneTarget(db, liveTable(db, field.targetTableId), value);
+    const gone = await firstGoneTarget(db, await liveTable(db, field.targetTableId), value);
     if (gone === undefined) continue;
     return goneRecordConflict(later, { tableId: record.tableId, field }, [record], {
       tableId: field.targetTableId,
@@ -119,10 +119,10 @@ export const goneTargetConflict = (
   return undefined;
 };
 
-const restoredTargetConflict = (undoing: Undoing, holding: Holding) => {
+const restoredTargetConflict = async (undoing: Undoing, holding: Holding) => {
   const { db, later } = undoing;
   const tableId = holding.field.targetTableId;
-  const target = liveTable(db, tableId);
+  const target = await liveTable(db, tableId);
   if (target === undefined) {
     return new ConflictError({
       reason: "undo",
@@ -130,25 +130,25 @@ const restoredTargetConflict = (undoing: Undoing, holding: Holding) => {
       touched: touched.table(tableId),
     });
   }
-  const linked = storedLinks(db, holding.field.id).map(({ targetId }) => targetId);
-  const gone = firstGoneTarget(db, target, [...new Set(linked)]);
+  const linked = (await storedLinks(db, holding.field.id)).map(({ targetId }) => targetId);
+  const gone = await firstGoneTarget(db, target, [...new Set(linked)]);
   if (gone === undefined) return undefined;
   const goneRecord = { tableId, recordId: gone.recordId };
   return goneRecordConflict(
     later,
     holding,
-    holdingRecordsLinking(db, holding, goneRecord),
+    await holdingRecordsLinking(db, holding, goneRecord),
     goneRecord,
   );
 };
 
-export const restoredLinksConflict = (
+export const restoredLinksConflict = async (
   undoing: Undoing,
   tableId: TableId,
   fields: readonly FieldMetadata[],
 ) => {
   for (const field of fields.filter(isLinkField)) {
-    const refused = restoredTargetConflict(undoing, { tableId, field });
+    const refused = await restoredTargetConflict(undoing, { tableId, field });
     if (refused !== undefined) return refused;
   }
   return undefined;
@@ -161,8 +161,8 @@ export const restoredTableConflict = (undoing: Undoing, table: TableMetadata) =>
     table.fields.filter((field) => !isLinkField(field) || field.targetTableId !== table.id),
   );
 
-export const linkedTableConflict = ({ db, later }: Undoing, tableId: TableId) => {
-  const holdings = linkFieldsInto(db, tableId);
+export const linkedTableConflict = async ({ db, later }: Undoing, tableId: TableId) => {
+  const holdings = await linkFieldsInto(db, tableId);
   if (holdings.length === 0) return undefined;
   for (const { seq, inverse } of later) {
     const enabled = holdings.filter((holding) => inverse.some(madeLive(holding)));

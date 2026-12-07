@@ -16,9 +16,9 @@ const eventsTable = {
   ],
 } as const satisfies CreateTableInput;
 
-const rejection = (write: () => unknown) => {
+const rejection = async (write: () => Promise<unknown>) => {
   try {
-    write();
+    await write();
   } catch (error) {
     return error;
   }
@@ -26,47 +26,47 @@ const rejection = (write: () => unknown) => {
 };
 
 describe("date", () => {
-  test("a date Value written with createRecord reads back", () => {
-    withTable(eventsTable, (table, doc) => {
-      const { result } = table.apply({ type: "createRecord", values: { due: "2024-02-29" } });
+  test("a date Value written with createRecord reads back", async () => {
+    await withTable(eventsTable, async (table, doc) => {
+      const { result } = await table.apply({ type: "createRecord", values: { due: "2024-02-29" } });
 
-      expect(table.read(result.recordId)).toEqual<unknown>({
+      expect(await table.read(result.recordId)).toEqual<unknown>({
         id: result.recordId,
         version: result.version,
         ...stamped,
         due: "2024-02-29",
         start: null,
       });
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("any real day of years 0001–9999, including leap days, reads back exactly", () => {
-    fc.assert(
-      fc.property(realDay, (day) => {
-        withTable(eventsTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: {} });
-          table.apply({
+  test("any real day of years 0001–9999, including leap days, reads back exactly", async () => {
+    await fc.assert(
+      fc.asyncProperty(realDay, async (day) => {
+        await withTable(eventsTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: {} });
+          await table.apply({
             type: "updateRecord",
             recordId: result.recordId,
             expectedVersion: result.version,
             values: { due: day },
           });
 
-          expect<unknown>(table.read(result.recordId)["due"]).toBe(day);
+          expect<unknown>((await table.read(result.recordId))["due"]).toBe(day);
         });
       }),
     );
   });
 
-  test("an impossible day, a date-time, another format or a non-string is rejected, naming the Field", () => {
-    fc.assert(
-      fc.property(fc.option(realDay), notADate, (before, bad) => {
-        withTable(eventsTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: { due: before } });
-          const read = table.read(result.recordId);
+  test("an impossible day, a date-time, another format or a non-string is rejected, naming the Field", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.option(realDay), notADate, async (before, bad) => {
+        await withTable(eventsTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: { due: before } });
+          const read = await table.read(result.recordId);
 
-          const error = rejection(() =>
+          const error = await rejection(() =>
             untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
@@ -79,44 +79,44 @@ describe("date", () => {
           expect(error instanceof ZodError && error.issues.map((issue) => issue.path)).toEqual([
             ["values", "due"],
           ]);
-          expect(table.read(result.recordId)).toEqual(read);
+          expect(await table.read(result.recordId)).toEqual(read);
         });
       }),
     );
   });
 
-  test("null clears a Value", () => {
-    fc.assert(
-      fc.property(realDay, (day) => {
-        withTable(eventsTable, (table) => {
-          const { result } = table.apply({ type: "createRecord", values: { due: day } });
-          table.apply({
+  test("null clears a Value", async () => {
+    await fc.assert(
+      fc.asyncProperty(realDay, async (day) => {
+        await withTable(eventsTable, async (table) => {
+          const { result } = await table.apply({ type: "createRecord", values: { due: day } });
+          await table.apply({
             type: "updateRecord",
             recordId: result.recordId,
             expectedVersion: result.version,
             values: { due: null },
           });
 
-          expect(table.read(result.recordId)["due"]).toBeNull();
+          expect((await table.read(result.recordId))["due"]).toBeNull();
         });
       }),
     );
   });
 
-  test("round-trip fidelity: a write is rejected and changes nothing, or reads back normalized", () => {
+  test("round-trip fidelity: a write is rejected and changes nothing, or reads back normalized", async () => {
     const normalize = fieldValue.date.nullable();
     const anyInput = fc.oneof(realDay, notADate, fc.constant(null));
 
-    fc.assert(
-      fc.property(fc.option(realDay), anyInput, (before, input) => {
-        withTable(eventsTable, (table, doc) => {
-          const { result } = table.apply({ type: "createRecord", values: { due: before } });
-          expect(doc.checkInvariants()).toEqual([]);
-          const previous = table.read(result.recordId);
+    await fc.assert(
+      fc.asyncProperty(fc.option(realDay), anyInput, async (before, input) => {
+        await withTable(eventsTable, async (table, doc) => {
+          const { result } = await table.apply({ type: "createRecord", values: { due: before } });
+          expect(await doc.checkInvariants()).toEqual([]);
+          const previous = await table.read(result.recordId);
 
           let rejected = false;
           try {
-            untyped(table).apply({
+            await untyped(table).apply({
               type: "updateRecord",
               recordId: result.recordId,
               expectedVersion: result.version,
@@ -127,7 +127,7 @@ describe("date", () => {
             rejected = true;
           }
 
-          const read = table.read(result.recordId);
+          const read = await table.read(result.recordId);
           if (rejected) {
             expect(read).toEqual(previous);
           } else {
@@ -135,7 +135,7 @@ describe("date", () => {
             expect<unknown>(read["due"]).toBe(normalize.parse(read["due"]));
           }
           expect(JSON.parse(JSON.stringify(read))).toEqual(read);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );

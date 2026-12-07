@@ -25,6 +25,7 @@ import {
   notAUrl,
   realDay,
   rejectedNumber,
+  sequentially,
   textWithLoneSurrogate,
   untyped,
   validName,
@@ -104,10 +105,10 @@ const unknownName = (planned: Planned[]) => {
   return former.length === 0 ? fresh : fc.oneof(fc.constantFrom(...former), fresh);
 };
 
-const buildTable = (planned: Planned[]) => {
-  const doc = openDocument(":memory:");
+const buildTable = async (planned: Planned[]) => {
+  const doc = await openDocument(":memory:");
   const initial = planned.filter(({ origin }) => origin.kind !== "added");
-  const { result } = doc.apply({
+  const { result } = await doc.apply({
     type: "createTable",
     name: "things",
     label: "Things",
@@ -117,21 +118,21 @@ const buildTable = (planned: Planned[]) => {
       fieldType: field.fieldType,
     })),
   });
-  const table = doc.table(result.tableId);
-  initial.forEach(({ name, origin }, at) => {
+  const table = await doc.table(result.tableId);
+  await sequentially(initial, async ({ name, origin }, at) => {
     const fieldId = result.fieldIds[at];
     if (fieldId === undefined) throw new Error("createTable returns an id per Field");
-    if (origin.kind === "renamed") doc.apply({ type: "renameField", fieldId, name });
-    if (origin.kind === "deleted") doc.apply({ type: "deleteField", fieldId });
+    if (origin.kind === "renamed") await doc.apply({ type: "renameField", fieldId, name });
+    if (origin.kind === "deleted") await doc.apply({ type: "deleteField", fieldId });
   });
   for (const { name, fieldType } of planned.filter(({ origin }) => origin.kind === "added")) {
-    doc.apply({ type: "addField", tableId: result.tableId, name, label: "Field", fieldType });
+    await doc.apply({ type: "addField", tableId: result.tableId, name, label: "Field", fieldType });
   }
   return { doc, table, tableId: result.tableId };
 };
 
-const describedFields = (doc: Document, tableId: TableId) => {
-  const described = doc.schema().tables.find(({ id }) => id === tableId);
+const describedFields = async (doc: Document, tableId: TableId) => {
+  const described = (await doc.schema()).tables.find(({ id }) => id === tableId);
   if (described === undefined) throw new Error("the Table is described");
   return described.fields;
 };
@@ -224,33 +225,33 @@ const accepts = (schema: { safeParse(input: unknown): { success: boolean } }, in
   schema.safeParse(input).success;
 
 describe("client and engine agree", () => {
-  test("recordSchemaOf on schema() Fields and table.recordSchema() accept and reject the same Records", () => {
-    fc.assert(
-      fc.property(
+  test("recordSchemaOf on schema() Fields and table.recordSchema() accept and reject the same Records", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         plannedFields.chain((planned) =>
           fc.tuple(fc.constant(planned), fc.array(candidateOf(planned), { maxLength: 20 })),
         ),
-        ([planned, candidates]) => {
-          const { doc, table, tableId } = buildTable(planned);
+        async ([planned, candidates]) => {
+          const { doc, table, tableId } = await buildTable(planned);
           try {
-            const fields = describedFields(doc, tableId);
+            const fields = await describedFields(doc, tableId);
             expect(byName(fields)).toEqual(byName(liveFields(planned)));
             const client = recordSchemaOf(fields);
-            const engine = table.recordSchema();
+            const engine = await table.recordSchema();
 
             for (const { record, valid, why } of candidates) {
               expect({ why, client: accepts(client, record) }).toEqual({ why, client: valid });
               expect({ why, engine: accepts(engine, record) }).toEqual({ why, engine: valid });
             }
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
     );
   });
 
-  test("every Record the engine accepts through apply reads back passing the client's schema", () => {
+  test("every Record the engine accepts through apply reads back passing the client's schema", async () => {
     type Write = { values: Record<string, unknown>; valid: boolean };
 
     const writeOf = (planned: Planned[]): fc.Arbitrary<Write> => {
@@ -278,13 +279,13 @@ describe("client and engine agree", () => {
       });
     };
 
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         plannedFields.chain((planned) =>
           fc.tuple(fc.constant(planned), fc.array(writeOf(planned), { maxLength: 10 })),
         ),
-        ([planned, writes]) => {
-          const { doc, table, tableId } = buildTable(planned);
+        async ([planned, writes]) => {
+          const { doc, table, tableId } = await buildTable(planned);
           try {
             const created = z.object({ result: createRecordResult });
             let last: RecordId | undefined;
@@ -296,12 +297,12 @@ describe("client and engine agree", () => {
                   : {
                       type: "updateRecord",
                       recordId: last,
-                      expectedVersion: table.read(last).version,
+                      expectedVersion: (await table.read(last)).version,
                       values,
                     };
               let applied: unknown;
               try {
-                applied = untyped(table).apply(op);
+                applied = await untyped(table).apply(op);
               } catch (error) {
                 expect(error).toBeInstanceOf(ZodError);
               }
@@ -314,15 +315,15 @@ describe("client and engine agree", () => {
               }
 
               if (last !== undefined) {
-                const read = table.read(last);
+                const read = await table.read(last);
                 expect(
-                  recordSchemaOf(describedFields(doc, tableId)).safeParse(read).error,
+                  recordSchemaOf(await describedFields(doc, tableId)).safeParse(read).error,
                 ).toBeUndefined();
               }
             }
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),

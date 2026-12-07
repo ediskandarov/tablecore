@@ -6,9 +6,9 @@ import { ZodError } from "zod";
 
 import { notesTable, withNotes } from "./support.ts";
 
-const issuePaths = (attempt: () => unknown) => {
+const issuePaths = async (attempt: () => Promise<unknown>) => {
   try {
-    attempt();
+    await attempt();
   } catch (error) {
     if (error instanceof ZodError) return error.issues.map((issue) => issue.path);
     throw error;
@@ -17,11 +17,11 @@ const issuePaths = (attempt: () => unknown) => {
 };
 
 describe("schema", () => {
-  test("schema() describes a created Table and its Fields by id", () => {
-    const doc = openDocument(":memory:");
-    const { result } = doc.apply(notesTable);
+  test("schema() describes a created Table and its Fields by id", async () => {
+    const doc = await openDocument(":memory:");
+    const { result } = await doc.apply(notesTable);
 
-    const { tables } = doc.schema();
+    const { tables } = await doc.schema();
 
     expect(tables.map(({ id, name, label }) => ({ id, name, label }))).toEqual<unknown>([
       { id: result.tableId, name: "notes", label: "Notes" },
@@ -32,16 +32,18 @@ describe("schema", () => {
         fields.map(({ name, label, fieldType }) => ({ name, label, fieldType })),
       ),
     ).toEqual<unknown>([...notesTable.fields]);
-    expect(doc.checkInvariants()).toEqual([]);
-    doc.close();
+    expect(await doc.checkInvariants()).toEqual([]);
+    await doc.close();
   });
 
-  test("recordSchema() validates what read returns and is strict", () => {
-    withNotes((table) => {
-      const { result } = table.apply({ type: "createRecord", values: { title: "a" } });
-      const schema = table.recordSchema();
+  test("recordSchema() validates what read returns and is strict", async () => {
+    await withNotes(async (table) => {
+      const { result } = await table.apply({ type: "createRecord", values: { title: "a" } });
+      const schema = await table.recordSchema();
 
-      expect(schema.parse(table.read(result.recordId))).toEqual(table.read(result.recordId));
+      expect(schema.parse(await table.read(result.recordId))).toEqual(
+        await table.read(result.recordId),
+      );
       expect(schema.safeParse({ id: 1, title: "a", body: null, extra: 1 }).success).toBe(false);
       expect(schema.omit({ id: true }).partial().safeParse({ title: "\ud800" }).success).toBe(
         false,
@@ -50,25 +52,27 @@ describe("schema", () => {
     });
   });
 
-  test("createTable rejects an invalid Name, Label or duplicate Field Name and changes nothing", () => {
-    const doc = openDocument(":memory:");
+  test("createTable rejects an invalid Name, Label or duplicate Field Name and changes nothing", async () => {
+    const doc = await openDocument(":memory:");
     const field = { name: "title", label: "Title", fieldType: "text" } as const;
 
-    expect(issuePaths(() => doc.apply({ ...notesTable, name: "Notes" }))).toEqual([["name"]]);
-    expect(issuePaths(() => doc.apply({ ...notesTable, label: " " }))).toEqual([["label"]]);
-    expect(issuePaths(() => doc.apply({ ...notesTable, fields: [field, field] }))).toEqual([
+    expect(await issuePaths(() => doc.apply({ ...notesTable, name: "Notes" }))).toEqual([["name"]]);
+    expect(await issuePaths(() => doc.apply({ ...notesTable, label: " " }))).toEqual([["label"]]);
+    expect(await issuePaths(() => doc.apply({ ...notesTable, fields: [field, field] }))).toEqual([
       ["fields", 1, "name"],
     ]);
-    expect(doc.schema()).toEqual({ revision: revision.parse(0), tables: [] });
-    doc.close();
+    expect(await doc.schema()).toEqual({ revision: revision.parse(0), tables: [] });
+    await doc.close();
   });
 
-  test("createTable rejects a Name already used by another Table", () => {
-    withNotes((_, doc) => {
-      const before = doc.schema();
+  test("createTable rejects a Name already used by another Table", async () => {
+    await withNotes(async (_, doc) => {
+      const before = await doc.schema();
 
-      expect(issuePaths(() => doc.apply({ ...notesTable, label: "Again" }))).toEqual([["name"]]);
-      expect(doc.schema()).toEqual(before);
+      expect(await issuePaths(() => doc.apply({ ...notesTable, label: "Again" }))).toEqual([
+        ["name"],
+      ]);
+      expect(await doc.schema()).toEqual(before);
     });
   });
 });

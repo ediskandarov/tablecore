@@ -46,28 +46,29 @@ const schemaConflictIn = (later: Entry[], inverse: Action[]) => {
   return undefined;
 };
 
-export const undo = (db: Sqlite, undoSeq: Seq, target: Seq) => {
-  const entry = findEntry(db, target, undoSeq);
+export const undo = async (db: Sqlite, undoSeq: Seq, target: Seq) => {
+  const entry = await findEntry(db, target, undoSeq);
   if (entry === undefined) throw new UnknownIdError("seq", target);
-  const later = inEffect(entriesBetween(db, target, undoSeq));
+  const later = inEffect(await entriesBetween(db, target, undoSeq));
   const conflict = schemaConflictIn(later, entry.inverse);
   if (conflict !== undefined) throw conflict;
   const undoing = { db, target: entry, later };
-  const changes = entry.inverse.map((action): Change => {
+  const changes: Change[] = [];
+  for (const action of entry.inverse) {
     const handling = handlingOf(action);
     for (const requirement of handling.requirements(action)) {
-      if (!isLive(db, requirement)) {
+      if (!(await isLive(db, requirement))) {
         const removed = later.find(({ touches }) => touches.some((t) => sameTouch(t, requirement)));
         assert(removed !== undefined, "a later entry in effect removed what the undo needs");
         throw new ConflictError({ reason: "undo", seq: removed.seq, touched: [requirement] });
       }
     }
-    const refused = handling.conflict(undoing, action);
+    const refused = await handling.conflict(undoing, action);
     if (refused !== undefined) throw refused;
-    const inverse = handling.run(db, undoSeq, action);
-    return handling.kind === "schema"
-      ? { inverse, touches: handling.touches(action) }
-      : { inverse };
-  });
+    const inverse = await handling.run(db, undoSeq, action);
+    changes.push(
+      handling.kind === "schema" ? { inverse, touches: handling.touches(action) } : { inverse },
+    );
+  }
   return { result: undoResult.parse({}), changes, undoes: target };
 };
