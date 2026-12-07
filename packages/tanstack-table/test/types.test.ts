@@ -62,11 +62,11 @@ describe("adapter types", () => {
       expectTypeOf(edit).toEqualTypeOf<UpdateRecordInput<Fields>>();
       expectTypeOf((await tasks.apply(edit)).result).toEqualTypeOf<UpdateRecordResult>();
 
-      const untyped = await doc.table(meta.id);
+      const anyTable = await doc.table(meta.id);
       const anyQuery = queryOf(meta, state, current);
       expectTypeOf(anyQuery).toEqualTypeOf<QueryInput>();
-      expectTypeOf((await untyped.query(anyQuery)).records).toEqualTypeOf<RecordOf[]>();
-      await untyped.apply(updateOf(meta, await untyped.read(recordId), "title", "b"));
+      expectTypeOf((await anyTable.query(anyQuery)).records).toEqualTypeOf<RecordOf[]>();
+      await anyTable.apply(updateOf(meta, await anyTable.read(recordId), "title", "b"));
 
       compileOnly(() => {
         // @ts-expect-error a plain number is not a Revision

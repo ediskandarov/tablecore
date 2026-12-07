@@ -30,7 +30,11 @@ const isQueryColumn = (type: ColumnType): type is QueryColumn =>
 const operatorSchemas = (type: ColumnType): Readonly<Record<string, z.ZodType>> =>
   isQueryColumn(type) ? engineOperators[type] : operators[type];
 
-export const operatorsOf = (type: ColumnType) => Object.keys(operatorSchemas(type)) as Operator[];
+const isOperator = (op: string): op is Operator =>
+  [...Object.values(operators), ...Object.values(engineOperators)].some((schemas) => op in schemas);
+
+export const operatorsOf = (type: ColumnType): Operator[] =>
+  Object.keys(operatorSchemas(type)).filter(isOperator);
 
 export type Condition = { readonly op: string; readonly value?: unknown };
 

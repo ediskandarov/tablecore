@@ -48,7 +48,7 @@ A Host application developer who builds a grid for a Table reaches for TanStack 
 
 ### Package
 
-- A new package `@tablecore/tanstack-table` in the workspace. It depends on `@tablecore/schema`. `@tanstack/table-core` v8 is a peer dependency. `@tablecore/engine` is only a development dependency, for tests. No framework is a dependency.
+- A new package `@tablecore/tanstack-table` in the workspace. It depends on `@tablecore/schema` and `zod`. `@tanstack/table-core` v8 is a peer dependency. `@tablecore/engine` is only a development dependency, for tests. No framework is a dependency.
 - `CLAUDE.md` lists the new package under Repository.
 - The package is pure functions with no I/O and no state. The Host application loads pages and sends Operations itself; this replaces the `fetchPage` and `apply` parameters of the earlier draft, because loading state belongs to the framework (React Query, SWR or the host's own hooks).
 
@@ -72,10 +72,11 @@ GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">
 ### Columns
 
 - One column per live Field, in Metadata order, then `id`, `created_at` and `updated_at`. `version` gets no column.
-- A column's `id` is the Name, its `header` the Label (the engine Column's own name for the three engine columns), and its `meta` holds the Field type and the filter operators from `@tablecore/schema`.
+- A column's `id` is the Name, its `header` the Label (the engine Column's own name for the three engine columns), and its `meta` holds the Field type and the filter operators from `@tablecore/schema`. For the three engine columns the Field type is the column's own name.
 - The accessor returns the Record's Value, with a missing Value as `undefined`; a Link returns its `RecordId[]`.
 - A Link column has `enableSorting: false`.
-- Every column has `sortUndefined: "last"`, so a missing Value is last in both directions.
+- Every column's `sortingFn` puts a missing Value last in both directions itself. `sortUndefined: "last"` is not used: in TanStack Table 8.21 it ends the comparison when both Values are missing, so the next sort key is never consulted.
+- TanStack Table breaks the remaining ties by input order, so in browser-side mode the Host application passes Records in `id` order, as a Query returns them.
 - Every column has its own `sortingFn` and `filterFn` that follow the engine's rules (Guarantee 13): text, url and email by code point; numbers by value; dates and Timestamps as their ISO strings; unchecked before checked; filter conditions as in Guarantee 13, including that a missing Value never matches a comparison.
 
 ### Grid state to Query
@@ -92,7 +93,7 @@ GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">
   | any              | `{ op, value? }[]` | those conditions, as the engine takes them          |
 
 - `revision` becomes `expectedRevision`.
-- The Query is checked with `querySchemaOf`. A wrong value, an unknown column id, a Link in `sorting` or a page size above 500 throws a `ZodError` whose path points into the grid state, such as `["columnFilters", 1, "value"]` or `["sorting", 0, "id"]`.
+- The Query is checked with `querySchemaOf`. A wrong value, an unknown column id, a Link in `sorting` a page size above 500, or a column filtered twice throws a `ZodError` whose path points into the grid state, such as `["columnFilters", 1, "value"]` or `["sorting", 0, "id"]`. TanStack Table keeps one filter per column, so a second filter on one column would mean something else in the browser.
 - A column's `filterFn` reads the same filter values the same way, so browser and server take one filter value to mean one thing.
 
 ### Result to grid options
@@ -129,4 +130,4 @@ GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">
 ## Further Notes
 
 - The decisions come from the grilling of the TanStack Table integration and the agreement on test seams.
-- Whether `sortUndefined: "last"` keeps a missing Value last in descending order depends on the TanStack Table version; the browser-equals-server test is what proves it.
+- The browser-equals-server test refuted `sortUndefined: "last"` on TanStack Table 8.21.3; it is what proves the order on any later version.

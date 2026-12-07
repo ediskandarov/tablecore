@@ -176,33 +176,38 @@ const build = async (doc: Document, data: Data, clock: { reading: number }) => {
 
 const deep = process.env["TABLECORE_DEEP_TESTS"] === "1";
 const numRuns = deep ? 500 : 100;
+const timeout = deep ? 120_000 : 5_000;
 
 describe("a grid driven by the adapter shows what TanStack Table shows with all Records in the browser", () => {
-  test("the rows, their Values and the row count are equal for every grid state", async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        dataArb,
-        fc.array(gridStateArb, { minLength: 1, maxLength: 5 }),
-        (data, states) => {
-          const clock = { reading: start };
-          return withDocument(
-            async (doc) => {
-              const { table, records } = await build(doc, data, clock);
-              const { meta, revision } = await described(doc, "things");
-              for (const state of states) {
-                expect({ state, grid: await onServer(table, meta, revision, state) }).toEqual({
-                  state,
-                  grid: inBrowser(meta, records, state),
-                });
-              }
-            },
-            () => clock.reading,
-          );
-        },
-      ),
-      { numRuns },
-    );
-  });
+  test(
+    "the rows, their Values and the row count are equal for every grid state",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          dataArb,
+          fc.array(gridStateArb, { minLength: 1, maxLength: 5 }),
+          (data, states) => {
+            const clock = { reading: start };
+            return withDocument(
+              async (doc) => {
+                const { table, records } = await build(doc, data, clock);
+                const { meta, revision } = await described(doc, "things");
+                for (const state of states) {
+                  expect({ state, grid: await onServer(table, meta, revision, state) }).toEqual({
+                    state,
+                    grid: inBrowser(meta, records, state),
+                  });
+                }
+              },
+              () => clock.reading,
+            );
+          },
+        ),
+        { numRuns },
+      );
+    },
+    timeout,
+  );
 });
 
 describe("text compares exactly and sorts by code point in the browser as on the server", () => {
@@ -211,42 +216,46 @@ describe("text compares exactly and sorts by code point in the browser as on the
     anyOf(["", "a", "A", "é", "\u{1f600}", lastOfPlane, "\u{10ffff}"]),
   );
 
-  test("contains, eq and sort on any text are equal", async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(fc.option(someText, { freq: 4 }), { maxLength: 10 }),
-        someText,
-        fc.boolean(),
-        fc.constantFrom("contains", "eq", undefined),
-        (titles, given, desc, op) =>
-          withDocument(async (doc) => {
-            await doc.apply({
-              type: "createTable",
-              name: "notes",
-              label: "Notes",
-              fields: [{ name: "title", label: "Title", fieldType: "text" }],
-            });
-            const { meta, revision } = await described(doc, "notes");
-            const notes = await doc.table(meta.id);
-            const records = await sequentially(titles, async (title) => {
-              const { result } = await notes.apply({ type: "createRecord", values: { title } });
-              return notes.read(result.recordId);
-            });
-            const value =
-              op === "contains" ? given : op === "eq" ? [{ op, value: given }] : undefined;
-            const state = {
-              sorting: [{ id: "title", desc }],
-              columnFilters: value === undefined ? [] : [{ id: "title", value }],
-              pagination: { pageIndex: 0, pageSize: 500 },
-            };
-            expect(await onServer(notes, meta, revision, state)).toEqual(
-              inBrowser(meta, records, state),
-            );
-          }),
-      ),
-      { numRuns },
-    );
-  });
+  test(
+    "contains, eq and sort on any text are equal",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.array(fc.option(someText, { freq: 4 }), { maxLength: 10 }),
+          someText,
+          fc.boolean(),
+          fc.constantFrom("contains", "eq", undefined),
+          (titles, given, desc, op) =>
+            withDocument(async (doc) => {
+              await doc.apply({
+                type: "createTable",
+                name: "notes",
+                label: "Notes",
+                fields: [{ name: "title", label: "Title", fieldType: "text" }],
+              });
+              const { meta, revision } = await described(doc, "notes");
+              const notes = await doc.table(meta.id);
+              const records = await sequentially(titles, async (title) => {
+                const { result } = await notes.apply({ type: "createRecord", values: { title } });
+                return notes.read(result.recordId);
+              });
+              const value =
+                op === "contains" ? given : op === "eq" ? [{ op, value: given }] : undefined;
+              const state = {
+                sorting: [{ id: "title", desc }],
+                columnFilters: value === undefined ? [] : [{ id: "title", value }],
+                pagination: { pageIndex: 0, pageSize: 500 },
+              };
+              expect(await onServer(notes, meta, revision, state)).toEqual(
+                inBrowser(meta, records, state),
+              );
+            }),
+        ),
+        { numRuns },
+      );
+    },
+    timeout,
+  );
 
   test("an astral character sorts after every character of the Basic Multilingual Plane", () => {
     expect(compareCodePoints("\u{1f600}", lastOfPlane)).toBeGreaterThan(0);
