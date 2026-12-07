@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { ConflictError, type Document, openDocument, UnknownIdError } from "@tablecore/engine";
-import { type RecordId, recordId } from "@tablecore/schema";
+import { type RecordId, recordId, revision } from "@tablecore/schema";
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
@@ -352,16 +352,19 @@ describe("a Query reads the Document in call order", () => {
     await withNotes(async (notes, doc) => {
       const [described] = (await doc.schema()).tables;
       if (described === undefined) throw new Error("notes is described");
-      const { revision } = await doc.apply({ type: "deleteTable", tableId: described.id });
+      const deleted = await doc.apply({ type: "deleteTable", tableId: described.id });
       expect(await rejectionOf(() => notes.query({ page: { index: 0, size: 1 } }))).toBeInstanceOf(
         UnknownIdError,
       );
       const stale = await rejectionOf(() =>
-        notes.query({ page: { index: 0, size: 1 }, expectedRevision: revision - 1 }),
+        notes.query({
+          page: { index: 0, size: 1 },
+          expectedRevision: revision.parse(deleted.revision - 1),
+        }),
       );
       expect(stale instanceof ConflictError && stale.conflict).toEqual({
         reason: "revision",
-        revision,
+        revision: deleted.revision,
       });
     });
   });

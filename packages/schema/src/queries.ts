@@ -4,7 +4,7 @@ import { type FieldType, fieldValue } from "./fieldValue.ts";
 import { recordId } from "./ids.ts";
 import { engineColumn } from "./names.ts";
 import type { FieldShape, FieldShapes, RecordOf } from "./records.ts";
-import { revision } from "./revision.ts";
+import { type Revision, revision } from "./revision.ts";
 import { timestamp } from "./time.ts";
 
 export const pageSizeLimit = 500;
@@ -97,7 +97,7 @@ export type QuerySchema<F extends FieldShapes = FieldShapes> = z.ZodObject<
     filter: z.ZodDefault<z.ZodArray<ConditionSchema<F>>>;
     sort: z.ZodDefault<z.ZodArray<SortSchema<F>>>;
     page: typeof page;
-    expectedRevision: z.ZodOptional<typeof revision>;
+    expectedRevision: z.ZodOptional<z.ZodType<Revision, Revision>>;
   },
   z.core.$strict
 >;
@@ -128,6 +128,8 @@ const sortedOnce = (keys: readonly { field: unknown }[], ctx: z.RefinementCtx) =
   }
 };
 
+const expectedRevision: z.ZodType = revision.optional();
+
 const columnNames = Object.keys(engineOperators) as QueryColumn[];
 
 export const querySchemaOf = <const F extends FieldShapes>(fields: F) => {
@@ -147,7 +149,7 @@ export const querySchemaOf = <const F extends FieldShapes>(fields: F) => {
       .superRefine(sortedOnce)
       .default([]),
     page,
-    expectedRevision: revision.optional(),
+    expectedRevision,
   }) as QuerySchema<F>;
 };
 
