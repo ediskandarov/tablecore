@@ -11,7 +11,7 @@ import {
 import { z } from "zod";
 
 import type { StoredValues } from "./actions.ts";
-import { quote, sql, type Sqlite } from "./sqlite.ts";
+import { inOrder, quote, sql, type Sqlite } from "./sqlite.ts";
 
 type Typed = { fieldType: FieldType };
 
@@ -37,7 +37,7 @@ export const linkTableName = (field: FieldId): LinkTableName => `${linkTablePref
 
 export const linkColumns = ["record_id", "target_id", "position"] as const;
 
-const linkTable = (field: FieldId) => quote(linkTableName(field));
+export const linkTable = (field: FieldId) => quote(linkTableName(field));
 
 export const createLinkTable = (db: Sqlite, field: FieldId) =>
   db.run(
@@ -64,6 +64,21 @@ export const readLinks = async (
       [record],
     )
   ).map((row) => recordId.parse(row["target_id"]));
+
+export const linkValuesOf = async (
+  db: Sqlite,
+  fields: readonly FieldMetadata[],
+  record: RecordId,
+): Promise<Record<string, RecordId[]>> =>
+  Object.fromEntries(
+    await inOrder(
+      fields.filter(isLinkField),
+      async ({ id, name }): Promise<[string, RecordId[]]> => [
+        name,
+        await readLinks(db, id, record),
+      ],
+    ),
+  );
 
 export const writeLinks = async (
   db: Sqlite,

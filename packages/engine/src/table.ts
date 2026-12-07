@@ -8,6 +8,8 @@ import {
   createRecordResult,
   type FieldMetadata,
   type FieldShapes,
+  type QueryInput,
+  type QueryResult,
   type RecordBatchInput,
   type RecordBatchResult,
   type RecordId,
@@ -33,8 +35,9 @@ import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { changedOneOrBatch, journaled } from "./journal.ts";
-import { firstGoneTarget, isLinkField, linkValuesIn, readLinks } from "./links.ts";
+import { firstGoneTarget, isLinkField, linkValuesIn, linkValuesOf } from "./links.ts";
 import { findTable, liveTable } from "./metadata.ts";
+import { runQuery } from "./queries.ts";
 import type { Queue } from "./queue.ts";
 import {
   idColumn,
@@ -46,7 +49,7 @@ import {
   versionOf,
 } from "./records.ts";
 import { selectRowColumns, storedRowDecoderOf } from "./rows.ts";
-import { inOrder, quote, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
+import { quote, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
 
 export type Table<F extends FieldShapes = FieldShapes> = {
   apply(op: CreateRecordInput<F>, options?: ApplyOptions): Promise<Applied<CreateRecordResult>>;
@@ -56,6 +59,7 @@ export type Table<F extends FieldShapes = FieldShapes> = {
     options?: ApplyOptions,
   ): Promise<Applied<RecordBatchResult<Ops>>>;
   read(recordId: RecordId): Promise<RecordOf<F>>;
+  query(query: QueryInput<F>): Promise<QueryResult<F>>;
   recordSchema(): Promise<RecordSchema<F>>;
 };
 
@@ -102,17 +106,6 @@ const requireLiveTargets = async (
     }
   }
 };
-
-const linkValuesOf = async (db: Sqlite, table: TableMetadata, record: RecordId) =>
-  Object.fromEntries(
-    await inOrder(
-      table.fields.filter(isLinkField),
-      async ({ id, name }): Promise<[string, RecordId[]]> => [
-        name,
-        await readLinks(db, id, record),
-      ],
-    ),
-  );
 
 const fieldShapesOf = <F extends FieldShapes>(table: TableMetadata) =>
   table.fields as FieldShapes as F;
@@ -222,9 +215,11 @@ export const openTable = async <F extends FieldShapes>(
         if (row === undefined) throw new UnknownIdError("record", id);
         return storedRowDecoderOf<F>(table.fields).parse({
           ...row,
-          ...(await linkValuesOf(db, table, id)),
+          ...(await linkValuesOf(db, table.fields, id)),
         });
       }),
+    query: (query) =>
+      queue.run(() => db.transaction(async () => runQuery<F>(db, await current(), query))),
     recordSchema: () => queue.run(async () => recordSchemaOf(fieldShapesOf<F>(await current()))),
   };
 };
