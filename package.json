@@ -12,13 +12,15 @@
     "typecheck": "bun check",
     "test": "bun test --conditions=@tablecore/source --pass-with-no-tests",
     "test:deep": "TABLECORE_DEEP_TESTS=1 bun test --conditions=@tablecore/source --pass-with-no-tests",
-    "verify": "bun run typecheck && bun lint --max-warnings 0 && bun fmt --check && bun run test"
+    "verify": "bun run typecheck && bun lint --max-warnings 0 && bun fmt --check && bun run test",
+    "build": "rm -rf packages/*/dist && tsc -p packages/schema/tsconfig.build.json && tsc -p packages/engine/tsconfig.build.json && tsc -p packages/tanstack-table/tsconfig.build.json"
   },
   "devDependencies": {
     "@tsconfig/bun": "1.0.12",
     "@tsconfig/strictest": "2.0.9",
     "@types/bun": "1.4.4",
     "fast-check": "^4.10.3",
-    "lefthook": "2.2.2"
+    "lefthook": "2.2.2",
+    "typescript": "7.0.2"
   }
 }

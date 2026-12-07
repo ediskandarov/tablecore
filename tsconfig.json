@@ -4,5 +4,6 @@
   "compilerOptions": {
     "customConditions": ["@tablecore/source"]
   },
-  "include": ["packages"]
+  "include": ["packages"],
+  "exclude": ["packages/*/dist"]
 }
