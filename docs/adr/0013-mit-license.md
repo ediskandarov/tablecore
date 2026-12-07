@@ -1,6 +1,6 @@
 # MIT license
 
-tablecore is published under the MIT license. The engine is a layer that Host applications embed (ADR 0008), so anyone may embed it, including in closed commercial products, and the Host application stays under its own terms. Licensing was one of the reasons every reviewed engine was ruled out (ADR 0001), and a short permissive license removes that obstacle for others. No dependency constrains the choice: Zod and Bun are MIT and SQLite is public domain. Publishing to npm waits for the first release; the packages stay `private` until then.
+tablecore is published under the MIT license. The engine is a layer that Host applications embed (ADR 0008), so anyone may embed it, including in closed commercial products, and the Host application stays under its own terms. Licensing was one of the reasons every reviewed engine was ruled out (ADR 0001), and a short permissive license removes that obstacle for others. No dependency constrains the choice: Zod and Bun are MIT and SQLite is public domain. How the packages are built and published to npm is ADR 0016.
 
 ## Considered Options
 

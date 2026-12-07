@@ -26,6 +26,7 @@ TypeScript monorepo with Bun workspaces.
   - Do not write documentation until user asks to
   - Put documentation in `docs` directory.
   - Do not write documentation in README.md
+    - Except that each package has a `README.md` of one sentence and a link to the repository, nothing more
   - Do not dump context into code comments
   - Matt Pocock skill documents are permitted
 - Domain-Driven Design
