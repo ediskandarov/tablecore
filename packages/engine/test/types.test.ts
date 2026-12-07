@@ -12,9 +12,13 @@ import {
   type FieldId,
   type Name,
   name,
+  type QueryInput,
+  type QueryResult,
+  querySchemaOf,
   type RecordBatchResult,
   type RecordId,
   recordId,
+  type RecordOf,
   type RecordSchema,
   type Revised,
   type Revision,
@@ -29,6 +33,7 @@ import {
   type Url,
   type Version,
 } from "@tablecore/schema";
+import type { z } from "zod";
 
 import { openSqlite, quote, sql } from "../src/sqlite.ts";
 import { withNotes } from "./support.ts";
@@ -579,6 +584,114 @@ describe("end-to-end types", () => {
         await doc.apply({ type: "undo", seq: created.seq }, { expectedRevision: created.seq });
         // @ts-expect-error apply options take nothing but expectedRevision
         await doc.apply(remove, { expectedRevision: current, force: true });
+      });
+    });
+  });
+});
+
+describe("Query types", () => {
+  test("a Query names the Table's Fields, takes the operators and Values of each Field type, and returns Records typed like read", async () => {
+    await withNotes(async (notes, doc) => {
+      const [described] = (await doc.schema()).tables;
+      if (described === undefined) throw new Error("notes is described");
+      const note = (await notes.apply({ type: "createRecord", values: {} })).result.recordId;
+      const { result } = await doc.apply({
+        ...tasksTable,
+        fields: [
+          ...tasksTable.fields,
+          { name: "notes", label: "Notes", fieldType: "link", targetTableId: described.id },
+        ],
+      });
+      const tasks = await doc.table(result.tableId);
+      type Fields = [
+        ...typeof tasksTable.fields,
+        { name: "notes"; label: "Notes"; fieldType: "link"; targetTableId: typeof described.id },
+      ];
+
+      const queried = await tasks.query({
+        filter: [
+          { field: "title", op: "contains", value: "a" },
+          { field: "title", op: "isEmpty" },
+          { field: "estimate", op: "gte", value: 1 },
+          { field: "estimate", op: "lt", value: 10 },
+          { field: "done", op: "eq", value: false },
+          { field: "due", op: "before", value: "2026-01-01" },
+          { field: "notes", op: "includes", value: note },
+          { field: "notes", op: "isEmpty" },
+          { field: "id", op: "in", value: [note] },
+          { field: "created_at", op: "after", value: "2026-01-01T00:00:00.000Z" },
+          { field: "updated_at", op: "eq", value: "2026-01-01T00:00:00.000Z" },
+        ],
+        sort: [{ field: "due", desc: true }, { field: "updated_at" }, { field: "id" }],
+        page: { index: 0, size: 500 },
+      });
+      expectTypeOf(queried).toEqualTypeOf<QueryResult<Fields>>();
+      expectTypeOf(queried.records).toEqualTypeOf<Awaited<ReturnType<typeof tasks.read>>[]>();
+      expectTypeOf(queried.records).toEqualTypeOf<RecordOf<Fields>[]>();
+      expectTypeOf(queried.rowCount).toEqualTypeOf<number>();
+      expectTypeOf(queried.revision).toEqualTypeOf<Revision>();
+      expectTypeOf<Parameters<typeof tasks.query>[0]>().toEqualTypeOf<QueryInput<Fields>>();
+      expectTypeOf<z.input<ReturnType<typeof querySchemaOf<Fields>>>>().toEqualTypeOf<
+        QueryInput<Fields>
+      >();
+
+      const page = { index: 0, size: 10 };
+      compileOnly(async () => {
+        // @ts-expect-error a Query names only the Table's Fields
+        await tasks.query({ filter: [{ field: "titel", op: "isEmpty" }], page });
+        // @ts-expect-error version is not a Query Column
+        await tasks.query({ filter: [{ field: "version", op: "eq", value: 1 }], page });
+        // @ts-expect-error a number has no contains
+        await tasks.query({ filter: [{ field: "estimate", op: "contains", value: "1" }], page });
+        // @ts-expect-error a date compares by before and after, not lt
+        await tasks.query({ filter: [{ field: "due", op: "lt", value: "2026-01-01" }], page });
+        // @ts-expect-error text has no includes
+        await tasks.query({ filter: [{ field: "title", op: "includes", value: note }], page });
+        // @ts-expect-error a Link has no eq
+        await tasks.query({ filter: [{ field: "notes", op: "eq", value: [note] }], page });
+        // @ts-expect-error a number compares with a number
+        await tasks.query({ filter: [{ field: "estimate", op: "eq", value: "1" }], page });
+        // @ts-expect-error a checkbox compares with a boolean
+        await tasks.query({ filter: [{ field: "done", op: "eq", value: 1 }], page });
+        // @ts-expect-error a plain number is not a RecordId
+        await tasks.query({ filter: [{ field: "notes", op: "includes", value: 1 }], page });
+        // @ts-expect-error id in takes RecordIds
+        await tasks.query({ filter: [{ field: "id", op: "in", value: [1] }], page });
+        // @ts-expect-error isEmpty takes no Value
+        await tasks.query({ filter: [{ field: "title", op: "isEmpty", value: "" }], page });
+        // @ts-expect-error a condition holds nothing but field, op and value
+        await tasks.query({ filter: [{ field: "title", op: "isEmpty", not: true }], page });
+        // @ts-expect-error a Link is not a sort key
+        await tasks.query({ sort: [{ field: "notes" }], page });
+        // @ts-expect-error a sort key is a Field of the Table
+        await tasks.query({ sort: [{ field: "titel" }], page });
+        // @ts-expect-error a Query needs a page
+        await tasks.query({ filter: [] });
+        // @ts-expect-error a plain number is not a Revision
+        await tasks.query({ page, expectedRevision: 1 });
+        // @ts-expect-error a result is a Promise
+        expectTypeOf(tasks.query({ page })).toHaveProperty("records");
+      });
+    });
+  });
+
+  test("a Table opened by an id from schema() takes any Field Name in a Query", async () => {
+    await withNotes(async (_, doc) => {
+      const [described] = (await doc.schema()).tables;
+      if (described === undefined) throw new Error("notes is described");
+      const table = await doc.table(described.id);
+      const { records } = await table.query({
+        filter: [{ field: "title", op: "eq", value: "a" }],
+        sort: [{ field: "body" }],
+        page: { index: 0, size: 1 },
+      });
+      expectTypeOf(records).toEqualTypeOf<RecordOf[]>();
+      compileOnly(async () => {
+        await table.query({
+          // @ts-expect-error the operator still decides the Value type
+          filter: [{ field: "x", op: "lt", value: "a" }],
+          page: { index: 0, size: 1 },
+        });
       });
     });
   });

@@ -29,8 +29,8 @@ export class Sql {
   static readonly identifier = (identifier: Name | EngineName) =>
     new Sql(`"${identifier.replaceAll('"', '""')}"`);
 
-  static readonly join = (parts: readonly Sql[]) =>
-    new Sql(parts.map((part) => part.text).join(", "));
+  static readonly join = (parts: readonly Sql[], separator?: Sql) =>
+    new Sql(parts.map((part) => part.text).join(separator?.text ?? ", "));
 }
 
 export const { tag: sql, identifier: quote, join: joinSql } = Sql;

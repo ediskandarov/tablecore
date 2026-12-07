@@ -14,11 +14,13 @@ import {
   createRecordResult,
   createTableResult,
   type DocumentSchema,
+  engineOperators,
   type FieldId,
   fieldId,
   type FieldType,
   fieldType,
   name,
+  operators,
   type RecordId,
   recordId,
   recordSchemaOf,
@@ -31,7 +33,8 @@ import {
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { rejectionOf, sequentially, untyped, withTempFile } from "./support.ts";
+import { expectedQuery, type ModelCondition } from "./queryModel.ts";
+import { rejectionOf, sequentially, untyped, untypedQuery, withTempFile } from "./support.ts";
 
 type Value = string | number | boolean | RecordId[];
 type Values = [FieldId, Value | null][];
@@ -937,6 +940,14 @@ const expectStaleWriteRefused = async (handle: Table, { id, version }: RecordMod
   );
 };
 
+const readOf = (table: TableModel, record: RecordModel) => ({
+  id: record.id,
+  version: record.version,
+  created_at: new Date(record.createdAt).toISOString(),
+  updated_at: new Date(record.updatedAt).toISOString(),
+  ...Object.fromEntries(table.fields.map((field) => [field.name, storedValueOf(record, field)])),
+});
+
 const expectConformance = async (model: Model, real: Real) => {
   const schema = await real.doc.schema();
   expect(schema).toEqual<unknown>({
@@ -952,15 +963,7 @@ const expectConformance = async (model: Model, real: Real) => {
     if (latest !== undefined) await expectStaleWriteRefused(handle, latest);
     for (const record of table.records) {
       const read = await handle.read(record.id);
-      expect(read).toEqual<unknown>({
-        id: record.id,
-        version: record.version,
-        created_at: new Date(record.createdAt).toISOString(),
-        updated_at: new Date(record.updatedAt).toISOString(),
-        ...Object.fromEntries(
-          table.fields.map((field) => [field.name, storedValueOf(record, field)]),
-        ),
-      });
+      expect(read).toEqual<unknown>(readOf(table, record));
       expect(engine.parse(read)).toEqual(read);
       expect(client.parse(read)).toEqual(read);
     }
@@ -1033,6 +1036,10 @@ const expectStaleRevisionRefused = async (model: Model, real: Real) => {
       ),
       ...[...real.handles.values()].map(
         (handle) => () => untyped(handle).apply({ type: "createRecord", values: {} }, options),
+      ),
+      ...[...real.handles.values()].map(
+        (handle) => () =>
+          untypedQuery(handle).query({ page: { index: 0, size: 1 }, expectedRevision }),
       ),
     ];
     for (const write of writes) expectRejection(await rejectionOf(write), refused);
@@ -1136,6 +1143,133 @@ class RecordOperations extends Command {
 
   toString() {
     return `table(${JSON.stringify(this.target)}).${this.mode.name}(${this.steps.join(", ")}${this.expecting()})`;
+  }
+}
+
+type QueryChoice = { field: number; op: number; value: number };
+type SortChoice = { field: number; desc: boolean };
+type Operand = {
+  name: string;
+  operators: Record<string, unknown>;
+  values: (op: string) => unknown[];
+};
+
+const storedValues = (type: ColumnFieldType) =>
+  valueCandidates[type].valid.flatMap((candidate) =>
+    candidate.accepted && candidate.stored !== null ? [candidate.stored] : [],
+  );
+
+const containedText = (type: ColumnFieldType) => [
+  ...new Set(
+    storedValues(type).flatMap((value) =>
+      typeof value === "string" ? [...value].filter((c) => c !== "") : [],
+    ),
+  ),
+  "zz",
+];
+
+const operandsOf = (model: Model, table: TableModel): Operand[] => {
+  const ids = table.records.map(({ id }) => id);
+  const times = (key: "createdAt" | "updatedAt") => [
+    ...table.records.map((record) => new Date(record[key]).toISOString()),
+    new Date(startReading).toISOString(),
+  ];
+  return [
+    ...table.fields.map((field): Operand => {
+      if (field.fieldType === "link") {
+        const targets = model.tables.find(({ id }) => id === field.targetTableId)?.records ?? [];
+        return {
+          name: field.name,
+          operators: operators.link,
+          values: () => [...targets.map(({ id }) => id), unknownId],
+        };
+      }
+      const type = field.fieldType;
+      return {
+        name: field.name,
+        operators: operators[type],
+        values: (op) => (op === "contains" ? containedText(type) : storedValues(type)),
+      };
+    }),
+    {
+      name: "id",
+      operators: engineOperators.id,
+      values: () => [[], ids.slice(0, 1), ids.toReversed(), [unknownId]],
+    },
+    { name: "created_at", operators: engineOperators.created_at, values: () => times("createdAt") },
+    { name: "updated_at", operators: engineOperators.updated_at, values: () => times("updatedAt") },
+  ];
+};
+
+type QueryChoices = {
+  conditions: QueryChoice[];
+  sort: SortChoice[];
+  page: { index: number; size: number };
+};
+
+const plannedQueryOf = (model: Model, table: TableModel, choices: QueryChoices) => {
+  const operands = operandsOf(model, table);
+  const filter = choices.conditions.flatMap(({ field, op, value }): ModelCondition[] => {
+    const operand = pick(operands, field);
+    const chosen = pick(Object.keys(operand?.operators ?? {}), op);
+    if (operand === undefined || chosen === undefined) return [];
+    if (chosen === "isEmpty") return [{ field: operand.name, op: chosen }];
+    const given = pick(operand.values(chosen), value);
+    return given === undefined ? [] : [{ field: operand.name, op: chosen, value: given }];
+  });
+  const sortable = [
+    ...table.fields.filter(({ fieldType }) => fieldType !== "link").map(({ name }) => name),
+    "id",
+    "created_at",
+    "updated_at",
+  ];
+  const keys = choices.sort.flatMap(({ field, desc }) => {
+    const name = pick(sortable, field);
+    return name === undefined ? [] : [{ field: name, desc }];
+  });
+  const sort = keys.filter(
+    ({ field }, index) => keys.findIndex((k) => k.field === field) === index,
+  );
+  return { filter, sort, page: choices.page };
+};
+
+class QueryRecords extends Command {
+  constructor(
+    readonly target: number | null,
+    readonly queries: QueryChoices[],
+    expectsRevision = false,
+  ) {
+    super(expectsRevision);
+  }
+
+  protected async act(model: Model, real: Real, options: Options): Promise<Journaled> {
+    const table = pick(model.tables, this.target);
+    if (table === undefined) {
+      const stale = [...real.handles].find(([id]) => !model.tables.some((t) => t.id === id));
+      if (stale !== undefined) {
+        const [, handle] = stale;
+        expectRejection(
+          await rejectionOf(() => untypedQuery(handle).query({ page: { index: 0, size: 1 } })),
+          unknown,
+        );
+      }
+      return undefined;
+    }
+    const handle = await handleOf(real, table.id);
+    const records = table.records.map((record) => readOf(table, record));
+    for (const choices of this.queries) {
+      const query = plannedQueryOf(model, table, choices);
+      const result = await untypedQuery(handle).query({ ...query, ...options });
+      expect({ query, result }).toEqual<unknown>({
+        query,
+        result: { ...expectedQuery(records, query), revision: model.revision },
+      });
+    }
+    return undefined;
+  }
+
+  toString() {
+    return `table(${JSON.stringify(this.target)}).query(${JSON.stringify(this.queries)}${this.expecting()})`;
   }
 }
 
@@ -1785,7 +1919,24 @@ const tickArb = fc
   )
   .map((by) => new Tick(by));
 
+const queryChoicesArb = fc.record({
+  conditions: fc.array(fc.record({ field: fc.nat(), op: fc.nat(), value: fc.nat() }), {
+    maxLength: 2,
+  }),
+  sort: fc.array(fc.record({ field: fc.nat(), desc: fc.boolean() }), { maxLength: 2 }),
+  page: fc.oneof(
+    { arbitrary: fc.constant({ index: 0, size: 500 }), weight: 3 },
+    fc.record({ index: fc.nat({ max: 2 }), size: fc.integer({ min: 1, max: 3 }) }),
+  ),
+});
+
+const queryArb = fc
+  .tuple(targetArb, fc.array(queryChoicesArb, { minLength: 1, maxLength: 3 }), expectsRevisionArb)
+  .map(([target, queries, expects]) => new QueryRecords(target, queries, expects));
+
 const commands = [
+  queryArb,
+  queryArb,
   schemaOperationArb,
   schemaOperationArb,
   fc
@@ -1807,6 +1958,8 @@ const schemaStepCommand = (step: fc.Arbitrary<Step<Model>>) =>
   step.map((step) => new SchemaOperations([step], oneByOne));
 
 const linkCommands = [
+  queryArb,
+  queryArb,
   ...Array.from({ length: 3 }, () => recordOperationsArb),
   recordBatchArb,
   schemaOperationArb,

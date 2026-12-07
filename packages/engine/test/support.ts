@@ -121,6 +121,8 @@ export const untypedOpen = (target: {
 
 export const untypedPrune = (target: { prune(options: unknown): Promise<void> }) => target;
 
+export const untypedQuery = (target: { query(query: unknown): Promise<unknown> }) => target;
+
 export const issuePaths = (error: unknown) =>
   error instanceof ZodError ? error.issues.map((issue) => issue.path) : error;
 

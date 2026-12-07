@@ -117,3 +117,17 @@ export {
   type ValuesSchema,
   valuesSchemaOf,
 } from "./records.ts";
+export {
+  engineOperators,
+  operators,
+  pageSizeLimit,
+  querySchemaOf,
+  type Condition,
+  type Operator,
+  type Query,
+  type QueryColumn,
+  type QueryInput,
+  type QueryResult,
+  type QuerySchema,
+  type SortableName,
+} from "./queries.ts";

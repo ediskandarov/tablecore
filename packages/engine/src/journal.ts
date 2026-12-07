@@ -76,6 +76,14 @@ const touchesOf = (change: Change): Touch[] => ("touches" in change ? change.tou
 const uniqueTouches = (touches: Touch[]) =>
   touches.filter((t, index) => touches.findIndex((other) => sameTouch(t, other)) === index);
 
+export const requireRevision = async (db: Sqlite, expected: Revision | undefined) => {
+  const current = await currentRevision(db);
+  if (expected !== undefined && expected !== current) {
+    throw new ConflictError({ reason: "revision", revision: current });
+  }
+  return current;
+};
+
 export const journaled = <R>(
   db: Sqlite,
   clock: Clock,
@@ -84,10 +92,7 @@ export const journaled = <R>(
 ): Promise<Revised<R>> =>
   db.transaction(async () => {
     const { expectedRevision } = applyOptions.parse(options ?? {});
-    const before = await currentRevision(db);
-    if (expectedRevision !== undefined && expectedRevision !== before) {
-      throw new ConflictError({ reason: "revision", revision: before });
-    }
+    const before = await requireRevision(db, expectedRevision);
     const at = await issueTime(db, clock);
     const { lastInsertRowid } = await db.run(sql`INSERT INTO ${journal} (at) VALUES (?)`, [at]);
     const appended = seq.parse(lastInsertRowid);
