@@ -39,7 +39,7 @@ A **Field** whose **Value** is an ordered list of **Records** of one **Table**, 
 _Avoid_: relation, reference, foreign key
 
 **Name**:
-The lowercase ASCII identifier a client gives a **Table** or **Field**; it is also the Table's or **Column**'s name in SQL.
+The lowercase ASCII identifier a client gives a **Table** or **Field**; it is also the Table's or **Column**'s name in SQL. It is unique among the live Tables of a **Document**, or among the live Fields of a Table; a Name another holds is taken.
 _Avoid_: alias, slug, physical name
 
 **Engine name**:
