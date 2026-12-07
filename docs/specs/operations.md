@@ -57,21 +57,21 @@ documentSchema, tableMetadata, fieldMetadata   // what schema() returns; a link 
 recordSchemaOf(fields): RecordSchema<F>        // the same Record schema on client and engine
 
 // @tablecore/engine
-openDocument(path: string, options?: { clock?: () => number }): Document  // ":memory:" for tests; clock in epoch ms, system clock by default
+openDocument(path: string, options?: { clock?: () => number }): Promise<Document>  // ":memory:" for tests; clock in epoch ms, system clock by default
 
 Document
-  apply<F>(op: CreateTableInput<F>, options?: { expectedRevision?: Revision }): { seq; revision; result: { tableId: TableId<F>; fieldIds: FieldId[] } }
-  apply(op: { type: "undo"; seq: Seq }): { seq; revision; result: {} }
-  table<F>(tableId: TableId<F>): Table<F>      // F: the Fields createTable declared, or any Fields for an id from schema()
-  schema(): DocumentSchema & { revision }
-  prune(options: { keepLast: number }): void
-  checkInvariants(): Violation[]               // empty when every invariant holds
-  close(): void
+  apply<F>(op: CreateTableInput<F>, options?: { expectedRevision?: Revision }): Promise<{ seq; revision; result: { tableId: TableId<F>; fieldIds: FieldId[] } }>
+  apply(op: { type: "undo"; seq: Seq }): Promise<{ seq; revision; result: {} }>
+  table<F>(tableId: TableId<F>): Promise<Table<F>>  // F: the Fields createTable declared, or any Fields for an id from schema()
+  schema(): Promise<DocumentSchema & { revision }>
+  prune(options: { keepLast: number }): Promise<void>
+  checkInvariants(): Promise<Violation[]>      // empty when every invariant holds
+  close(): Promise<void>                       // finishes the calls made before it; later calls reject
 
 Table<F>
-  apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): { seq; result }
-  read(recordId: RecordId): RecordOf<F>        // { id: RecordId; version: Version; created_at: Timestamp; updated_at: Timestamp; [name]: Value | null }; a link reads as RecordId[]
-  recordSchema(): RecordSchema<F>              // strict; writes use .omit({ id: true }).partial()
+  apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): Promise<{ seq; result }>
+  read(recordId: RecordId): Promise<RecordOf<F>>  // { id: RecordId; version: Version; created_at: Timestamp; updated_at: Timestamp; [name]: Value | null }; a link reads as RecordId[]
+  recordSchema(): Promise<RecordSchema<F>>     // strict; writes use .omit({ id: true }).partial()
 ```
 
 Each Operation has its own `apply` overload, so the compiler checks Field Names and Value types against the Table's Fields. The engine still validates every Operation at runtime.
@@ -89,6 +89,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table     | tuple of results      |
 | `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                          |                       |
 
+- Every call that touches a Document returns a `Promise`, and the calls of one Document run one at a time in the order they were made, reads included. Each `Promise` settles with its own call's result or error; a failed call leaves the queue running.
 - An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; a clock reading that is not an integer of epoch milliseconds in years 0001–9999 fails the Operation, batch or undo with a `ClockError` carrying the reading; all three are distinct from validation errors.
 - A **Timestamp** is a branded string, ISO 8601 UTC with milliseconds, `YYYY-MM-DDTHH:mm:ss.sssZ`, in years 0001–9999; it sorts as text in time order.
 - Changing a Field's type is not an Operation yet.
