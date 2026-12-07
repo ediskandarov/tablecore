@@ -1,16 +1,16 @@
 # Guarantee 14: TanStack Table adapter
 
-Status: done
+Status: ready-for-agent
 
 ## Problem Statement
 
-A Host application developer who builds a grid for a Table reaches for TanStack Table v9, the common headless grid for React, Vue, Solid and plain TypeScript. To drive it from tablecore today they must write their own glue: turn each Field into a column, turn the grid's sorting, column filters and page into a Query, map the result back to rows, and turn a cell edit into an `updateRecord` with the right Version. Each host writes this glue differently and gets the edges wrong. TanStack's own filter and sort functions also disagree with the engine: `includesString` ignores case while `contains` does not, and `alphanumeric` orders the digits inside text by number, not by code point. So the same grid shows different rows depending on whether it filters on the server or in the browser.
+A Host application developer who builds a grid for a Table reaches for TanStack Table v9, the common headless grid for React, Vue, Solid and plain TypeScript. To drive it from tablecore today they must write their own glue: turn each Field into a column, turn the grid's sorting, column filters and page into a Query, map the result back to rows, turn a cell edit into an `updateRecord` with the right Version, and turn the rows an End user selected for deletion into one Batch of `deleteRecord`. Each host writes this glue differently and gets the edges wrong. TanStack's own filter and sort functions also disagree with the engine: `includesString` ignores case while `contains` does not, and `alphanumeric` orders the digits inside text by number, not by code point. So the same grid shows different rows depending on whether it filters on the server or in the browser.
 
 ## Solution
 
 > A grid driven by the adapter shows exactly the Records, in the same order and with the same count, that TanStack Table itself shows when it filters, sorts and pages all Records of the Table in the browser with the columns the adapter gives.
 
-`@tablecore/tanstack-table` is a small package of pure functions between TanStack Table and tablecore. It builds columns from a Table's Metadata, turns TanStack Table state into a Query, turns a Query result into grid options, and turns a cell edit into an Operation. Its columns carry filter and sort functions that follow the engine's rules, so the browser and the engine agree. Transport, loading state and UI stay with the Host application (ADR 0008).
+`@tablecore/tanstack-table` is a small package of pure functions between TanStack Table and tablecore. It builds columns from a Table's Metadata, turns TanStack Table state into a Query, turns a Query result into grid options, and turns a cell edit or a selection of Records to delete into an Operation. Its columns carry filter and sort functions that follow the engine's rules, so the browser and the engine agree. Transport, loading state and UI stay with the Host application (ADR 0008).
 
 ## User Stories
 
@@ -39,13 +39,21 @@ A Host application developer who builds a grid for a Table reaches for TanStack 
 23. As a Host application developer, I want a page size above 500 rejected, so that a grid never asks for more than a Query returns.
 24. As a Host application developer, I want one call that turns a cell edit into an `updateRecord` with the Record's Version as `expectedVersion`, so that a concurrent edit is refused instead of overwritten.
 25. As a Host application developer, I want an edit of `id`, `created_at` or `updated_at`, or a Value of the wrong type, rejected before sending, so that I can show the error at once.
-26. As a Host application developer, I want the adapter not to depend on the engine, so that it runs in the browser.
-27. As a Host application developer, I want columns typed for the table features I chose, so that I add column visibility, row selection or any other feature next to the adapter's columns.
-28. As a Host application developer, I want the compiler to refuse a set of features without column filtering or row sorting, so that the columns' filter and sort functions are never silently dropped.
-29. As a Host application developer, I want to build columns once per Revision and grid options once per Query result, so that a new page never rebuilds the columns.
-30. As a Host application developer, I want the adapter not to depend on React or any framework, so that I use TanStack's binding for mine.
-31. As a Host application developer, I want everything typed from the Table's Fields where the compiler knows them, so that rows are `RecordOf<F>`.
-32. As an engine maintainer, I want a test that compares the server path with TanStack Table's own browser-side row models over arbitrary grid states, so that the adapter and the engine never drift apart.
+26. As an End user, I want to delete the rows I selected in one action, so that cleaning up a grid takes one click.
+27. As an End user, I want the selected rows deleted all or none, so that a refused delete never leaves half of my selection gone.
+28. As an End user, I want to delete selected rows that link to each other, so that related rows can go together.
+29. As a Host application developer, I want one call that turns the selected Records into a Batch of `deleteRecord` with each Record's Version as `expectedVersion`, so that a Record changed by someone else is refused instead of deleted unseen.
+30. As a Host application developer, I want that call to take the Records my selection gives me, so that I pass `row.original` of the selected rows without any lookup.
+31. As a Host application developer, I want a Record listed twice, or one with a wrong `id` or `version`, rejected with a `ZodError` whose path points into my list, so that I can show which selected row is wrong.
+32. As a Host application developer, I want the compiler to refuse an empty selection, so that I never send a Batch that deletes nothing.
+33. As a Host application developer, I want the engine's refusals of a delete, `linked`, `version` and an unknown id, to reach me unchanged, so that I handle them as every other Conflict.
+34. As a Host application developer, I want the adapter not to depend on the engine, so that it runs in the browser.
+35. As a Host application developer, I want columns typed for the table features I chose, so that I add column visibility, row selection or any other feature next to the adapter's columns.
+36. As a Host application developer, I want the compiler to refuse a set of features without column filtering or row sorting, so that the columns' filter and sort functions are never silently dropped.
+37. As a Host application developer, I want to build columns once per Revision and grid options once per Query result, so that a new page never rebuilds the columns.
+38. As a Host application developer, I want the adapter not to depend on React or any framework, so that I use TanStack's binding for mine.
+39. As a Host application developer, I want everything typed from the Table's Fields where the compiler knows them, so that rows are `RecordOf<F>`.
+40. As an engine maintainer, I want a test that compares the server path with TanStack Table's own browser-side row models over arbitrary grid states, so that the adapter and the engine never drift apart.
 
 ## Implementation Decisions
 
@@ -66,6 +74,7 @@ gridOptionsOf<F>(result: QueryResult<F>): {
   data; rowCount; getRowId; manualFiltering: true; manualSorting: true; manualPagination: true
 }
 updateOf<F>(table: TableMetadata, record: RecordOf<F>, columnId: string, value: unknown): UpdateRecordInput<F>
+deleteOf<F>(records: readonly [RecordOf<F>, ...RecordOf<F>[]]): RecordBatchInput<F, …>
 
 GridFeatures = features that include columnFilteringFeature and rowSortingFeature
 GridState = { sorting: SortingState; columnFilters: ColumnFiltersState; pagination: PaginationState }
@@ -115,6 +124,14 @@ GridState = { sorting: SortingState; columnFilters: ColumnFiltersState; paginati
 - The column must be a live Field, not `id`, `created_at` or `updated_at`. The value is checked with the Field's write schema from `@tablecore/schema`; a wrong one throws a `ZodError` at `["values", Name]`.
 - The Host application sends it with `table.apply`. A Conflict means the Record changed; the host reloads the page.
 
+### Deleting Records
+
+- `deleteOf` takes the Records to delete, as the host's row selection gives them (`row.original`), and builds one Batch: `{ type: "batch", operations: [{ type: "deleteRecord", recordId, expectedVersion }, …] }`, one `deleteRecord` per Record in the order given, from the Record's `id` and `version` (Guarantee 15).
+- It always builds a Batch, even for one Record: a Batch of one is undone as one entry like a single Operation, and the host has one path for one row and for many. Records that link to each other are deleted together, since Guarantee 15 lets a Record go when the Record holding the Link is deleted by the same Batch.
+- It takes no `TableMetadata`: a delete needs no Field, and the host applies the Batch on the Table the rows came from, as for `updateOf`.
+- An empty list does not compile. A Record listed twice throws a `ZodError` at `[i, "id"]`, where `i` is its second position; a wrong `id` or `version` throws at `[i, "id"]` or `[i, "version"]`. The path points into the list the host passed, not into the Batch.
+- The engine's refusals reach the host unchanged: `ConflictError` of reason `linked` when a Record outside the selection still links to a selected one, of reason `version` when a Record changed, and `UnknownIdError` when one is gone. Finding the Records that hold a Link is the host's, with a Query by `includes` (ADR 0017).
+
 ## Testing Decisions
 
 - A good test drives the adapter as a Host application does: real `@tanstack/table-core` v9, a table built with `constructTable` and the host's own features, with the columns and options the adapter returns, and the real engine as the server, called in process. It never asserts how the adapter is built.
@@ -123,7 +140,8 @@ GridState = { sorting: SortingState; columnFilters: ColumnFiltersState; paginati
 - **Rejections**: every rule of the grid state mapping throws a `ZodError` at its path.
 - **Revision**: a Query from columns built before a schema change is refused by the engine with a `ConflictError`.
 - **Edits**: an Operation from `updateOf` applies through `table.apply`; one built from a stale Record is refused with a `ConflictError`; an edit of an engine column or with a wrong Value throws a `ZodError`.
-- **Types**: the package's own type test proves that the columns fit `constructTable` with the host's features, that features without column filtering or row sorting are refused, that rows are `RecordOf<F>`, that `queryOf` returns a `QueryInput<F>` that `table.query` accepts, and that `updateOf` returns what `table.apply` accepts.
+- **Deletes**: a property test selects an arbitrary non-empty set of Records that no Record outside the set links to, applies `deleteOf` of them through `table.apply`, and finds them gone from `read` and `table.query` while every other Record is unchanged. Two Records linking each other are deleted by one `deleteOf` and both come back with one undo. A stale Record is refused with reason `version`, a Record linked from outside the selection with reason `linked`, each leaving the Document unchanged. A repeated Record and a wrong `id` or `version` throw a `ZodError` at their path in the list. Prior art: the edit tests.
+- **Types**: the package's own type test proves that the columns fit `constructTable` with the host's features, that features without column filtering or row sorting are refused, that rows are `RecordOf<F>`, that `queryOf` returns a `QueryInput<F>` that `table.query` accepts, that `updateOf` returns what `table.apply` accepts, and that `deleteOf` returns a Batch `table.apply` accepts with a tuple of empty results, refusing an empty list.
 - Every test runs on Turso through the engine (Guarantee 12).
 
 ## Out of Scope
@@ -132,7 +150,8 @@ GridState = { sorting: SortingState; columnFilters: ColumnFiltersState; paginati
 - Loading pages, caching, retries and transport: the Host application's.
 - `globalFilter`, until search across all Fields exists.
 - Labels of linked Records: the host reads them with a second Query filtered by `id in` (Guarantee 13).
-- Grouping, aggregation, expanding rows and row selection rules.
+- Grouping, aggregation, expanding rows and row selection rules: `deleteOf` takes Records, not selection state.
+- Finding the Records that hold a Link to a Record the host wants to delete.
 - Saving column order, sizes or visibility.
 - Turso Cloud.
 
@@ -141,3 +160,4 @@ GridState = { sorting: SortingState; columnFilters: ColumnFiltersState; paginati
 - The decisions come from the grilling of the TanStack Table integration and the agreement on test seams.
 - The browser-equals-server test refuted `sortUndefined: "last"` on TanStack Table 8.21.3, which ended the comparison when both Values were missing. Version 9 goes on to the next key instead, as a probe on 9.3.1 showed; the same test proves the order on 9 and any later version.
 - The move from v8 to v9 is [ticket 01](tanstack-table/01-tanstack-table-v9.md); it ships as 0.2.0 of all three packages.
+- `deleteOf` is [ticket 02](tanstack-table/02-delete-of.md), after Guarantee 15; it ships in the same 0.2.0.

@@ -123,7 +123,7 @@ Checked in this order; each leaves the Document unchanged:
 ## Out of Scope
 
 - Removing Links to a deleted Record from the Records that hold them (cascade): refused instead (ADR 0017); a later Guarantee may add it.
-- A `deleteOf` in the TanStack Table adapter: a later ticket of Guarantee 14.
+- A `deleteOf` in the TanStack Table adapter: [ticket 02 of Guarantee 14](tanstack-table/02-delete-of.md).
 - Deleting by a filter or a Query, rather than by id.
 - Telling a deleted id from one never created.
 - A recycle bin, or restoring a delete after its entry is pruned.
