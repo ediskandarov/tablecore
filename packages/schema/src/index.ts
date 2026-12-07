@@ -120,8 +120,8 @@ export {
 export {
   engineOperators,
   operators,
-  page,
   pageSizeLimit,
+  queryPage,
   queryResult,
   querySchemaOf,
   type Condition,

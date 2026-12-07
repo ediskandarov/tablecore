@@ -87,7 +87,7 @@ type SortSchema<F extends FieldShapes> = z.ZodObject<
   z.core.$strict
 >;
 
-export const page = z.strictObject({
+export const queryPage = z.strictObject({
   index: z.int().nonnegative(),
   size: z.int().min(1).max(pageSizeLimit),
 });
@@ -96,7 +96,7 @@ export type QuerySchema<F extends FieldShapes = FieldShapes> = z.ZodObject<
   {
     filter: z.ZodDefault<z.ZodArray<ConditionSchema<F>>>;
     sort: z.ZodDefault<z.ZodArray<SortSchema<F>>>;
-    page: typeof page;
+    page: typeof queryPage;
     expectedRevision: z.ZodOptional<z.ZodType<Revision, Revision>>;
   },
   z.core.$strict
@@ -148,7 +148,7 @@ export const querySchemaOf = <const F extends FieldShapes>(fields: F) => {
       .array(z.strictObject({ field: sortable, desc: z.boolean().optional() }))
       .superRefine(sortedOnce)
       .default([]),
-    page,
+    page: queryPage,
     expectedRevision,
   }) as QuerySchema<F>;
 };
