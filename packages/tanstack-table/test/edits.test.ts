@@ -1,12 +1,19 @@
 import { describe, expect, test } from "bun:test";
 
-import { ConflictError } from "@tablecore/engine";
+import { ConflictError, type Table, UnknownIdError } from "@tablecore/engine";
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
 import * as adapter from "../src/index.ts";
-import { updateOf } from "../src/index.ts";
-import { issuePaths, rejectionOf, untyped, untypedGrid, withTasks } from "./support.ts";
+import { deleteOf, updateOf } from "../src/index.ts";
+import {
+  issuePaths,
+  rejectionOf,
+  sequentially,
+  untyped,
+  untypedGrid,
+  withTasks,
+} from "./support.ts";
 
 const garbage = fc
   .anything({ withBigInt: true, withDate: true, withMap: true, withSet: true })
@@ -128,4 +135,156 @@ describe("a cell edit becomes an updateRecord with the Record's Version", () => 
       });
     },
   );
+});
+
+const nonEmpty = <T>(items: readonly T[]): readonly [T, ...T[]] => {
+  const [first, ...rest] = items;
+  if (first === undefined) throw new Error("a selection has a Record");
+  return [first, ...rest];
+};
+
+const createTasks = async (tasks: Table, parents: readonly (readonly number[])[]) => {
+  const ids = await sequentially(parents, async (_, index) => {
+    const { result } = await tasks.apply({ type: "createRecord", values: { title: `t${index}` } });
+    return result.recordId;
+  });
+  await sequentially(parents.entries(), async ([index, targets]) => {
+    const recordId = ids[index];
+    if (recordId === undefined || targets.length === 0) return;
+    const { version } = await tasks.read(recordId);
+    await tasks.apply({
+      type: "updateRecord",
+      recordId,
+      expectedVersion: version,
+      values: { parent: targets.flatMap((target) => ids[target] ?? []) },
+    });
+  });
+  return sequentially(ids, (id) => tasks.read(id));
+};
+
+const allRecords = async (tasks: Table) =>
+  (await tasks.query({ page: { index: 0, size: 500 } })).records;
+
+const linkedFromOutsideOnly = (
+  parents: readonly (readonly number[])[],
+  seeds: readonly number[],
+) => {
+  const selected = [...seeds];
+  let grown = true;
+  while (grown) {
+    grown = false;
+    for (const [index, targets] of parents.entries()) {
+      if (!selected.includes(index) && targets.some((target) => selected.includes(target))) {
+        selected.push(index);
+        grown = true;
+      }
+    }
+  }
+  return selected;
+};
+
+const deletionArb = fc.integer({ min: 1, max: 6 }).chain((count) =>
+  fc.record({
+    parents: fc.array(fc.uniqueArray(fc.nat({ max: count - 1 }), { maxLength: count }), {
+      minLength: count,
+      maxLength: count,
+    }),
+    seeds: fc.uniqueArray(fc.nat({ max: count - 1 }), { minLength: 1, maxLength: count }),
+  }),
+);
+
+describe("the selected Records become one Batch of deleteRecord", () => {
+  test("a selection no other Record links to is deleted with table.apply; every other Record is unchanged", async () => {
+    await fc.assert(
+      fc.asyncProperty(deletionArb, ({ parents, seeds }) =>
+        withTasks(async ({ tasks }) => {
+          const records = await createTasks(tasks, parents);
+          const chosen = linkedFromOutsideOnly(parents, seeds);
+          const selection = nonEmpty(chosen.flatMap((index) => records[index] ?? []));
+          const others = records.filter((_, index) => !chosen.includes(index));
+
+          const batch = deleteOf(selection);
+          expect(batch).toEqual<unknown>({
+            type: "batch",
+            operations: selection.map(({ id, version }) => ({
+              type: "deleteRecord",
+              recordId: id,
+              expectedVersion: version,
+            })),
+          });
+          const { result } = await tasks.apply(batch);
+          expect(result).toEqual<unknown>(selection.map(() => ({})));
+
+          for (const { id } of selection) {
+            expect(await rejectionOf(() => tasks.read(id))).toBeInstanceOf(UnknownIdError);
+          }
+          expect(await allRecords(tasks)).toEqual(others);
+          expect(await sequentially(others, ({ id }) => tasks.read(id))).toEqual(others);
+        }),
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  test("two Records that link each other are deleted by one deleteOf and come back with one undo", async () => {
+    await withTasks(async ({ doc, tasks }) => {
+      const pair = nonEmpty(await createTasks(tasks, [[1], [0]]));
+      const { seq } = await tasks.apply(deleteOf(pair));
+      expect(await allRecords(tasks)).toEqual([]);
+      await doc.apply({ type: "undo", seq });
+      expect(await allRecords(tasks)).toEqual([...pair]);
+    });
+  });
+
+  test("a stale Record is refused with reason version, a Record linked from outside the selection with reason linked; the Document is unchanged", async () => {
+    await withTasks(async ({ tasks, meta }) => {
+      const [child, parent, other] = await createTasks(tasks, [[1], [], []]);
+      if (child === undefined || parent === undefined || other === undefined) {
+        throw new Error("three Records are created");
+      }
+      await tasks.apply(updateOf(meta, other, "title", "changed"));
+      const before = await allRecords(tasks);
+
+      const stale = await rejectionOf(() => tasks.apply(deleteOf([child, other])));
+      expect(stale).toBeInstanceOf(ConflictError);
+      expect(stale).toMatchObject({ conflict: { reason: "version", recordId: other.id } });
+      expect(await allRecords(tasks)).toEqual(before);
+
+      const linked = await rejectionOf(() => tasks.apply(deleteOf([parent])));
+      expect(linked).toBeInstanceOf(ConflictError);
+      expect(linked).toMatchObject({ conflict: { reason: "linked", recordId: parent.id } });
+      expect(await allRecords(tasks)).toEqual(before);
+    });
+  });
+
+  test("a Record listed twice is a ZodError at its second position", async () => {
+    await withTasks(async ({ tasks }) => {
+      const [a, b] = await createTasks(tasks, [[], []]);
+      if (a === undefined || b === undefined) throw new Error("two Records are created");
+      const error = await rejectionOf(() => deleteOf([a, b, a]));
+      expect(error).toBeInstanceOf(ZodError);
+      expect(issuePaths(error)).toEqual([[2, "id"]]);
+    });
+  });
+
+  test.each([
+    ["id", 0],
+    ["id", -1],
+    ["id", 1.5],
+    ["id", "1"],
+    ["id", undefined],
+    ["version", 0],
+    ["version", 1.5],
+    ["version", "1"],
+    ["version", undefined],
+  ])("%s %p is a ZodError at its path in the list", async (key, value) => {
+    await withTasks(async ({ tasks }) => {
+      const [a, b] = await createTasks(tasks, [[], []]);
+      const error = await rejectionOf(() =>
+        untypedGrid(adapter).deleteOf([a, { ...b, [key]: value }]),
+      );
+      expect(error).toBeInstanceOf(ZodError);
+      expect(issuePaths(error)).toEqual([[1, key]]);
+    });
+  });
 });

@@ -6,7 +6,7 @@ TypeScript monorepo with Bun workspaces.
 
 - `packages/schema` — `@tablecore/schema`: Zod schemas, types and code shared by client and server
 - `packages/engine` — `@tablecore/engine`: SQLite, operations, queries
-- `packages/tanstack-table` — `@tablecore/tanstack-table`: pure functions between TanStack Table v9 and a Table: columns, grid state to Query, result to grid options, cell edit to Operation
+- `packages/tanstack-table` — `@tablecore/tanstack-table`: pure functions between TanStack Table v9 and a Table: columns, grid state to Query, result to grid options, cell edit to Operation, delete of selected Records to Batch
 - `GLOSSARY.md` — domain terms
 - `docs/adr/` — architecture decisions
 - `docs/specs/` — guarantees (one spec each) and their tickets
