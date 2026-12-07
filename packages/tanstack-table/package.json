@@ -1,6 +1,6 @@
 {
   "name": "@tablecore/tanstack-table",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Pure functions between TanStack Table v8 and a tablecore Table.",
   "keywords": [
     "data-grid",
