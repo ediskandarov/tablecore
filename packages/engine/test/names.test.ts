@@ -8,6 +8,7 @@ import { ZodError } from "zod";
 import {
   nameTail,
   notesTable,
+  sequentially,
   textWithLoneSurrogate,
   untyped,
   validName,
@@ -80,9 +81,9 @@ const invalidLabel = fc.oneof(
 
 const field = (name: string, label: string) => ({ name, label, fieldType: "text" as const });
 
-const issuePaths = (attempt: () => unknown) => {
+const issuePaths = async (attempt: () => Promise<unknown>) => {
   try {
-    attempt();
+    await attempt();
   } catch (error) {
     if (error instanceof ZodError) {
       const paths = error.issues.map(({ path }) => [JSON.stringify(path), path] as const);
@@ -94,14 +95,14 @@ const issuePaths = (attempt: () => unknown) => {
 };
 
 describe("Names and Labels", () => {
-  test("valid Names and Labels round-trip through schema() exactly", () => {
-    fc.assert(
-      fc.property(
+  test("valid Names and Labels round-trip through schema() exactly", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         validName,
         validLabel,
         fc.uniqueArray(fc.tuple(validName, validLabel), { selector: ([name]) => name }),
-        (name, label, fields) => {
-          const doc = openDocument(":memory:");
+        async (name, label, fields) => {
+          const doc = await openDocument(":memory:");
           try {
             const op = {
               type: "createTable",
@@ -109,9 +110,9 @@ describe("Names and Labels", () => {
               label,
               fields: fields.map(([n, l]) => field(n, l)),
             } satisfies CreateTableInput;
-            const { result } = doc.apply(op);
+            const { result } = await doc.apply(op);
 
-            const { tables } = doc.schema();
+            const { tables } = await doc.schema();
 
             expect(tables.map(({ id, name, label }) => ({ id, name, label }))).toEqual<unknown>([
               { id: result.tableId, name, label },
@@ -124,30 +125,30 @@ describe("Names and Labels", () => {
                 fields.map(({ name, label, fieldType }) => ({ name, label, fieldType })),
               ),
             ).toEqual<unknown>(op.fields);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
     );
   });
 
-  test("an invalid Name or Label is rejected naming its path, and the Document is unchanged", () => {
+  test("an invalid Name or Label is rejected naming its path, and the Document is unchanged", async () => {
     const positions = fc.constantFrom(
       { path: ["name"], invalid: invalidName },
       { path: ["label"], invalid: invalidLabel },
       { path: ["fields", 1, "name"], invalid: invalidName },
       { path: ["fields", 1, "label"], invalid: invalidLabel },
     );
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         positions.chain(({ path, invalid }) => fc.tuple(fc.constant(path), invalid)),
-        ([path, bad]) => {
-          const doc = openDocument(":memory:");
+        async ([path, bad]) => {
+          const doc = await openDocument(":memory:");
           try {
-            doc.apply(notesTable);
-            const before = doc.schema();
+            await doc.apply(notesTable);
+            const before = await doc.schema();
             const op = {
               type: "createTable",
               name: "other",
@@ -163,64 +164,65 @@ describe("Names and Labels", () => {
                     fields: op.fields.map((f, i) => (i === index ? { ...f, [fieldKey]: bad } : f)),
                   };
 
-            expect(issuePaths(() => untyped(doc).apply(attempt))).toEqual([[...path]]);
-            expect(doc.schema()).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await issuePaths(() => untyped(doc).apply(attempt))).toEqual([[...path]]);
+            expect(await doc.schema()).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
     );
   });
 
-  test("a Name already used by another Table is rejected, and the Document is unchanged", () => {
-    fc.assert(
-      fc.property(
+  test("a Name already used by another Table is rejected, and the Document is unchanged", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 1, maxLength: 5 }),
         fc.nat(),
         validLabel,
-        (names, pick, label) => {
-          const doc = openDocument(":memory:");
+        async (names, pick, label) => {
+          const doc = await openDocument(":memory:");
           try {
-            for (const name of names) doc.apply({ type: "createTable", name, label, fields: [] });
-            const before = doc.schema();
+            for (const name of names)
+              await doc.apply({ type: "createTable", name, label, fields: [] });
+            const before = await doc.schema();
             const taken = names[pick % names.length];
             if (taken === undefined) throw new Error("names is never empty");
 
             expect(
-              issuePaths(() =>
+              await issuePaths(() =>
                 doc.apply({ type: "createTable", name: taken, label: "Again", fields: [] }),
               ),
             ).toEqual([["name"]]);
-            expect(doc.schema()).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.schema()).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
     );
   });
 
-  test("a Field Name repeated within one createTable is rejected at the repeat", () => {
-    fc.assert(
-      fc.property(
+  test("a Field Name repeated within one createTable is rejected at the repeat", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 1, maxLength: 8 }),
         fc.nat(),
         fc.nat(),
-        (names, from, to) => {
-          const doc = openDocument(":memory:");
+        async (names, from, to) => {
+          const doc = await openDocument(":memory:");
           try {
-            doc.apply(notesTable);
-            const before = doc.schema();
+            await doc.apply(notesTable);
+            const before = await doc.schema();
             const at = to % (names.length + 1);
             const repeated = names[from % names.length] ?? "";
             const fieldNames = names.toSpliced(at, 0, repeated);
             const repeatAt = fieldNames.indexOf(repeated, fieldNames.indexOf(repeated) + 1);
 
             expect(
-              issuePaths(() =>
+              await issuePaths(() =>
                 doc.apply({
                   type: "createTable",
                   name: "other",
@@ -229,31 +231,36 @@ describe("Names and Labels", () => {
                 }),
               ),
             ).toEqual([["fields", repeatAt, "name"]]);
-            expect(doc.schema()).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.schema()).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
     );
   });
 
-  test("Labels need not be unique, and Tables may share Field Names", () => {
-    fc.assert(
-      fc.property(
+  test("Labels need not be unique, and Tables may share Field Names", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 2, maxLength: 5 }),
         validLabel,
         validName,
-        (names, label, fieldName) => {
-          const doc = openDocument(":memory:");
+        async (names, label, fieldName) => {
+          const doc = await openDocument(":memory:");
           try {
             for (const name of names) {
-              doc.apply({ type: "createTable", name, label, fields: [field(fieldName, label)] });
+              await doc.apply({
+                type: "createTable",
+                name,
+                label,
+                fields: [field(fieldName, label)],
+              });
             }
 
             expect(
-              doc.schema().tables.map((table) => ({
+              (await doc.schema()).tables.map((table) => ({
                 name: table.name,
                 label: table.label,
                 fields: table.fields.map((f) => [f.name, f.label]),
@@ -261,23 +268,23 @@ describe("Names and Labels", () => {
             ).toEqual<unknown>(
               names.map((name) => ({ name, label, fields: [[fieldName, label]] })),
             );
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
     );
   });
 
-  test("addField accepts every valid Name and Label and schema() lists them exactly", () => {
-    fc.assert(
-      fc.property(validName, validLabel, (name, label) => {
-        withNotes((_, doc) => {
-          const notes = doc.schema().tables[0];
+  test("addField accepts every valid Name and Label and schema() lists them exactly", async () => {
+    await fc.assert(
+      fc.asyncProperty(validName, validLabel, async (name, label) => {
+        await withNotes(async (_, doc) => {
+          const notes = (await doc.schema()).tables[0];
           if (notes === undefined) throw new Error("the notes Table is described");
 
-          const { result } = doc.apply({
+          const { result } = await doc.apply({
             type: "addField",
             tableId: notes.id,
             name,
@@ -285,29 +292,29 @@ describe("Names and Labels", () => {
             fieldType: "text",
           });
 
-          expect(doc.schema().tables[0]?.fields.at(-1)).toEqual<unknown>({
+          expect((await doc.schema()).tables[0]?.fields.at(-1)).toEqual<unknown>({
             id: result.fieldId,
             name,
             label,
             fieldType: "text",
           });
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 
-  test("addField rejects an invalid Name or Label naming its path, and the Document is unchanged", () => {
+  test("addField rejects an invalid Name or Label naming its path, and the Document is unchanged", async () => {
     const positions = fc.constantFrom(
       { key: "name", invalid: invalidName },
       { key: "label", invalid: invalidLabel },
     );
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         positions.chain(({ key, invalid }) => fc.tuple(fc.constant(key), invalid)),
-        ([key, bad]) => {
-          withNotes((_, doc) => {
-            const before = doc.schema();
+        async ([key, bad]) => {
+          await withNotes(async (_, doc) => {
+            const before = await doc.schema();
             const op = {
               type: "addField",
               tableId: before.tables[0]?.id,
@@ -316,31 +323,33 @@ describe("Names and Labels", () => {
               fieldType: "date",
             };
 
-            expect(issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([[key]]);
-            expect(doc.schema()).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([
+              [key],
+            ]);
+            expect(await doc.schema()).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           });
         },
       ),
     );
   });
 
-  test("addField rejects a Name used by another Field of the Table, not of another Table", () => {
-    fc.assert(
-      fc.property(
+  test("addField rejects a Name used by another Field of the Table, not of another Table", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 1, maxLength: 5 }),
         fc.nat(),
-        (names, pick) => {
-          const doc = openDocument(":memory:");
+        async (names, pick) => {
+          const doc = await openDocument(":memory:");
           try {
             const fields = names.map((name) => field(name, "Same"));
-            const { result: mine } = doc.apply({
+            const { result: mine } = await doc.apply({
               type: "createTable",
               name: "a",
               label: "A",
               fields,
             });
-            const { result: other } = doc.apply({
+            const { result: other } = await doc.apply({
               type: "createTable",
               name: "b",
               label: "B",
@@ -348,7 +357,7 @@ describe("Names and Labels", () => {
             });
             const taken = names[pick % names.length];
             if (taken === undefined) throw new Error("names is never empty");
-            const before = doc.schema();
+            const before = await doc.schema();
             const op = {
               type: "addField",
               name: taken,
@@ -356,195 +365,205 @@ describe("Names and Labels", () => {
               fieldType: "text",
             } as const;
 
-            expect(issuePaths(() => doc.apply({ ...op, tableId: mine.tableId }))).toEqual([
+            expect(await issuePaths(() => doc.apply({ ...op, tableId: mine.tableId }))).toEqual([
               ["name"],
             ]);
-            expect(doc.schema()).toEqual(before);
+            expect(await doc.schema()).toEqual(before);
 
-            doc.apply({ ...op, tableId: other.tableId });
+            await doc.apply({ ...op, tableId: other.tableId });
 
-            expect(doc.schema().tables[1]?.fields.map(({ name }) => name)).toEqual<unknown>([
-              taken,
-            ]);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect((await doc.schema()).tables[1]?.fields.map(({ name }) => name)).toEqual<unknown>(
+              [taken],
+            );
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),
     );
   });
 
-  test("renameTable needs a name or a label, and the Document is unchanged", () => {
-    withNotes((_, doc) => {
-      const before = doc.schema();
+  test("renameTable needs a name or a label, and the Document is unchanged", async () => {
+    await withNotes(async (_, doc) => {
+      const before = await doc.schema();
       const tableId = before.tables[0]?.id;
 
-      expect(issuePaths(() => untyped(doc).apply({ type: "renameTable", tableId }))).toEqual([[]]);
-      expect(doc.schema()).toEqual(before);
+      expect(await issuePaths(() => untyped(doc).apply({ type: "renameTable", tableId }))).toEqual([
+        [],
+      ]);
+      expect(await doc.schema()).toEqual(before);
     });
   });
 
-  test("renameTable accepts every valid Name and Label and schema() lists them exactly", () => {
-    fc.assert(
-      fc.property(fc.option(validName), fc.option(validLabel), (name, label) => {
+  test("renameTable accepts every valid Name and Label and schema() lists them exactly", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.option(validName), fc.option(validLabel), async (name, label) => {
         fc.pre(name !== null || label !== null);
-        withNotes((_, doc) => {
-          const [notes] = doc.schema().tables;
+        await withNotes(async (_, doc) => {
+          const [notes] = (await doc.schema()).tables;
           if (notes === undefined) throw new Error("the notes Table is described");
 
-          doc.apply({
+          await doc.apply({
             type: "renameTable",
             tableId: notes.id,
             ...(name === null ? {} : { name }),
             ...(label === null ? {} : { label }),
           });
 
-          expect(doc.schema().tables).toEqual<unknown>([
+          expect((await doc.schema()).tables).toEqual<unknown>([
             { ...notes, name: name ?? notes.name, label: label ?? notes.label },
           ]);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 
-  test("renameTable rejects an invalid Name or Label naming its path, and the Document is unchanged", () => {
+  test("renameTable rejects an invalid Name or Label naming its path, and the Document is unchanged", async () => {
     const present = (value: unknown) => value !== undefined;
     const positions = fc.constantFrom(
       { key: "name", invalid: invalidName.filter(present) },
       { key: "label", invalid: invalidLabel.filter(present) },
     );
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         positions.chain(({ key, invalid }) => fc.tuple(fc.constant(key), invalid)),
-        ([key, bad]) => {
-          withNotes((_, doc) => {
-            const before = doc.schema();
+        async ([key, bad]) => {
+          await withNotes(async (_, doc) => {
+            const before = await doc.schema();
             const op = { type: "renameTable", tableId: before.tables[0]?.id };
 
-            expect(issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([[key]]);
-            expect(doc.schema()).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([
+              [key],
+            ]);
+            expect(await doc.schema()).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           });
         },
       ),
     );
   });
 
-  test("renameTable rejects a Name used by another Table and accepts its own", () => {
-    fc.assert(
-      fc.property(fc.uniqueArray(validName, { minLength: 2, maxLength: 4 }), (names) => {
-        const doc = openDocument(":memory:");
+  test("renameTable rejects a Name used by another Table and accepts its own", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.uniqueArray(validName, { minLength: 2, maxLength: 4 }), async (names) => {
+        const doc = await openDocument(":memory:");
         try {
-          const ids = names.map(
-            (name) =>
-              doc.apply({ type: "createTable", name, label: "Same", fields: [] }).result.tableId,
+          const ids = await sequentially(
+            names,
+            async (name) =>
+              (await doc.apply({ type: "createTable", name, label: "Same", fields: [] })).result
+                .tableId,
           );
           const [first, second] = ids;
           const [own, taken] = names;
           if (first === undefined || second === undefined) throw new Error("two Tables exist");
           if (own === undefined || taken === undefined) throw new Error("two Names exist");
-          const before = doc.schema();
+          const before = await doc.schema();
 
           expect(
-            issuePaths(() => doc.apply({ type: "renameTable", tableId: first, name: taken })),
+            await issuePaths(() => doc.apply({ type: "renameTable", tableId: first, name: taken })),
           ).toEqual([["name"]]);
-          expect(doc.schema()).toEqual(before);
+          expect(await doc.schema()).toEqual(before);
 
-          doc.apply({ type: "renameTable", tableId: first, name: own, label: "Own" });
+          await doc.apply({ type: "renameTable", tableId: first, name: own, label: "Own" });
 
-          expect(doc.schema().tables[0]).toEqual<unknown>({
+          expect((await doc.schema()).tables[0]).toEqual<unknown>({
             id: first,
             name: own,
             label: "Own",
             fields: [],
           });
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         } finally {
-          doc.close();
+          await doc.close();
         }
       }),
     );
   });
 
-  test("renameField needs a name or a label, and the Document is unchanged", () => {
-    withNotes((_, doc) => {
-      const before = doc.schema();
+  test("renameField needs a name or a label, and the Document is unchanged", async () => {
+    await withNotes(async (_, doc) => {
+      const before = await doc.schema();
       const fieldId = before.tables[0]?.fields[0]?.id;
 
-      expect(issuePaths(() => untyped(doc).apply({ type: "renameField", fieldId }))).toEqual([[]]);
-      expect(doc.schema()).toEqual(before);
+      expect(await issuePaths(() => untyped(doc).apply({ type: "renameField", fieldId }))).toEqual([
+        [],
+      ]);
+      expect(await doc.schema()).toEqual(before);
     });
   });
 
-  test("renameField accepts every valid Name and Label and schema() lists them exactly", () => {
-    fc.assert(
-      fc.property(fc.option(validName), fc.option(validLabel), (name, label) => {
+  test("renameField accepts every valid Name and Label and schema() lists them exactly", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.option(validName), fc.option(validLabel), async (name, label) => {
         fc.pre((name !== null || label !== null) && name !== "body");
-        withNotes((_, doc) => {
-          const [notes] = doc.schema().tables;
+        await withNotes(async (_, doc) => {
+          const [notes] = (await doc.schema()).tables;
           const [title, ...others] = notes?.fields ?? [];
           if (notes === undefined || title === undefined) {
             throw new Error("the notes Table and its title Field are described");
           }
 
-          doc.apply({
+          await doc.apply({
             type: "renameField",
             fieldId: title.id,
             ...(name === null ? {} : { name }),
             ...(label === null ? {} : { label }),
           });
 
-          expect(doc.schema().tables[0]?.fields).toEqual<unknown>([
+          expect((await doc.schema()).tables[0]?.fields).toEqual<unknown>([
             { ...title, name: name ?? title.name, label: label ?? title.label },
             ...others,
           ]);
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 
-  test("renameField rejects an invalid Name or Label naming its path, and the Document is unchanged", () => {
+  test("renameField rejects an invalid Name or Label naming its path, and the Document is unchanged", async () => {
     const present = (value: unknown) => value !== undefined;
     const positions = fc.constantFrom(
       { key: "name", invalid: invalidName.filter(present) },
       { key: "label", invalid: invalidLabel.filter(present) },
     );
-    fc.assert(
-      fc.property(
+    await fc.assert(
+      fc.asyncProperty(
         positions.chain(({ key, invalid }) => fc.tuple(fc.constant(key), invalid)),
-        ([key, bad]) => {
-          withNotes((_, doc) => {
-            const before = doc.schema();
+        async ([key, bad]) => {
+          await withNotes(async (_, doc) => {
+            const before = await doc.schema();
             const op = { type: "renameField", fieldId: before.tables[0]?.fields[0]?.id };
 
-            expect(issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([[key]]);
-            expect(doc.schema()).toEqual(before);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await issuePaths(() => untyped(doc).apply({ ...op, [key]: bad }))).toEqual([
+              [key],
+            ]);
+            expect(await doc.schema()).toEqual(before);
+            expect(await doc.checkInvariants()).toEqual([]);
           });
         },
       ),
     );
   });
 
-  test("renameField rejects a Name used by another Field of the Table, not of another Table, and accepts its own", () => {
-    fc.assert(
-      fc.property(
+  test("renameField rejects a Name used by another Field of the Table, not of another Table, and accepts its own", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 2, maxLength: 5 }),
         fc.nat(),
-        (names, pick) => {
-          const doc = openDocument(":memory:");
+        async (names, pick) => {
+          const doc = await openDocument(":memory:");
           try {
             const fields = names.map((name) => field(name, "Same"));
-            const { result: mine } = doc.apply({
+            const { result: mine } = await doc.apply({
               type: "createTable",
               name: "a",
               label: "A",
               fields,
             });
-            const { result: other } = doc.apply({
+            const { result: other } = await doc.apply({
               type: "createTable",
               name: "b",
               label: "B",
@@ -556,26 +575,28 @@ describe("Names and Labels", () => {
             const [foreign] = other.fieldIds;
             if (renamed === undefined || foreign === undefined) throw new Error("Fields exist");
             if (own === undefined || taken === undefined) throw new Error("two Names exist");
-            const before = doc.schema();
+            const before = await doc.schema();
 
             expect(
-              issuePaths(() => doc.apply({ type: "renameField", fieldId: renamed, name: taken })),
+              await issuePaths(() =>
+                doc.apply({ type: "renameField", fieldId: renamed, name: taken }),
+              ),
             ).toEqual([["name"]]);
-            expect(doc.schema()).toEqual(before);
+            expect(await doc.schema()).toEqual(before);
 
-            doc.apply({ type: "renameField", fieldId: renamed, name: own, label: "Own" });
-            doc.apply({ type: "renameField", fieldId: foreign, name: taken });
+            await doc.apply({ type: "renameField", fieldId: renamed, name: own, label: "Own" });
+            await doc.apply({ type: "renameField", fieldId: foreign, name: taken });
 
-            expect(doc.schema().tables.map(({ fields }) => fields)).toEqual<unknown>([
+            expect((await doc.schema()).tables.map(({ fields }) => fields)).toEqual<unknown>([
               [
                 { id: renamed, name: own, label: "Own", fieldType: "text" },
                 ...rest.map((id, i) => ({ id, name: others[i], label: "Same", fieldType: "text" })),
               ],
               [{ id: foreign, name: taken, label: "X", fieldType: "text" }],
             ]);
-            expect(doc.checkInvariants()).toEqual([]);
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
-            doc.close();
+            await doc.close();
           }
         },
       ),

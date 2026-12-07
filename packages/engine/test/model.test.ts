@@ -31,7 +31,7 @@ import {
 import fc from "fast-check";
 import { z, ZodError } from "zod";
 
-import { rejectionOf, untyped, withTempFile } from "./support.ts";
+import { rejectionOf, sequentially, untyped, withTempFile } from "./support.ts";
 
 type Value = string | number | boolean | RecordId[];
 type Values = [FieldId, Value | null][];
@@ -123,7 +123,7 @@ type Commit = (result: unknown, next: Next) => Effect;
 type Outcome = Rejection | { by: "none"; placeholder: Placeholder; commit: Commit };
 type Plan = { op: unknown; outcome: Outcome };
 type Step<M> = { plan(model: M, targets: M): Plan; toString(): string };
-type Target = { apply(op: unknown, options?: unknown): unknown };
+type Target = { apply(op: unknown, options?: unknown): Promise<unknown> };
 type Options = { expectedRevision: number } | undefined;
 
 type Tagged = { value: string; valid: boolean };
@@ -230,25 +230,27 @@ type Applied =
 
 type Journaled = (NonNullable<Applied> & { schema: boolean; viaDocument: boolean }) | undefined;
 
-const applyOne = (target: Target, { op, outcome }: Plan, options: Options, next: Next): Applied => {
+const applyOne = async (
+  target: Target,
+  { op, outcome }: Plan,
+  options: Options,
+  next: Next,
+): Promise<Applied> => {
   if (outcome.by === "none") {
-    const { seq, revision, result } = appliedOf(target.apply(op, options));
+    const { seq, revision, result } = appliedOf(await target.apply(op, options));
     return { seq, revision, effects: [outcome.commit(result, next)] };
   }
-  expectRejection(
-    rejectionOf(() => target.apply(op, options)),
-    outcome,
-  );
+  expectRejection(await rejectionOf(() => target.apply(op, options)), outcome);
   return undefined;
 };
 
-const applyBatch = <M>(
+const applyBatch = async <M>(
   target: Target,
   model: M,
   steps: Step<M>[],
   options: Options,
   next: Next,
-): Applied => {
+): Promise<Applied> => {
   const targets = structuredClone(model);
   const predicted = structuredClone(model);
   const plans: Plan[] = [];
@@ -265,14 +267,13 @@ const applyBatch = <M>(
   const op = batchOf(plans.map(({ op }) => op));
   const failure = plans[failed]?.outcome;
   if (failure !== undefined && failure.by !== "none") {
-    expectRejection(
-      rejectionOf(() => target.apply(op, options)),
-      failure,
-      ["operations", failed],
-    );
+    expectRejection(await rejectionOf(() => target.apply(op, options)), failure, [
+      "operations",
+      failed,
+    ]);
     return undefined;
   }
-  const applied = appliedOf(target.apply(op, options));
+  const applied = appliedOf(await target.apply(op, options));
   const results = z.array(z.unknown()).parse(applied.result);
   const effects = steps.flatMap((step, index) => {
     const plan = step.plan(model, targets);
@@ -889,7 +890,13 @@ class UpdateRecord implements Step<Scope> {
 
 type Mode = {
   name: "apply" | "batch";
-  run<M>(target: Target, model: M, steps: Step<M>[], options: Options, next: Next): Applied;
+  run<M>(
+    target: Target,
+    model: M,
+    steps: Step<M>[],
+    options: Options,
+    next: Next,
+  ): Promise<Applied>;
   requests(ops: unknown[]): unknown[];
 };
 
@@ -904,10 +911,10 @@ const oneByOne: Mode = {
 
 const asBatch: Mode = { name: "batch", run: applyBatch, requests: (ops) => [batchOf(ops)] };
 
-const handleOf = (real: Real, id: TableId) => {
+const handleOf = async (real: Real, id: TableId) => {
   const known = real.handles.get(id);
   if (known !== undefined) return known;
-  const handle = real.doc.table(id);
+  const handle = await real.doc.table(id);
   real.handles.set(id, handle);
   return handle;
 };
@@ -920,31 +927,31 @@ const storedValueOf = (record: RecordModel, field: FieldModel) => {
 
 const metadataOf = ({ id, name, label, fields }: TableModel) => ({ id, name, label, fields });
 
-const expectStaleWriteRefused = (handle: Table, { id, version }: RecordModel) => {
+const expectStaleWriteRefused = async (handle: Table, { id, version }: RecordModel) => {
   const expectedVersion = version > 1 ? version - 1 : version + 1;
   expectRejection(
-    rejectionOf(() =>
+    await rejectionOf(() =>
       untyped(handle).apply({ type: "updateRecord", recordId: id, expectedVersion, values: {} }),
     ),
     { by: "version", recordId: id, version },
   );
 };
 
-const expectConformance = (model: Model, real: Real) => {
-  const schema = real.doc.schema();
+const expectConformance = async (model: Model, real: Real) => {
+  const schema = await real.doc.schema();
   expect(schema).toEqual<unknown>({
     revision: model.revision,
     tables: model.tables.map(metadataOf),
   });
-  expect(real.doc.checkInvariants()).toEqual([]);
+  expect(await real.doc.checkInvariants()).toEqual([]);
   for (const table of model.tables) {
-    const handle = handleOf(real, table.id);
-    const engine = handle.recordSchema();
+    const handle = await handleOf(real, table.id);
+    const engine = await handle.recordSchema();
     const client = recordSchemaOf(schema.tables.find(({ id }) => id === table.id)?.fields ?? []);
     const latest = table.records.toSorted((a, b) => b.version - a.version)[0];
-    if (latest !== undefined) expectStaleWriteRefused(handle, latest);
+    if (latest !== undefined) await expectStaleWriteRefused(handle, latest);
     for (const record of table.records) {
-      const read = handle.read(record.id);
+      const read = await handle.read(record.id);
       expect(read).toEqual<unknown>({
         id: record.id,
         version: record.version,
@@ -960,19 +967,24 @@ const expectConformance = (model: Model, real: Real) => {
   }
 };
 
-const readKnown = (doc: Document, key: string) => {
+const readKnown = async (doc: Document, key: string) => {
   const [table, record] = key.split(":").map(Number);
   try {
-    return doc.table(tableId.parse(table)).read(recordId.parse(record));
+    return await (await doc.table(tableId.parse(table))).read(recordId.parse(record));
   } catch (error) {
     if (error instanceof UnknownIdError) return "unknown";
     throw error;
   }
 };
 
-const snapshotOf = (real: Real): Snapshot => ({
-  schema: real.doc.schema(),
-  records: Object.fromEntries([...real.known].map((key) => [key, readKnown(real.doc, key)])),
+const snapshotOf = async (real: Real): Promise<Snapshot> => ({
+  schema: await real.doc.schema(),
+  records: Object.fromEntries(
+    await sequentially(real.known, async (key): Promise<[string, unknown]> => [
+      key,
+      await readKnown(real.doc, key),
+    ]),
+  ),
 });
 
 const uniqueTouches = (all: Touch[]) =>
@@ -1004,7 +1016,7 @@ const staleRevisions = (revision: number) => [
   ...(revision > 0 ? [revision - 1] : []),
 ];
 
-const expectStaleRevisionRefused = (model: Model, real: Real) => {
+const expectStaleRevisionRefused = async (model: Model, real: Real) => {
   const refused: Rejection = { by: "revision", revision: model.revision };
   for (const expectedRevision of staleRevisions(model.revision)) {
     const options = { expectedRevision };
@@ -1023,32 +1035,32 @@ const expectStaleRevisionRefused = (model: Model, real: Real) => {
         (handle) => () => untyped(handle).apply({ type: "createRecord", values: {} }, options),
       ),
     ];
-    for (const write of writes) expectRejection(rejectionOf(write), refused);
+    for (const write of writes) expectRejection(await rejectionOf(write), refused);
   }
-  expect(snapshotOf(real)).toEqual(real.current);
+  expect(await snapshotOf(real)).toEqual(real.current);
 };
 
-abstract class Command implements fc.Command<Model, Real> {
+abstract class Command implements fc.AsyncCommand<Model, Real> {
   constructor(readonly expectsRevision: boolean) {}
 
   check(_: Readonly<Model>) {
     return true;
   }
 
-  run(model: Model, real: Real) {
+  async run(model: Model, real: Real) {
     const options = this.expectsRevision ? { expectedRevision: model.revision } : undefined;
-    const applied = this.act(model, real, options);
+    const applied = await this.act(model, real, options);
     journal(model, applied);
     if (applied !== undefined) real.before.set(applied.seq, real.current);
-    expectConformance(model, real);
+    await expectConformance(model, real);
     for (const table of [...model.tables, ...model.deletedTables]) {
       for (const record of table.records) real.known.add(`${table.id}:${record.id}`);
     }
-    real.current = snapshotOf(real);
-    expectStaleRevisionRefused(model, real);
+    real.current = await snapshotOf(real);
+    await expectStaleRevisionRefused(model, real);
   }
 
-  protected abstract act(model: Model, real: Real, options: Options): Journaled;
+  protected abstract act(model: Model, real: Real, options: Options): Promise<Journaled>;
 
   protected expecting() {
     return this.expectsRevision ? ", expectedRevision" : "";
@@ -1066,8 +1078,14 @@ class SchemaOperations extends Command {
     super(expectsRevision);
   }
 
-  protected act(model: Model, real: Real, options: Options): Journaled {
-    const applied = this.mode.run(untyped(real.doc), model, this.steps, options, nextOf(model));
+  protected async act(model: Model, real: Real, options: Options): Promise<Journaled> {
+    const applied = await this.mode.run(
+      untyped(real.doc),
+      model,
+      this.steps,
+      options,
+      nextOf(model),
+    );
     return applied && { ...applied, schema: true, viaDocument: true };
   }
 
@@ -1086,17 +1104,17 @@ class RecordOperations extends Command {
     super(expectsRevision);
   }
 
-  protected act(model: Model, real: Real, options: Options): Journaled {
+  protected async act(model: Model, real: Real, options: Options): Promise<Journaled> {
     const table = pick(model.tables, this.target);
     if (table !== undefined) {
-      const handle = untyped(handleOf(real, table.id));
+      const handle = untyped(await handleOf(real, table.id));
       const scope: Scope = { tables: model.tables, table };
-      const applied = this.mode.run(handle, scope, this.steps, options, nextOf(model));
+      const applied = await this.mode.run(handle, scope, this.steps, options, nextOf(model));
       return applied && { ...applied, schema: false, viaDocument: false };
     }
     const stale = [...real.handles].find(([id]) => !model.tables.some((table) => table.id === id));
     if (stale === undefined) {
-      expect(() => real.doc.table(unknownTableId(model))).toThrow(UnknownIdError);
+      await expect(real.doc.table(unknownTableId(model))).rejects.toThrow(UnknownIdError);
       return undefined;
     }
     const [id, handle] = stale;
@@ -1111,10 +1129,7 @@ class RecordOperations extends Command {
     const scope: Scope = { tables: [], table: deleted };
     const ops = this.steps.map((step) => step.plan(scope, scope).op);
     for (const op of this.mode.requests(ops)) {
-      expectRejection(
-        rejectionOf(() => untyped(handle).apply(op, options)),
-        unknown,
-      );
+      expectRejection(await rejectionOf(() => untyped(handle).apply(op, options)), unknown);
     }
     return undefined;
   }
@@ -1129,9 +1144,9 @@ class Reopen extends Command {
     super(false);
   }
 
-  protected act(_: Model, real: Real) {
-    real.doc.close();
-    real.doc = openDocument(real.path, { clock: () => real.clock.reading });
+  protected async act(_: Model, real: Real) {
+    await real.doc.close();
+    real.doc = await openDocument(real.path, { clock: () => real.clock.reading });
     real.handles.clear();
     return undefined;
   }
@@ -1149,7 +1164,7 @@ class Tick extends Command {
   protected act(model: Model, real: Real) {
     model.clock += this.by;
     real.clock.reading = model.clock;
-    return undefined;
+    return Promise.resolve(undefined);
   }
 
   toString() {
@@ -1596,23 +1611,20 @@ class Undo extends Command {
     return this.target === null && !this.latest ? true : model.journal.length > 0;
   }
 
-  protected act(model: Model, real: Real, options: Options): Journaled {
+  protected async act(model: Model, real: Real, options: Options): Promise<Journaled> {
     const entries = model.journal.toReversed();
     const entry = this.latest ? entries[0] : pick(entries, this.target);
     const target = entry?.seq ?? model.pruned.seqs.at(-1) ?? model.nextSeq;
     const op = { type: "undo", seq: target };
     const planned = planUndo(model, target);
     if ("by" in planned) {
-      expectRejection(
-        rejectionOf(() => untyped(real.doc).apply(op, options)),
-        planned,
-      );
+      expectRejection(await rejectionOf(() => untyped(real.doc).apply(op, options)), planned);
       return undefined;
     }
-    const applied = appliedOf(untyped(real.doc).apply(op, options));
+    const applied = appliedOf(await untyped(real.doc).apply(op, options));
     expect(applied.result).toEqual({});
     Object.assign(model, planned.next);
-    if (this.latest) this.expectBefore(real, target);
+    if (this.latest) await this.expectBefore(real, target);
     return {
       seq: applied.seq,
       revision: applied.revision,
@@ -1623,10 +1635,10 @@ class Undo extends Command {
     };
   }
 
-  private expectBefore(real: Real, target: number) {
+  private async expectBefore(real: Real, target: number) {
     const before = real.before.get(target);
     if (before === undefined) throw new Error(`no snapshot before ${target}`);
-    const now = snapshotOf(real);
+    const now = await snapshotOf(real);
     expect(now).toEqual({
       schema: { ...before.schema, revision: now.schema.revision },
       records: {
@@ -1647,8 +1659,8 @@ class Prune extends Command {
     super(false);
   }
 
-  protected act(model: Model, real: Real) {
-    real.doc.prune({ keepLast: this.keepLast });
+  protected async act(model: Model, real: Real) {
+    await real.doc.prune({ keepLast: this.keepLast });
     const dropped = model.journal.length - Math.min(this.keepLast, model.journal.length);
     model.pruned.seqs.push(...model.journal.splice(0, dropped).map(({ seq }) => seq));
     const kept = new Set(model.journal.map(({ seq }) => seq));
@@ -1951,13 +1963,13 @@ const runs = deep ? { start: 100, linkStart: 50 } : { start: 25, linkStart: 10 }
 
 const modelRun = (start: Command[], arbs: fc.Arbitrary<Command>[], numRuns: number) =>
   fc.assert(
-    fc.property(fc.commands(arbs, { maxCommands: 30, size: "medium" }), (commands) =>
-      withTempFile((path) => {
+    fc.asyncProperty(fc.commands(arbs, { maxCommands: 30, size: "medium" }), (commands) =>
+      withTempFile(async (path) => {
         const clock = { reading: startReading };
         const real: Real = {
           path,
           clock,
-          doc: openDocument(path, { clock: () => clock.reading }),
+          doc: await openDocument(path, { clock: () => clock.reading }),
           handles: new Map(),
           known: new Set(),
           before: new Map(),
@@ -1974,9 +1986,9 @@ const modelRun = (start: Command[], arbs: fc.Arbitrary<Command>[], numRuns: numb
           pruned: { seqs: [], tableIds: [], fieldIds: [] },
         };
         try {
-          fc.modelRun(() => ({ model, real }), [...start, ...commands]);
+          await fc.asyncModelRun(() => ({ model, real }), [...start, ...commands]);
         } finally {
-          real.doc.close();
+          await real.doc.close();
         }
       }),
     ),

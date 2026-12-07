@@ -29,8 +29,8 @@ const journal = quote(journalName);
 
 const document = quote("_document");
 
-export const createJournal = (db: Sqlite) => {
-  db.run(
+export const createJournal = async (db: Sqlite) => {
+  await db.run(
     sql`CREATE TABLE IF NOT EXISTS ${journal} (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       undoes INTEGER,
@@ -40,29 +40,31 @@ export const createJournal = (db: Sqlite) => {
       touches TEXT NOT NULL DEFAULT '[]'
     )`,
   );
-  db.run(sql`CREATE TABLE IF NOT EXISTS ${document} (revision INTEGER NOT NULL, at TEXT NOT NULL)`);
-  db.run(
+  await db.run(
+    sql`CREATE TABLE IF NOT EXISTS ${document} (revision INTEGER NOT NULL, at TEXT NOT NULL)`,
+  );
+  await db.run(
     sql`INSERT INTO ${document} (revision, at) SELECT 0, ? WHERE NOT EXISTS (SELECT 1 FROM ${document})`,
     [earliestTimestamp],
   );
 };
 
-export const currentRevision = (db: Sqlite): Revision => {
-  const [row] = db.all(sql`SELECT revision FROM ${document}`);
+export const currentRevision = async (db: Sqlite): Promise<Revision> => {
+  const [row] = await db.all(sql`SELECT revision FROM ${document}`);
   return revision.parse(row?.["revision"]);
 };
 
-export const lastTime = (db: Sqlite): Timestamp => {
-  const [row] = db.all(sql`SELECT at FROM ${document}`);
+export const lastTime = async (db: Sqlite): Promise<Timestamp> => {
+  const [row] = await db.all(sql`SELECT at FROM ${document}`);
   return timestamp.parse(row?.["at"]);
 };
 
-const issueTime = (db: Sqlite, clock: Clock): Timestamp => {
+const issueTime = async (db: Sqlite, clock: Clock): Promise<Timestamp> => {
   const reading: unknown = clock();
   const parsed = clockReading.safeParse(reading);
   if (!parsed.success) throw new ClockError(reading);
   const read = timestampAt(parsed.data);
-  const last = lastTime(db);
+  const last = await lastTime(db);
   return read > last ? read : last;
 };
 
@@ -78,22 +80,21 @@ export const journaled = <R>(
   db: Sqlite,
   clock: Clock,
   options: ApplyOptions | undefined,
-  work: (seq: Seq, at: Timestamp) => { result: R; changes: Change[]; undoes?: Seq },
-): Revised<R> =>
-  db.transaction(() => {
+  work: (seq: Seq, at: Timestamp) => Promise<{ result: R; changes: Change[]; undoes?: Seq }>,
+): Promise<Revised<R>> =>
+  db.transaction(async () => {
     const { expectedRevision } = applyOptions.parse(options ?? {});
-    const before = currentRevision(db);
+    const before = await currentRevision(db);
     if (expectedRevision !== undefined && expectedRevision !== before) {
       throw new ConflictError({ reason: "revision", revision: before });
     }
-    const at = issueTime(db, clock);
-    const appended = seq.parse(
-      db.run(sql`INSERT INTO ${journal} (at) VALUES (?)`, [at]).lastInsertRowid,
-    );
-    const { result, changes, undoes = null } = work(appended, at);
+    const at = await issueTime(db, clock);
+    const { lastInsertRowid } = await db.run(sql`INSERT INTO ${journal} (at) VALUES (?)`, [at]);
+    const appended = seq.parse(lastInsertRowid);
+    const { result, changes, undoes = null } = await work(appended, at);
     const inverse = changes.map(({ inverse }) => inverse).toReversed();
     const after = revisionAfter(before, inverse);
-    db.run(
+    await db.run(
       sql`UPDATE ${journal} SET undoes = ?, revision = ?, inverse = ?, touches = ? WHERE seq = ?`,
       [
         undoes,
@@ -103,7 +104,7 @@ export const journaled = <R>(
         appended,
       ],
     );
-    db.run(sql`UPDATE ${document} SET revision = ?, at = ?`, [after, at]);
+    await db.run(sql`UPDATE ${document} SET revision = ?, at = ?`, [after, at]);
     return { seq: appended, revision: after, result };
   });
 
@@ -114,27 +115,33 @@ export const changedOneOrBatch = <R, C extends Change>(
     ? { result: changed.map(({ result }) => result), changes: changed.map(({ change }) => change) }
     : { result: changed.result, changes: [changed.change] };
 
-export const findEntry = (db: Sqlite, target: Seq, before: Seq): Entry | undefined => {
-  const [row] = db.all(sql`SELECT ${entryColumns} FROM ${journal} WHERE seq = ? AND seq < ?`, [
-    target,
-    before,
-  ]);
+export const findEntry = async (
+  db: Sqlite,
+  target: Seq,
+  before: Seq,
+): Promise<Entry | undefined> => {
+  const [row] = await db.all(
+    sql`SELECT ${entryColumns} FROM ${journal} WHERE seq = ? AND seq < ?`,
+    [target, before],
+  );
   return row === undefined ? undefined : entry.parse(row);
 };
 
-export const entriesBetween = (db: Sqlite, after: Seq, before: Seq): Entry[] =>
-  db
-    .all(sql`SELECT ${entryColumns} FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`, [
-      after,
-      before,
-    ])
-    .map((row) => entry.parse(row));
+export const entriesBetween = async (db: Sqlite, after: Seq, before: Seq): Promise<Entry[]> =>
+  (
+    await db.all(
+      sql`SELECT ${entryColumns} FROM ${journal} WHERE seq > ? AND seq < ? ORDER BY seq DESC`,
+      [after, before],
+    )
+  ).map((row) => entry.parse(row));
 
-export const listEntries = (db: Sqlite): Entry[] =>
-  db.all(sql`SELECT ${entryColumns} FROM ${journal} ORDER BY seq`).map((row) => entry.parse(row));
+export const listEntries = async (db: Sqlite): Promise<Entry[]> =>
+  (await db.all(sql`SELECT ${entryColumns} FROM ${journal} ORDER BY seq`)).map((row) =>
+    entry.parse(row),
+  );
 
-export const seqCounter = (db: Sqlite) => {
-  const [row] = db.all(sql`SELECT seq FROM sqlite_sequence WHERE name = ?`, [journalName]);
+export const seqCounter = async (db: Sqlite) => {
+  const [row] = await db.all(sql`SELECT seq FROM sqlite_sequence WHERE name = ?`, [journalName]);
   return z
     .int()
     .nonnegative()
@@ -147,7 +154,8 @@ export const pruneJournal = (db: Sqlite, keepLast: number) =>
     [keepLast],
   );
 
-export const softDeletesOutsideJournal = (db: Sqlite) => {
-  const kept = new Set(db.all(sql`SELECT seq FROM ${journal}`).map((row) => seq.parse(row["seq"])));
-  return listSoftDeletes(db).filter((softDelete) => !kept.has(softDelete.seq));
+export const softDeletesOutsideJournal = async (db: Sqlite) => {
+  const rows = await db.all(sql`SELECT seq FROM ${journal}`);
+  const kept = new Set(rows.map((row) => seq.parse(row["seq"])));
+  return (await listSoftDeletes(db)).filter((softDelete) => !kept.has(softDelete.seq));
 };

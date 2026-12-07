@@ -13,4 +13,5 @@ The engine opens a Document with Turso (`@tursodatabase/database`, an exact pinn
 - Text sorts by code point (`BINARY`), and `contains` matches an exact substring, case included. Folding case and diacritics needs a key the engine computes when writing, in a later Guarantee.
 - A full-text index cannot use FTS5.
 - Turso keeps its own tables in a Document (`__turso_internal_*`, for `AUTOINCREMENT`); they never collide with a Name, which cannot start with `_`.
+- Turso keeps every write in the `-wal` file and leaves it there on close, so `close` checkpoints it into the Document file; otherwise a copy of the Document file alone reads as empty.
 - Turso is MIT licensed, so ADR 0013 still holds.

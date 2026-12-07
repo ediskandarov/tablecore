@@ -53,26 +53,30 @@ export const createLinkTable = (db: Sqlite, field: FieldId) =>
 export const dropLinkTable = (db: Sqlite, field: FieldId) =>
   db.run(sql`DROP TABLE ${linkTable(field)}`);
 
-export const readLinks = (db: Sqlite, field: FieldId, record: RecordId): RecordId[] =>
-  db
-    .all(sql`SELECT target_id FROM ${linkTable(field)} WHERE record_id = ? ORDER BY position`, [
-      record,
-    ])
-    .map((row) => recordId.parse(row["target_id"]));
+export const readLinks = async (
+  db: Sqlite,
+  field: FieldId,
+  record: RecordId,
+): Promise<RecordId[]> =>
+  (
+    await db.all(
+      sql`SELECT target_id FROM ${linkTable(field)} WHERE record_id = ? ORDER BY position`,
+      [record],
+    )
+  ).map((row) => recordId.parse(row["target_id"]));
 
-export const writeLinks = (
+export const writeLinks = async (
   db: Sqlite,
   field: FieldId,
   record: RecordId,
   targets: readonly RecordId[],
 ) => {
-  deleteLinks(db, field, record);
+  await deleteLinks(db, field, record);
   for (const [position, target] of targets.entries()) {
-    db.run(sql`INSERT INTO ${linkTable(field)} (record_id, target_id, position) VALUES (?, ?, ?)`, [
-      record,
-      target,
-      position,
-    ]);
+    await db.run(
+      sql`INSERT INTO ${linkTable(field)} (record_id, target_id, position) VALUES (?, ?, ?)`,
+      [record, target, position],
+    );
   }
 };
 
@@ -87,30 +91,27 @@ export const linkValuesIn = (fields: readonly FieldMetadata[], values: StoredVal
       : [];
   });
 
-const missingTargets = (
+const missingTargets = async (
   db: Sqlite,
   target: TableMetadata | undefined,
   ids: readonly RecordId[],
-): Set<RecordId> => {
+): Promise<Set<RecordId>> => {
   if (target === undefined) return new Set(ids);
-  const found = new Set(
-    db
-      .all(
-        sql`SELECT ${quote(engineColumn.id)} FROM ${quote(target.name)} WHERE ${quote(engineColumn.id)} IN (SELECT value FROM json_each(?))`,
-        [JSON.stringify(ids)],
-      )
-      .map((row) => recordId.parse(row[engineColumn.id])),
+  const rows = await db.all(
+    sql`SELECT ${quote(engineColumn.id)} FROM ${quote(target.name)} WHERE ${quote(engineColumn.id)} IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(ids)],
   );
+  const found = new Set(rows.map((row) => recordId.parse(row[engineColumn.id])));
   return new Set(ids.filter((id) => !found.has(id)));
 };
 
-export const firstGoneTarget = (
+export const firstGoneTarget = async (
   db: Sqlite,
   target: TableMetadata | undefined,
   ids: readonly RecordId[],
   alsoGone: (id: RecordId) => boolean = () => false,
 ) => {
-  const missing = missingTargets(db, target, ids);
+  const missing = await missingTargets(db, target, ids);
   const index = ids.findIndex((id) => missing.has(id) || alsoGone(id));
   const gone = ids[index];
   return gone === undefined ? undefined : { index, recordId: gone };
@@ -122,16 +123,21 @@ const storedLink = z.object({
   position: z.int().nonnegative(),
 });
 
-export const storedLinks = (db: Sqlite, field: FieldId) =>
-  db
-    .all(
+export const storedLinks = async (db: Sqlite, field: FieldId) =>
+  (
+    await db.all(
       sql`SELECT record_id AS recordId, target_id AS targetId, position FROM ${linkTable(field)} ORDER BY record_id, position`,
     )
-    .map((row) => storedLink.parse(row));
+  ).map((row) => storedLink.parse(row));
 
-export const holdingRecordsOf = (db: Sqlite, field: FieldId, target: RecordId): RecordId[] =>
-  db
-    .all(sql`SELECT record_id FROM ${linkTable(field)} WHERE target_id = ? ORDER BY record_id`, [
-      target,
-    ])
-    .map((row) => recordId.parse(row["record_id"]));
+export const holdingRecordsOf = async (
+  db: Sqlite,
+  field: FieldId,
+  target: RecordId,
+): Promise<RecordId[]> =>
+  (
+    await db.all(
+      sql`SELECT record_id FROM ${linkTable(field)} WHERE target_id = ? ORDER BY record_id`,
+      [target],
+    )
+  ).map((row) => recordId.parse(row["record_id"]));

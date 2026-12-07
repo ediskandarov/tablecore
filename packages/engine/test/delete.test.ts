@@ -5,11 +5,22 @@ import { fieldId, type FieldMetadata, tableId, type TableMetadata } from "@table
 import fc from "fast-check";
 import { ZodError } from "zod";
 
-import { notesTable, stamped, untyped, wellFormedText, withNotes } from "./support.ts";
+import {
+  notesTable,
+  sequentially,
+  stamped,
+  untyped,
+  wellFormedText,
+  withNotes,
+} from "./support.ts";
 
-const expectUnknownId = (attempt: () => unknown, kind: UnknownIdError["kind"], id: number) => {
+const expectUnknownId = async (
+  attempt: () => Promise<unknown>,
+  kind: UnknownIdError["kind"],
+  id: number,
+) => {
   try {
-    attempt();
+    await attempt();
   } catch (error) {
     expect(error).toBeInstanceOf(UnknownIdError);
     expect(error).toMatchObject({ kind, id });
@@ -18,8 +29,8 @@ const expectUnknownId = (attempt: () => unknown, kind: UnknownIdError["kind"], i
   throw new Error(`expected an UnknownIdError for ${kind} ${id}`);
 };
 
-const describedNotes = (doc: Document) => {
-  const [notes] = doc.schema().tables;
+const describedNotes = async (doc: Document) => {
+  const [notes] = (await doc.schema()).tables;
   if (notes === undefined) throw new Error("the notes Table is described");
   return notes;
 };
@@ -31,46 +42,51 @@ const fieldNamed = (table: TableMetadata, name: string): FieldMetadata => {
 };
 
 describe("deleteField", () => {
-  test("removes the Field from schema(), recordSchema() and reads", () => {
-    withNotes((notes, doc) => {
-      const { result } = notes.apply({ type: "createRecord", values: { title: "t", body: "b" } });
-      const described = describedNotes(doc);
+  test("removes the Field from schema(), recordSchema() and reads", async () => {
+    await withNotes(async (notes, doc) => {
+      const { result } = await notes.apply({
+        type: "createRecord",
+        values: { title: "t", body: "b" },
+      });
+      const described = await describedNotes(doc);
       const body = fieldNamed(described, "body");
 
-      doc.apply({ type: "deleteField", fieldId: body.id });
+      await doc.apply({ type: "deleteField", fieldId: body.id });
 
-      expect(doc.schema().tables).toEqual([
+      expect((await doc.schema()).tables).toEqual([
         { ...described, fields: described.fields.filter((f) => f.id !== body.id) },
       ]);
-      expect(notes.recordSchema().keyof().options).toEqual<unknown>([
+      expect((await notes.recordSchema()).keyof().options).toEqual<unknown>([
         "title",
         "id",
         "version",
         "created_at",
         "updated_at",
       ]);
-      expect(notes.read(result.recordId)).toEqual<unknown>({
+      expect(await notes.read(result.recordId)).toEqual<unknown>({
         id: result.recordId,
         version: result.version,
         ...stamped,
         title: "t",
       });
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("frees the Name at once; a re-created Field gets a new fieldId and no Values", () => {
-    fc.assert(
-      fc.property(fc.array(fc.option(wellFormedText), { maxLength: 5 }), (bodies) => {
-        withNotes((notes, doc) => {
-          const records = bodies.map(
-            (body) => notes.apply({ type: "createRecord", values: { title: "t", body } }).result,
+  test("frees the Name at once; a re-created Field gets a new fieldId and no Values", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(fc.option(wellFormedText), { maxLength: 5 }), async (bodies) => {
+        await withNotes(async (notes, doc) => {
+          const records = await sequentially(
+            bodies,
+            async (body) =>
+              (await notes.apply({ type: "createRecord", values: { title: "t", body } })).result,
           );
-          const described = describedNotes(doc);
+          const described = await describedNotes(doc);
           const body = fieldNamed(described, "body");
 
-          doc.apply({ type: "deleteField", fieldId: body.id });
-          const { result } = doc.apply({
+          await doc.apply({ type: "deleteField", fieldId: body.id });
+          const { result } = await doc.apply({
             type: "addField",
             tableId: described.id,
             name: "body",
@@ -79,8 +95,8 @@ describe("deleteField", () => {
           });
 
           expect(result.fieldId).not.toBe(body.id);
-          expect(fieldNamed(describedNotes(doc), "body").id).toBe(result.fieldId);
-          expect(records.map(({ recordId }) => notes.read(recordId))).toEqual(
+          expect(fieldNamed(await describedNotes(doc), "body").id).toBe(result.fieldId);
+          expect(await sequentially(records, ({ recordId }) => notes.read(recordId))).toEqual(
             records.map(({ recordId, version }) => ({
               id: recordId,
               version,
@@ -89,17 +105,23 @@ describe("deleteField", () => {
               body: null,
             })),
           );
-          expect(doc.checkInvariants()).toEqual([]);
+          expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
     );
   });
 
-  test("a write naming a deleted Field is rejected with a ZodError for the unknown key", () => {
-    withNotes((notes, doc) => {
-      const { result } = notes.apply({ type: "createRecord", values: { title: "t", body: "b" } });
-      doc.apply({ type: "deleteField", fieldId: fieldNamed(describedNotes(doc), "body").id });
-      const before = notes.read(result.recordId);
+  test("a write naming a deleted Field is rejected with a ZodError for the unknown key", async () => {
+    await withNotes(async (notes, doc) => {
+      const { result } = await notes.apply({
+        type: "createRecord",
+        values: { title: "t", body: "b" },
+      });
+      await doc.apply({
+        type: "deleteField",
+        fieldId: fieldNamed(await describedNotes(doc), "body").id,
+      });
+      const before = await notes.read(result.recordId);
 
       for (const op of [
         { type: "createRecord", values: { body: "x" } },
@@ -111,7 +133,7 @@ describe("deleteField", () => {
         },
       ]) {
         try {
-          untyped(notes).apply(op);
+          await untyped(notes).apply(op);
           throw new Error("expected a ZodError");
         } catch (error) {
           expect(error).toBeInstanceOf(ZodError);
@@ -120,44 +142,46 @@ describe("deleteField", () => {
           });
         }
       }
-      expect(notes.read(result.recordId)).toEqual(before);
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await notes.read(result.recordId)).toEqual(before);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("writes after a deleteField never touch the deleted Column", () => {
-    fc.assert(
-      fc.property(
+  test("writes after a deleteField never touch the deleted Column", async () => {
+    await fc.assert(
+      fc.asyncProperty(
         fc.array(fc.record({ body: fc.option(fc.integer()), update: fc.boolean() }), {
           maxLength: 5,
         }),
-        (writes) => {
-          withNotes((notes, doc) => {
-            const { result } = notes.apply({ type: "createRecord", values: { body: "b" } });
-            const described = describedNotes(doc);
-            doc.apply({ type: "deleteField", fieldId: fieldNamed(described, "body").id });
-            doc.apply({
+        async (writes) => {
+          await withNotes(async (notes, doc) => {
+            const { result } = await notes.apply({ type: "createRecord", values: { body: "b" } });
+            const described = await describedNotes(doc);
+            await doc.apply({ type: "deleteField", fieldId: fieldNamed(described, "body").id });
+            await doc.apply({
               type: "addField",
               tableId: described.id,
               name: "body",
               label: "Body",
               fieldType: "number",
             });
-            const table = doc.table(described.id);
+            const table = await doc.table(described.id);
             let version = result.version;
 
             for (const { body, update } of writes) {
               if (update) {
-                version = table.apply({
-                  type: "updateRecord",
-                  recordId: result.recordId,
-                  expectedVersion: version,
-                  values: { body },
-                }).result.version;
+                version = (
+                  await table.apply({
+                    type: "updateRecord",
+                    recordId: result.recordId,
+                    expectedVersion: version,
+                    values: { body },
+                  })
+                ).result.version;
               } else {
-                table.apply({ type: "createRecord", values: { body } });
+                await table.apply({ type: "createRecord", values: { body } });
               }
-              expect(doc.checkInvariants()).toEqual([]);
+              expect(await doc.checkInvariants()).toEqual([]);
             }
           });
         },
@@ -165,47 +189,47 @@ describe("deleteField", () => {
     );
   });
 
-  test("deleting a Table's last Field leaves Records with only their engine Columns", () => {
-    withNotes((notes, doc) => {
-      for (const field of describedNotes(doc).fields) {
-        doc.apply({ type: "deleteField", fieldId: field.id });
+  test("deleting a Table's last Field leaves Records with only their engine Columns", async () => {
+    await withNotes(async (notes, doc) => {
+      for (const field of (await describedNotes(doc)).fields) {
+        await doc.apply({ type: "deleteField", fieldId: field.id });
       }
-      const { result } = notes.apply({ type: "createRecord", values: {} });
+      const { result } = await notes.apply({ type: "createRecord", values: {} });
 
-      expect(describedNotes(doc).fields).toEqual([]);
-      expect(notes.read(result.recordId)).toEqual<unknown>({
+      expect((await describedNotes(doc)).fields).toEqual([]);
+      expect(await notes.read(result.recordId)).toEqual<unknown>({
         id: result.recordId,
         version: result.version,
         ...stamped,
       });
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("a deleted or unknown fieldId is rejected with an UnknownIdError of kind field", () => {
-    withNotes((_, doc) => {
-      const title = fieldNamed(describedNotes(doc), "title");
-      doc.apply({ type: "deleteField", fieldId: title.id });
-      const before = doc.schema();
+  test("a deleted or unknown fieldId is rejected with an UnknownIdError of kind field", async () => {
+    await withNotes(async (_, doc) => {
+      const title = fieldNamed(await describedNotes(doc), "title");
+      await doc.apply({ type: "deleteField", fieldId: title.id });
+      const before = await doc.schema();
 
       for (const id of [title.id, fieldId.parse(999)]) {
-        expectUnknownId(() => doc.apply({ type: "deleteField", fieldId: id }), "field", id);
+        await expectUnknownId(() => doc.apply({ type: "deleteField", fieldId: id }), "field", id);
       }
-      expect(doc.schema()).toEqual(before);
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.schema()).toEqual(before);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("an invalid tableId or fieldId is rejected with a ZodError at its path", () => {
-    withNotes((_, doc) => {
-      const before = doc.schema();
+  test("an invalid tableId or fieldId is rejected with a ZodError at its path", async () => {
+    await withNotes(async (_, doc) => {
+      const before = await doc.schema();
       for (const [type, key] of [
         ["deleteTable", "tableId"],
         ["deleteField", "fieldId"],
       ] as const) {
         for (const id of ["1", 0, 1.5, undefined]) {
           try {
-            untyped(doc).apply({ type, [key]: id });
+            await untyped(doc).apply({ type, [key]: id });
             throw new Error("expected a ZodError");
           } catch (error) {
             expect(error).toBeInstanceOf(ZodError);
@@ -213,39 +237,39 @@ describe("deleteField", () => {
           }
         }
       }
-      expect(doc.schema()).toEqual(before);
+      expect(await doc.schema()).toEqual(before);
     });
   });
 });
 
 describe("deleteTable", () => {
-  test("removes the Table from schema() and frees its Name at once for an empty Table", () => {
-    withNotes((notes, doc) => {
-      const { result } = notes.apply({ type: "createRecord", values: { title: "t" } });
-      const described = describedNotes(doc);
+  test("removes the Table from schema() and frees its Name at once for an empty Table", async () => {
+    await withNotes(async (notes, doc) => {
+      const { result } = await notes.apply({ type: "createRecord", values: { title: "t" } });
+      const described = await describedNotes(doc);
 
-      doc.apply({ type: "deleteTable", tableId: described.id });
-      expect(doc.schema().tables).toEqual([]);
-      expect(doc.checkInvariants()).toEqual([]);
+      await doc.apply({ type: "deleteTable", tableId: described.id });
+      expect((await doc.schema()).tables).toEqual([]);
+      expect(await doc.checkInvariants()).toEqual([]);
 
-      const created = doc.apply(notesTable).result;
+      const created = (await doc.apply(notesTable)).result;
       expect(created.tableId).not.toBe(described.id);
-      expectUnknownId(
-        () => doc.table(created.tableId).read(result.recordId),
+      await expectUnknownId(
+        async () => (await doc.table(created.tableId)).read(result.recordId),
         "record",
         result.recordId,
       );
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("a deleted Table is unknown to doc.table, open handles and every Operation", () => {
-    withNotes((notes, doc) => {
-      const { result } = notes.apply({ type: "createRecord", values: { title: "t" } });
-      const described = describedNotes(doc);
+  test("a deleted Table is unknown to doc.table, open handles and every Operation", async () => {
+    await withNotes(async (notes, doc) => {
+      const { result } = await notes.apply({ type: "createRecord", values: { title: "t" } });
+      const described = await describedNotes(doc);
       const title = fieldNamed(described, "title");
-      doc.apply({ type: "deleteTable", tableId: described.id });
-      const before = doc.schema();
+      await doc.apply({ type: "deleteTable", tableId: described.id });
+      const before = await doc.schema();
 
       const attempts = [
         () => doc.table(described.id),
@@ -269,23 +293,23 @@ describe("deleteTable", () => {
             fieldType: "date",
           }),
       ];
-      for (const attempt of attempts) expectUnknownId(attempt, "table", described.id);
-      expectUnknownId(
+      for (const attempt of attempts) await expectUnknownId(attempt, "table", described.id);
+      await expectUnknownId(
         () => doc.apply({ type: "deleteField", fieldId: title.id }),
         "field",
         title.id,
       );
-      expect(doc.schema()).toEqual(before);
-      expect(doc.checkInvariants()).toEqual([]);
+      expect(await doc.schema()).toEqual(before);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 
-  test("an unknown tableId is rejected with an UnknownIdError, and the Document is unchanged", () => {
-    withNotes((_, doc) => {
-      const before = doc.schema();
+  test("an unknown tableId is rejected with an UnknownIdError, and the Document is unchanged", async () => {
+    await withNotes(async (_, doc) => {
+      const before = await doc.schema();
       const id = tableId.parse(999);
-      expectUnknownId(() => doc.apply({ type: "deleteTable", tableId: id }), "table", id);
-      expect(doc.schema()).toEqual(before);
+      await expectUnknownId(() => doc.apply({ type: "deleteTable", tableId: id }), "table", id);
+      expect(await doc.schema()).toEqual(before);
     });
   });
 });

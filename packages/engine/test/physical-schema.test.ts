@@ -4,45 +4,48 @@ import type { Violation } from "@tablecore/engine";
 
 import { corruptDocument, notesTable } from "./support.ts";
 
-const corruptedNotes = (...corruption: string[]): Violation[] =>
-  corruptDocument(notesTable, corruption).violations;
+const corruptedNotes = async (...corruption: string[]): Promise<Violation[]> =>
+  (await corruptDocument(notesTable, corruption)).violations;
 
 describe("checkInvariants() detects a physical schema that drifted from Metadata", () => {
-  test("an extra user table", () => {
-    expect(corruptedNotes(`CREATE TABLE extra (x)`)).toEqual([
+  test("an extra user table", async () => {
+    expect(await corruptedNotes(`CREATE TABLE extra (x)`)).toEqual([
       { invariant: "physicalSchema", problem: "extraTable", table: "extra" },
     ]);
   });
 
-  test("SQLite's own tables, such as the statistics ANALYZE writes, are no violation", () => {
-    const { violations } = corruptDocument(notesTable, [`ANALYZE`], (doc, { tableId }) =>
-      doc.table(tableId).apply({ type: "createRecord", values: { title: "a" } }),
+  test("SQLite's own tables, such as the statistics ANALYZE writes, are no violation", async () => {
+    const { violations } = await corruptDocument(
+      notesTable,
+      [`ANALYZE`],
+      async (doc, { tableId }) =>
+        (await doc.table(tableId)).apply({ type: "createRecord", values: { title: "a" } }),
     );
 
     expect(violations).toEqual([]);
   });
 
-  test("a missing SQL table", () => {
-    expect(corruptedNotes(`DROP TABLE notes`)).toEqual([
+  test("a missing SQL table", async () => {
+    expect(await corruptedNotes(`DROP TABLE notes`)).toEqual([
       { invariant: "physicalSchema", problem: "missingTable", table: "notes" },
     ]);
   });
 
-  test("a missing Column", () => {
-    expect(corruptedNotes(`ALTER TABLE notes DROP COLUMN title`)).toEqual([
+  test("a missing Column", async () => {
+    expect(await corruptedNotes(`ALTER TABLE notes DROP COLUMN title`)).toEqual([
       { invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "title" },
     ]);
   });
 
-  test("an extra Column", () => {
-    expect(corruptedNotes(`ALTER TABLE notes ADD COLUMN extra`)).toEqual([
+  test("an extra Column", async () => {
+    expect(await corruptedNotes(`ALTER TABLE notes ADD COLUMN extra`)).toEqual([
       { invariant: "physicalSchema", problem: "extraColumn", table: "notes", column: "extra" },
     ]);
   });
 
-  test("a table without id", () => {
+  test("a table without id", async () => {
     expect(
-      corruptedNotes(
+      await corruptedNotes(
         `DROP TABLE notes`,
         `CREATE TABLE notes (version, created_at, updated_at, title, body)`,
       ),
@@ -51,15 +54,15 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
     ]);
   });
 
-  test("a table without version", () => {
-    expect(corruptedNotes(`ALTER TABLE notes DROP COLUMN version`)).toEqual([
+  test("a table without version", async () => {
+    expect(await corruptedNotes(`ALTER TABLE notes DROP COLUMN version`)).toEqual([
       { invariant: "physicalSchema", problem: "missingColumn", table: "notes", column: "version" },
     ]);
   });
 
-  test("a Column with a declared type", () => {
+  test("a Column with a declared type", async () => {
     expect(
-      corruptedNotes(
+      await corruptedNotes(
         `ALTER TABLE notes DROP COLUMN body`,
         `ALTER TABLE notes ADD COLUMN body TEXT`,
       ),
@@ -74,19 +77,19 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
     ]);
   });
 
-  test("a renamed table", () => {
-    expect(corruptedNotes(`ALTER TABLE notes RENAME TO renamed`)).toEqual([
+  test("a renamed table", async () => {
+    expect(await corruptedNotes(`ALTER TABLE notes RENAME TO renamed`)).toEqual([
       { invariant: "physicalSchema", problem: "missingTable", table: "notes" },
       { invariant: "physicalSchema", problem: "extraTable", table: "renamed" },
     ]);
   });
 
-  test("a Column holding a wrong storage class", () => {
-    const { result, violations } = corruptDocument(
+  test("a Column holding a wrong storage class", async () => {
+    const { result, violations } = await corruptDocument(
       notesTable,
       [`UPDATE notes SET body = 1`],
-      (doc, { tableId }) =>
-        doc.table(tableId).apply({ type: "createRecord", values: { title: "a" } }),
+      async (doc, { tableId }) =>
+        (await doc.table(tableId)).apply({ type: "createRecord", values: { title: "a" } }),
     );
 
     expect(violations).toEqual<unknown>([
@@ -106,8 +109,8 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
     ]);
   });
 
-  test("a missing soft-deleted table", () => {
-    const { violations } = corruptDocument(
+  test("a missing soft-deleted table", async () => {
+    const { violations } = await corruptDocument(
       notesTable,
       [`DROP TABLE _table_1`],
       (doc, { tableId }) => doc.apply({ type: "deleteTable", tableId }),
@@ -118,12 +121,12 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
     ]);
   });
 
-  test("a missing soft-deleted Column", () => {
-    const { violations } = corruptDocument(
+  test("a missing soft-deleted Column", async () => {
+    const { violations } = await corruptDocument(
       notesTable,
       [`ALTER TABLE notes DROP COLUMN _field_1`],
-      (doc, { fieldIds: [title] }) => {
-        if (title !== undefined) doc.apply({ type: "deleteField", fieldId: title });
+      async (doc, { fieldIds: [title] }) => {
+        if (title !== undefined) await doc.apply({ type: "deleteField", fieldId: title });
       },
     );
 
@@ -132,8 +135,8 @@ describe("checkInvariants() detects a physical schema that drifted from Metadata
     ]);
   });
 
-  test("a soft-deleted table left under its Name", () => {
-    const { violations } = corruptDocument(
+  test("a soft-deleted table left under its Name", async () => {
+    const { violations } = await corruptDocument(
       notesTable,
       [`ALTER TABLE _table_1 RENAME TO notes`],
       (doc, { tableId }) => doc.apply({ type: "deleteTable", tableId }),
