@@ -55,6 +55,13 @@ schemaOperation: z.ZodDiscriminatedUnion       // by "type"
 recordOperation: z.ZodDiscriminatedUnion       // by "type"
 documentSchema, tableMetadata, fieldMetadata   // what schema() returns; a link Field also has targetTableId
 recordSchemaOf(fields): RecordSchema<F>        // the same Record schema on client and engine
+querySchemaOf(fields): QuerySchema<F>          // the same Query schema on client and engine
+QuerySchema<F>: {                              // strict; a Field or engine Column is named by its Name
+  filter?: { field; op; value? }[]             // default []; AND; op and value fixed by the Field type
+  sort?: { field; desc?: boolean }[]           // default []; no Link, no field twice; id ascending is the last key
+  page: { index: number; size: number }        // index ≥ 0, size 1–500
+  expectedRevision?: Revision
+}
 
 // @tablecore/engine
 openDocument(path: string, options?: { clock?: () => number }): Promise<Document>  // ":memory:" for tests; clock in epoch ms, system clock by default
@@ -71,6 +78,7 @@ Document
 Table<F>
   apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): Promise<{ seq; result }>
   read(recordId: RecordId): Promise<RecordOf<F>>  // { id: RecordId; version: Version; created_at: Timestamp; updated_at: Timestamp; [name]: Value | null }; a link reads as RecordId[]
+  query(query: QueryInput<F>): Promise<{ records: RecordOf<F>[]; rowCount: number; revision: Revision }>  // writes nothing
   recordSchema(): Promise<RecordSchema<F>>     // strict; writes use .omit({ id: true }).partial()
 ```
 
@@ -92,6 +100,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 - Every call that touches a Document returns a `Promise`, and the calls of one Document run one at a time in the order they were made, reads included. Each `Promise` settles with its own call's result or error; a failed call leaves the queue running.
 - An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; a clock reading that is not an integer of epoch milliseconds in years 0001–9999 fails the Operation, batch or undo with a `ClockError` carrying the reading; a call on a closed Document rejects with a `ClosedError`; all four are distinct from validation errors.
 - A **Timestamp** is a branded string, ISO 8601 UTC with milliseconds, `YYYY-MM-DDTHH:mm:ss.sssZ`, in years 0001–9999; it sorts as text in time order.
+- A **Query** (`table.query`) returns the Records of one Table matching all its conditions, sorted by its keys with missing Values last and `id` ascending as the last key, cut to its page, with the number of matching Records and the current Revision; `records` and `rowCount` come from one transaction, and it writes nothing. An invalid Query is a `ZodError` at its path in the Query, a stale `expectedRevision` a `ConflictError` of reason `revision`, checked first. Operators, Values and order per Field type: [Queries](queries.md).
 - Changing a Field's type is not an Operation yet.
 - A **Link Field** has `fieldType: "link"` and a `targetTableId`, the id of a live Table, which only a Link Field has and which never changes. `createTable` may hold a Link Field only to a Table that already exists; a Link of a Table to itself is added with `addField`. A missing target is rejected with an `UnknownIdError` at `["targetTableId"]`, or `["fields", i, "targetTableId"]` in `createTable`.
 - A **Link Value** is an array of `recordId`s of the target Table, written and read in the same order. `createRecord` writes the list and `updateRecord` replaces it whole. Duplicates are rejected with a `ZodError` at the duplicate; `null` clears the list, and a Link with no Records reads as `[]`. A `recordId` that is not a live Record of the target Table is rejected with an `UnknownIdError` at `["values", <Field Name>, <index>]`. Writing a Link changes the Version of the Record that holds it, and nothing else.
@@ -138,6 +147,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 9 Record timestamps            | clock option, `Timestamp`, `created_at` and `updated_at` on every Record, `at` on Journal entries, time invariant                   |
 | 10 Constrained text types      | `url` and `email` Field types, `Url`, `Email` and `CalendarDate` brands on reads                                                    |
 | 12 Engine on Turso             | Turso driver, every call returns a `Promise`, one queue of calls per Document, Turso's own tables ignored by invariants             |
+| 13 Queries                     | `Table.query`, the Query schema, `querySchemaOf`                                                                                    |
 
 ## Testing Decisions
 
