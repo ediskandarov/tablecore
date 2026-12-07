@@ -6,6 +6,10 @@ import {
   type CreateRecordInput,
   type CreateRecordResult,
   createRecordResult,
+  deleteRecord,
+  type DeleteRecordInput,
+  type DeleteRecordResult,
+  deleteRecordResult,
   type FieldMetadata,
   type FieldShapes,
   type QueryInput,
@@ -35,11 +39,13 @@ import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { changedOneOrBatch, journaled } from "./journal.ts";
+import { type Alongside, linkedConflict } from "./linkConflicts.ts";
 import { firstGoneTarget, isLinkField, linkValuesIn, linkValuesOf } from "./links.ts";
 import { findTable, liveTable } from "./metadata.ts";
 import { runQuery } from "./queries.ts";
 import type { Queue } from "./queue.ts";
 import {
+  deleteRow,
   idColumn,
   insertRecord,
   markWritten,
@@ -54,6 +60,7 @@ import { quote, sql, type Sqlite, type SqlValue } from "./sqlite.ts";
 export type Table<F extends FieldShapes = FieldShapes> = {
   apply(op: CreateRecordInput<F>, options?: ApplyOptions): Promise<Applied<CreateRecordResult>>;
   apply(op: UpdateRecordInput<F>, options?: ApplyOptions): Promise<Applied<UpdateRecordResult>>;
+  apply(op: DeleteRecordInput, options?: ApplyOptions): Promise<Applied<DeleteRecordResult>>;
   apply<const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]]>(
     op: RecordBatchInput<F, Ops>,
     options?: ApplyOptions,
@@ -73,6 +80,7 @@ const recordOperationOf = ({ fields }: TableMetadata) => {
   return z.discriminatedUnion("type", [
     createRecord.extend({ values }),
     updateRecord.extend({ values }),
+    deleteRecord,
   ]);
 };
 
@@ -107,6 +115,28 @@ const requireLiveTargets = async (
   }
 };
 
+const deletion = deleteRecord.pick({ type: true, recordId: true }).loose();
+
+const deletedIn = (input: unknown): ReadonlySet<RecordId> =>
+  new Set(
+    z
+      .object({ operations: z.array(z.unknown()) })
+      .safeParse(input)
+      .data?.operations.flatMap((op) => {
+        const parsed = deletion.safeParse(op);
+        return parsed.success ? [parsed.data.recordId] : [];
+      }),
+  );
+
+type Applying = {
+  seq: Seq;
+  at: Timestamp;
+  table: TableMetadata;
+  versionsBefore: Map<RecordId, Version>;
+  createdInBatch: Set<RecordId>;
+  deletedInBatch: ReadonlySet<RecordId>;
+};
+
 const fieldShapesOf = <F extends FieldShapes>(table: TableMetadata) =>
   table.fields as FieldShapes as F;
 
@@ -119,18 +149,31 @@ export const openTable = async <F extends FieldShapes>(
   const current = () => findTable(db, tableId);
   await current();
 
+  const requireVersionBefore = async (
+    { seq, table, versionsBefore }: Applying,
+    { recordId, expectedVersion }: { recordId: RecordId; expectedVersion: Version },
+  ) => {
+    const version = await versionOf(db, table, recordId);
+    const before = versionsBefore.get(recordId) ?? version;
+    const hadVersionBefore = before < versionAt(seq);
+    if (!hadVersionBefore || expectedVersion !== before) {
+      throw new ConflictError({ reason: "version", recordId, version: before });
+    }
+    versionsBefore.set(recordId, before);
+    return version;
+  };
+
   const runRecordOperation = async (
-    seq: Seq,
-    at: Timestamp,
-    table: TableMetadata,
-    versionsBefore: Map<RecordId, Version>,
-    createdInBatch: Set<RecordId>,
+    applying: Applying,
     op: TableRecordOperation,
-  ): Promise<Changed<CreateRecordResult | UpdateRecordResult, RecordChange>> => {
-    const values = writtenValues(table, op.values);
+  ): Promise<
+    Changed<CreateRecordResult | UpdateRecordResult | DeleteRecordResult, RecordChange>
+  > => {
+    const { seq, at, table, createdInBatch, deletedInBatch } = applying;
     const written = versionAt(seq);
     switch (op.type) {
       case "createRecord": {
+        const values = writtenValues(table, op.values);
         await requireLiveTargets(db, table, values, createdInBatch);
         const recordId = await insertRecord(db, table, written, at, values);
         createdInBatch.add(recordId);
@@ -147,14 +190,9 @@ export const openTable = async <F extends FieldShapes>(
         };
       }
       case "updateRecord": {
-        const version = await versionOf(db, table, op.recordId);
-        const before = versionsBefore.get(op.recordId) ?? version;
-        const hadVersionBefore = before < written;
-        if (!hadVersionBefore || op.expectedVersion !== before) {
-          throw new ConflictError({ reason: "version", recordId: op.recordId, version: before });
-        }
+        const values = writtenValues(table, op.values);
+        const version = await requireVersionBefore(applying, op);
         await requireLiveTargets(db, table, values, createdInBatch);
-        versionsBefore.set(op.recordId, before);
         const updatedAt = await updatedAtOf(db, table, op.recordId);
         const old = await replaceValues(db, table, op.recordId, values);
         await markWritten(db, table, op.recordId, written, at);
@@ -173,6 +211,22 @@ export const openTable = async <F extends FieldShapes>(
           },
         };
       }
+      case "deleteRecord": {
+        await requireVersionBefore(applying, op);
+        const deletedAlongside: Alongside = (holder) =>
+          holder.tableId === table.id &&
+          (holder.recordId === op.recordId || deletedInBatch.has(holder.recordId));
+        const linked = await linkedConflict(
+          db,
+          { tableId: table.id, recordId: op.recordId },
+          deletedAlongside,
+        );
+        if (linked !== undefined) throw linked;
+        return {
+          result: deleteRecordResult.parse({}),
+          change: { inverse: await deleteRow(db, table, op.recordId) },
+        };
+      }
     }
   };
 
@@ -184,6 +238,10 @@ export const openTable = async <F extends FieldShapes>(
     op: UpdateRecordInput<F>,
     options?: ApplyOptions,
   ): Promise<Applied<UpdateRecordResult>>;
+  function apply(
+    op: DeleteRecordInput,
+    options?: ApplyOptions,
+  ): Promise<Applied<DeleteRecordResult>>;
   function apply<
     const Ops extends readonly [RecordOperationInput<F>, ...RecordOperationInput<F>[]],
   >(op: RecordBatchInput<F, Ops>, options?: ApplyOptions): Promise<Applied<RecordBatchResult<Ops>>>;
@@ -191,11 +249,17 @@ export const openTable = async <F extends FieldShapes>(
     return queue.run(async () => {
       const { seq, result } = await journaled(db, clock, options, async (appended, at) => {
         const table = await current();
-        const versionsBefore = new Map<RecordId, Version>();
-        const createdInBatch = new Set<RecordId>();
+        const applying: Applying = {
+          seq: appended,
+          at,
+          table,
+          versionsBefore: new Map(),
+          createdInBatch: new Set(),
+          deletedInBatch: deletedIn(input),
+        };
         return changedOneOrBatch(
           await applyOneOrBatch(input, recordOperationOf(table), (op) =>
-            runRecordOperation(appended, at, table, versionsBefore, createdInBatch, op),
+            runRecordOperation(applying, op),
           ),
         );
       });

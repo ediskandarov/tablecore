@@ -34,7 +34,14 @@ import fc from "fast-check";
 import { z, ZodError } from "zod";
 
 import { expectedQuery, type ModelCondition } from "./queryModel.ts";
-import { rejectionOf, sequentially, untyped, untypedQuery, withTempFile } from "./support.ts";
+import {
+  recordTouch,
+  rejectionOf,
+  sequentially,
+  untyped,
+  untypedQuery,
+  withTempFile,
+} from "./support.ts";
 
 type Value = string | number | boolean | RecordId[];
 type Values = [FieldId, Value | null][];
@@ -85,7 +92,7 @@ type Inverse =
       values: Values;
     };
 type Effect = { inverse: Inverse; touches: Touch[] };
-type Scope = { tables: TableModel[]; table: TableModel };
+type Scope = { tables: TableModel[]; table: TableModel; deleting: RecordId[] };
 type Entry = {
   seq: number;
   undoes?: number;
@@ -119,7 +126,8 @@ type Rejection =
   | { by: "unknownId"; kind?: "seq"; path?: PropertyKey[] }
   | { by: "conflict"; seq: number; touched: Touch[] }
   | { by: "revision"; revision: number }
-  | { by: "version"; recordId: number; version: number };
+  | { by: "version"; recordId: number; version: number }
+  | { by: "linked"; recordId: number; touched: Touch[] };
 type Placeholder = (placeholderId: () => number, seq: number) => unknown;
 type Next = { seq: number; at: number };
 type Commit = (result: unknown, next: Next) => Effect;
@@ -153,6 +161,15 @@ const mostly = (likely: boolean) =>
   );
 
 const unknownId = 999_999;
+
+const firstPlaceholderId = 1_000_000;
+
+const withPlaceholderIds = (expected: Touch, received: Touch) =>
+  expected.kind === "record" &&
+  expected.recordId >= firstPlaceholderId &&
+  received.kind === "record"
+    ? { ...received, recordId: expected.recordId }
+    : received;
 
 const zod = (...paths: PropertyKey[][]): Rejection => ({ by: "zod", paths });
 const unknown: Rejection = { by: "unknownId" };
@@ -191,6 +208,23 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
       error instanceof ConflictError && { conflict: error.conflict, path: error.path },
     ).toEqual<unknown>({
       conflict: { reason: "version", recordId: rejection.recordId, version: rejection.version },
+      path: prefix,
+    });
+    return;
+  }
+  if (rejection.by === "linked") {
+    expect(error).toBeInstanceOf(ConflictError);
+    if (!(error instanceof ConflictError)) return;
+    const { conflict } = error;
+    const touched =
+      conflict.reason === "linked"
+        ? conflict.touched.map((touch, index) => {
+            const expected = rejection.touched[index];
+            return expected === undefined ? touch : withPlaceholderIds(expected, touch);
+          })
+        : [];
+    expect({ conflict: { ...conflict, touched }, path: error.path }).toEqual<unknown>({
+      conflict: { reason: "linked", recordId: rejection.recordId, touched: rejection.touched },
       path: prefix,
     });
     return;
@@ -258,7 +292,7 @@ const applyBatch = async <M>(
   const predicted = structuredClone(model);
   const plans: Plan[] = [];
   let failed = -1;
-  let nextPlaceholderId = 1_000_000;
+  let nextPlaceholderId = firstPlaceholderId;
   const placeholderId = () => nextPlaceholderId++;
   for (const step of steps) {
     const plan = step.plan(predicted, targets);
@@ -326,8 +360,8 @@ type Holding = { table: TableModel; field: LinkFieldModel };
 
 const isLinkModel = (field: FieldModel): field is LinkFieldModel => field.fieldType === "link";
 
-const liveLinkFields = (model: Model): Holding[] =>
-  model.tables
+const liveLinkFields = ({ tables }: { tables: readonly TableModel[] }): Holding[] =>
+  tables
     .flatMap((table) => table.fields.filter(isLinkModel).map((field) => ({ table, field })))
     .toSorted((a, b) => a.field.id - b.field.id);
 
@@ -715,12 +749,8 @@ type Stated = "current" | "missing" | -2 | -1 | 1 | 2;
 const unknownNameOf = (table: TableModel) =>
   ["a", "b", "c"].find((name) => !table.fields.some((field) => field.name === name)) ?? "id";
 
-const valuesOf = (
-  { table }: Scope,
-  targets: Scope,
-  choices: ValueChoice[],
-  unknownKey: boolean,
-) => {
+const valuesOf = (scope: Scope, targets: Scope, choices: ValueChoice[], unknownKey: boolean) => {
+  const { table } = scope;
   const written = new Map<string, { field: FieldModel; candidate: ValueCandidate }>();
   for (const choice of choices) {
     const field = pick(table.fields, choice.field);
@@ -748,11 +778,15 @@ const valuesOf = (
     rejection: paths.length > 0 ? zod(...paths) : undefined,
     missing: entries
       .toSorted((a, b) => table.fields.indexOf(a.field) - table.fields.indexOf(b.field))
-      .flatMap(({ field, candidate }) =>
-        !candidate.accepted && candidate.unknownAt !== undefined
-          ? [unknownAt("values", field.name, candidate.unknownAt)]
-          : [],
-      )[0],
+      .flatMap(({ field, candidate }) => {
+        const namesNoRecordIds =
+          field.fieldType !== "link" || (!candidate.accepted && candidate.unknownAt === undefined);
+        if (namesNoRecordIds) return [];
+        const live = scope.tables.find(({ id }) => id === field.targetTableId)?.records ?? [];
+        const ids = Array.isArray(candidate.input) ? candidate.input : [];
+        const at = ids.findIndex((id) => !live.some((record) => record.id === id));
+        return at === -1 ? [] : [unknownAt("values", field.name, at)];
+      })[0],
     written: entries.map(({ field }) => field.id).toSorted((a, b) => a - b),
     write: (record: RecordModel) => {
       for (const { field, candidate } of entries) {
@@ -888,6 +922,74 @@ class UpdateRecord implements Step<Scope> {
 
   toString() {
     return `updateRecord(${JSON.stringify([this.target, this.stated, this.choices, this.unknownKey])})`;
+  }
+}
+
+const linkedBy = (scope: Scope, recordId: RecordId) => {
+  const { table, deleting } = scope;
+  const holder = firstHolder(
+    scope,
+    { tableId: table.id, recordId },
+    (holding) =>
+      holding.tableId === table.id &&
+      (holding.recordId === recordId || deleting.includes(holding.recordId)),
+  );
+  return holder && recordTouch(holder.holding.table.id, holder.holdingRecord.id);
+};
+
+class DeleteRecord implements Step<Scope> {
+  constructor(
+    readonly target: number | null,
+    readonly stated: Stated,
+  ) {}
+
+  recordIdIn(targets: Scope) {
+    return pick(targets.table.records, this.target)?.id ?? recordId.parse(unknownId);
+  }
+
+  plan(scope: Scope, targets: Scope): Plan {
+    const { table } = scope;
+    const before = pick(targets.table.records, this.target);
+    const id = this.recordIdIn(targets);
+    const expectedVersion = statedVersion(this.stated, before?.version ?? 1);
+    const op = {
+      type: "deleteRecord",
+      recordId: id,
+      ...(expectedVersion === undefined ? {} : { expectedVersion }),
+    };
+    if (expectedVersion === undefined) return { op, outcome: zod(["expectedVersion"]) };
+    const record = table.records.find((record) => record.id === id);
+    if (before === undefined || record === undefined) return { op, outcome: unknown };
+    if (expectedVersion !== before.version) {
+      return { op, outcome: { by: "version", recordId: id, version: before.version } };
+    }
+    const holder = linkedBy(scope, id);
+    if (holder !== undefined) {
+      return { op, outcome: { by: "linked", recordId: id, touched: [holder] } };
+    }
+    return {
+      op,
+      outcome: accepted((applied) => {
+        expect(applied).toEqual({});
+        const { version, createdAt, updatedAt, values } = take(table.records, id);
+        return {
+          inverse: {
+            do: "insertRecord",
+            tableId: table.id,
+            recordId: id,
+            version,
+            createdAt,
+            updatedAt,
+            values: [...values],
+          },
+          touches: [],
+        };
+      }),
+    };
+  }
+
+  toString() {
+    return `deleteRecord(${JSON.stringify([this.target, this.stated])})`;
   }
 }
 
@@ -1115,7 +1217,11 @@ class RecordOperations extends Command {
     const table = pick(model.tables, this.target);
     if (table !== undefined) {
       const handle = untyped(await handleOf(real, table.id));
-      const scope: Scope = { tables: model.tables, table };
+      const before: Scope = { tables: model.tables, table, deleting: [] };
+      const deleting = this.steps.flatMap((step) =>
+        step instanceof DeleteRecord ? [step.recordIdIn(before)] : [],
+      );
+      const scope: Scope = { ...before, deleting };
       const applied = await this.mode.run(handle, scope, this.steps, options, nextOf(model));
       return applied && { ...applied, schema: false, viaDocument: false };
     }
@@ -1135,7 +1241,7 @@ class RecordOperations extends Command {
       deletedFields: [],
       records: [],
     };
-    const scope: Scope = { tables: [], table: deleted };
+    const scope: Scope = { tables: [], table: deleted, deleting: [] };
     const ops = this.steps.map((step) => step.plan(scope, scope).op);
     for (const op of this.mode.requests(ops)) {
       expectRejection(await rejectionOf(() => untyped(handle).apply(op, options)), unknown);
@@ -1487,12 +1593,6 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
 
 const conflict = (seq: number, touched: Touch[]): Rejection => ({ by: "conflict", seq, touched });
 
-const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
-  kind: "record",
-  tableId,
-  recordId,
-});
-
 const versionConflict = (
   model: Model,
   target: number,
@@ -1546,27 +1646,48 @@ const linksOf = (record: RecordModel, field: FieldModel) => {
   return Array.isArray(value) ? value : [];
 };
 
+type RecordKey = { tableId: TableId; recordId: RecordId };
+
+type Alongside = (record: RecordKey) => boolean;
+
+const alongside =
+  (entry: Entry, does: "deleteRecord" | "insertRecord"): Alongside =>
+  ({ tableId, recordId }) =>
+    entry.inverse.some((inverse) => inverse.do === does && isRecordOf(inverse, tableId, recordId));
+
+const firstHolder = (
+  { tables }: { tables: readonly TableModel[] },
+  { tableId, recordId }: RecordKey,
+  deletedAlongside: Alongside,
+) => {
+  const holdings = liveLinkFields({ tables })
+    .filter(({ field }) => field.targetTableId === tableId)
+    .toSorted((a, b) => a.table.id - b.table.id || a.field.id - b.field.id);
+  for (const holding of holdings) {
+    const holdingRecord = holding.table.records
+      .filter((record) => linksOf(record, holding.field).includes(recordId))
+      .filter((record) => !deletedAlongside({ tableId: holding.table.id, recordId: record.id }))
+      .toSorted(byId)[0];
+    if (holdingRecord !== undefined) return { holding, holdingRecord };
+  }
+  return undefined;
+};
+
 const holdingRecordConflict = (
   model: Model,
   later: Entry[],
-  tableId: TableId,
-  recordId: RecordId,
+  record: RecordKey,
+  deletedAlongside: Alongside,
 ) => {
-  for (const { table, field } of liveLinkFields(model)) {
-    if (field.targetTableId !== tableId) continue;
-    const holdingRecord = table.records
-      .filter((record) => linksOf(record, field).includes(recordId))
-      .toSorted(byId)[0];
-    if (holdingRecord === undefined) continue;
-    const seq = blame(
-      later,
-      (inverse) =>
-        wroteLink(table.id, holdingRecord.id, field.id)(inverse) ||
-        madeLive(table.id, field)(inverse),
-    );
-    return conflict(seq, [recordTouch(table.id, holdingRecord.id)]);
-  }
-  return undefined;
+  const holder = firstHolder(model, record, deletedAlongside);
+  if (holder === undefined) return undefined;
+  const { table, field } = holder.holding;
+  const { id } = holder.holdingRecord;
+  const seq = blame(
+    later,
+    (inverse) => wroteLink(table.id, id, field.id)(inverse) || madeLive(table.id, field)(inverse),
+  );
+  return conflict(seq, [recordTouch(table.id, id)]);
 };
 
 const removedRecord = (tableId: TableId, recordId: RecordId) => (inverse: Inverse) =>
@@ -1611,14 +1732,18 @@ const goneRecordConflict = (
 const goneTargetConflict = (
   model: Model,
   later: Entry[],
-  { tableId, recordId }: { tableId: TableId; recordId: RecordId },
+  { tableId, recordId }: RecordKey,
   values: Values,
+  restoredAlongside: Alongside,
 ) => {
   const written = new Map(values);
   for (const field of liveTable(model, tableId).fields.filter(isLinkModel)) {
     const value = written.get(field.id);
     if (!Array.isArray(value)) continue;
-    const gone = missingIn(model, field.targetTableId, value);
+    const restored = value.filter(
+      (id) => !restoredAlongside({ tableId: field.targetTableId, recordId: id }),
+    );
+    const gone = missingIn(model, field.targetTableId, restored);
     if (gone !== undefined) return goneRecordConflict(later, { tableId, field }, [recordId], gone);
   }
   return undefined;
@@ -1667,7 +1792,12 @@ const linkedTableConflict = (model: Model, later: Entry[], tableId: TableId) => 
   throw new Error("only a later entry makes a Link Field into the Table live");
 };
 
-const linkConflict = (model: Model, later: Entry[], inverse: Inverse): Rejection | undefined => {
+const linkConflict = (
+  model: Model,
+  later: Entry[],
+  entry: Entry,
+  inverse: Inverse,
+): Rejection | undefined => {
   switch (inverse.do) {
     case "deleteTable":
       return linkedTableConflict(model, later, inverse.tableId);
@@ -1687,9 +1817,15 @@ const linkConflict = (model: Model, later: Entry[], inverse: Inverse): Rejection
     }
     case "writeValues":
     case "insertRecord":
-      return goneTargetConflict(model, later, inverse, inverse.values);
+      return goneTargetConflict(
+        model,
+        later,
+        inverse,
+        inverse.values,
+        alongside(entry, "insertRecord"),
+      );
     case "deleteRecord":
-      return holdingRecordConflict(model, later, inverse.tableId, inverse.recordId);
+      return holdingRecordConflict(model, later, inverse, alongside(entry, "deleteRecord"));
     case "renameTable":
     case "deleteField":
     case "renameField":
@@ -1726,8 +1862,10 @@ const planUndo = (
     }
     const refused =
       inverse.do === "deleteTable"
-        ? (linkConflict(next, later, inverse) ?? versionConflict(next, target, later, inverse))
-        : (versionConflict(next, target, later, inverse) ?? linkConflict(next, later, inverse));
+        ? (linkConflict(next, later, entry, inverse) ??
+          versionConflict(next, target, later, inverse))
+        : (versionConflict(next, target, later, inverse) ??
+          linkConflict(next, later, entry, inverse));
     if (refused !== undefined) return refused;
     effects.push({ inverse: runInverse(next, inverse), touches: touchesOfInverse(inverse) });
   }
@@ -1883,6 +2021,9 @@ const statedArb = fc.oneof(
 
 const recordStepArb: fc.Arbitrary<Step<Scope>> = fc.oneof(
   valuesArb.map(([choices, unknownKey]) => new CreateRecord(choices, unknownKey)),
+  fc
+    .tuple(fc.option(fc.nat(), { freq: 8 }), statedArb)
+    .map(([target, stated]) => new DeleteRecord(target, stated)),
   fc
     .tuple(fc.option(fc.nat(), { freq: 8 }), statedArb, valuesArb)
     .map(

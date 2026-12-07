@@ -7,6 +7,8 @@ import {
   type CalendarDate,
   type CreateRecordResult,
   type CreateTableResult,
+  type DeleteRecordInput,
+  type DeleteRecordResult,
   type DocumentSchema,
   type Email,
   type FieldId,
@@ -509,6 +511,42 @@ describe("end-to-end types", () => {
         await table.apply({ type: "createRecord", expectedVersion: version, values: {} });
         // @ts-expect-error a write never takes version in values
         await table.apply({ type: "createRecord", values: { version } });
+      });
+    });
+  });
+
+  test("deleteRecord takes a RecordId and the Version it was based on, and returns only its seq", async () => {
+    await withNotes(async (table) => {
+      const created = await table.apply({ type: "createRecord", values: {} });
+      const { recordId: id, version } = created.result;
+      const deleting = { type: "deleteRecord", recordId: id, expectedVersion: version } as const;
+
+      expectTypeOf(await table.apply(deleting)).toEqualTypeOf<{
+        seq: Seq;
+        result: DeleteRecordResult;
+      }>();
+      expectTypeOf<DeleteRecordInput["recordId"]>().toEqualTypeOf<RecordId>();
+      expectTypeOf<DeleteRecordInput["expectedVersion"]>().toEqualTypeOf<Version>();
+
+      compileOnly(async () => {
+        expectTypeOf(
+          await table.apply({
+            type: "batch",
+            operations: [{ type: "createRecord", values: {} }, deleting],
+          }),
+        ).toEqualTypeOf<{ seq: Seq; result: [CreateRecordResult, DeleteRecordResult] }>();
+        // @ts-expect-error deleteRecord requires a RecordId, not a plain number
+        await table.apply({ type: "deleteRecord", recordId: 1, expectedVersion: version });
+        // @ts-expect-error deleteRecord requires an expectedVersion
+        await table.apply({ type: "deleteRecord", recordId: id });
+        // @ts-expect-error a plain number is not a Version
+        await table.apply({ type: "deleteRecord", recordId: id, expectedVersion: 1 });
+        // @ts-expect-error deleteRecord takes no values
+        await table.apply({ ...deleting, values: {} });
+        // @ts-expect-error deleteRecord takes no other property
+        await table.apply({ ...deleting, cascade: true });
+        // @ts-expect-error deleteRecord is a Record Operation, not a schema Operation
+        await (await openDocument(":memory:")).apply(deleting);
       });
     });
   });

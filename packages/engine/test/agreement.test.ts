@@ -5,11 +5,13 @@ import {
   type ColumnFieldType,
   columnFieldType,
   createRecordResult,
+  deleteRecord,
   engineOperators,
   type FieldType,
   operators,
   querySchemaOf,
   type RecordId,
+  recordOperation,
   recordSchemaOf,
   type TableId,
 } from "@tablecore/schema";
@@ -493,6 +495,82 @@ describe("client and engine agree on Queries", () => {
                 });
               }
             }
+          } finally {
+            await doc.close();
+          }
+        },
+      ),
+    );
+    expect(seen.accepted).toBeGreaterThan(0);
+    expect(seen.rejected).toBeGreaterThan(0);
+  });
+});
+
+const deleteCandidate = fc
+  .record(
+    {
+      recordId: fc.oneof(
+        { arbitrary: fc.integer({ min: 1, max: 4 }), weight: 6 },
+        fc.constantFrom(0, -1, 1.5, "1", null, 2 ** 53),
+      ),
+      expectedVersion: fc.oneof(
+        { arbitrary: fc.integer({ min: 1, max: 4 }), weight: 6 },
+        fc.constantFrom(0, -1, 2.5, "2", null),
+      ),
+    },
+    { requiredKeys: [] },
+  )
+  .chain((op) =>
+    rarely(fc.constantFrom({ values: {} }, { cascade: true }, { tableId: 1 })).map((extra) => ({
+      type: "deleteRecord",
+      ...op,
+      ...extra,
+    })),
+  );
+
+describe("client and engine agree on deleteRecord", () => {
+  test("deleteRecord from @tablecore/schema and table.apply accept and reject the same Operations", async () => {
+    const seen = { accepted: 0, rejected: 0 };
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(deleteCandidate, { minLength: 1, maxLength: 6 }),
+        async (candidates) => {
+          const doc = await openDocument(":memory:");
+          try {
+            const { result } = await doc.apply({
+              type: "createTable",
+              name: "things",
+              label: "Things",
+              fields: [{ name: "title", label: "Title", fieldType: "text" }],
+            });
+            const table = await doc.table(result.tableId);
+            for (const title of ["a", "b", "c"]) {
+              await table.apply({ type: "createRecord", values: { title } });
+            }
+            for (const candidate of candidates) {
+              const checked = deleteRecord.safeParse(candidate);
+              expect(recordOperation.safeParse(candidate).success).toBe(checked.success);
+              let error: unknown;
+              try {
+                await untyped(table).apply(candidate);
+              } catch (rejected) {
+                error = rejected;
+              }
+              if (checked.success) {
+                seen.accepted += 1;
+                expect({ candidate, zod: error instanceof ZodError }).toEqual({
+                  candidate,
+                  zod: false,
+                });
+              } else {
+                seen.rejected += 1;
+                expect({ candidate, engine: issuesOf(error) }).toEqual({
+                  candidate,
+                  engine: issuesOf(checked.error),
+                });
+              }
+            }
+            expect(await doc.checkInvariants()).toEqual([]);
           } finally {
             await doc.close();
           }

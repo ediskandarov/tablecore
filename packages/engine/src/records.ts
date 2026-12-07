@@ -15,6 +15,7 @@ import {
 } from "@tablecore/schema";
 
 import {
+  type ActionOf,
   type RecordTimes,
   recordTimes,
   type StoredValue,
@@ -237,7 +238,11 @@ export const insertRecord = async (
   return created;
 };
 
-export const deleteRow = async (db: Sqlite, table: TableMetadata, recordId: RecordId) => {
+export const deleteRow = async (
+  db: Sqlite,
+  table: TableMetadata,
+  recordId: RecordId,
+): Promise<ActionOf<"insertRecord">> => {
   const columns = await fieldColumnsOf(db, table);
   const [row] = await db.all(
     sql`SELECT ${joinSql([...engineColumnsSql, ...columns.map(({ column }) => quote(column))])} FROM ${quote(table.name)} WHERE ${idColumn} = ?`,
@@ -251,6 +256,9 @@ export const deleteRow = async (db: Sqlite, table: TableMetadata, recordId: Reco
   for (const [fieldId] of links) await deleteLinks(db, fieldId, recordId);
   await db.run(sql`DELETE FROM ${quote(table.name)} WHERE ${idColumn} = ?`, [recordId]);
   return {
+    type: "insertRecord",
+    tableId: table.id,
+    recordId,
     version: version.parse(row[engineColumn.version]),
     ...recordTimes.parse({
       createdAt: row[engineColumn.createdAt],

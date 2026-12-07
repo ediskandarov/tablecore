@@ -14,7 +14,7 @@ import {
   linkValuesIn,
   storedLinks,
 } from "./links.ts";
-import { linkFieldsInto, listLinkFields, liveTable } from "./metadata.ts";
+import { linkFieldsInto, liveLinkFieldsInto, liveTable } from "./metadata.ts";
 import type { Sqlite } from "./sqlite.ts";
 
 const isRecord = (action: Action, { tableId, recordId }: RecordRef) =>
@@ -47,26 +47,55 @@ const blamed = (later: Entry[], matches: (action: Action) => boolean) => {
   return entry.seq;
 };
 
+export type Alongside = (record: RecordRef) => boolean;
+
 const holdingRecordsLinking = async (db: Sqlite, holding: Holding, target: RecordRef) =>
   (await holdingRecordsOf(db, holding.field.id, target.recordId)).map((recordId): RecordRef => ({
     tableId: holding.tableId,
     recordId,
   }));
 
-export const holdingRecordConflict = async ({ db, later }: Undoing, record: RecordRef) => {
-  for (const { live, ...holding } of await listLinkFields(db)) {
-    if (!live || holding.field.targetTableId !== record.tableId) continue;
-    const [holdingRecord] = await holdingRecordsLinking(db, holding, record);
-    if (holdingRecord === undefined) continue;
-    const wrote = wroteLink(holding, holdingRecord);
-    const madeHoldingLive = madeLive(holding);
-    return new ConflictError({
-      reason: "undo",
-      seq: blamed(later, (action) => wrote(action) || madeHoldingLive(action)),
-      touched: touched.record(holdingRecord),
-    });
+const firstHolder = async (db: Sqlite, record: RecordRef, deletedAlongside: Alongside) => {
+  const holdings = (await liveLinkFieldsInto(db, record.tableId)).toSorted(
+    (a, b) => a.tableId - b.tableId || a.field.id - b.field.id,
+  );
+  for (const holding of holdings) {
+    const holdingRecord = (await holdingRecordsLinking(db, holding, record)).find(
+      (holder) => !deletedAlongside(holder),
+    );
+    if (holdingRecord !== undefined) return { holding, holdingRecord };
   }
   return undefined;
+};
+
+export const linkedConflict = async (
+  db: Sqlite,
+  record: RecordRef,
+  deletedAlongside: Alongside,
+) => {
+  const holder = await firstHolder(db, record, deletedAlongside);
+  if (holder === undefined) return undefined;
+  return new ConflictError({
+    reason: "linked",
+    recordId: record.recordId,
+    touched: touched.record(holder.holdingRecord),
+  });
+};
+
+export const holdingRecordConflict = async (
+  { db, later }: Undoing,
+  record: RecordRef,
+  deletedAlongside: Alongside,
+) => {
+  const holder = await firstHolder(db, record, deletedAlongside);
+  if (holder === undefined) return undefined;
+  const wrote = wroteLink(holder.holding, holder.holdingRecord);
+  const madeHoldingLive = madeLive(holder.holding);
+  return new ConflictError({
+    reason: "undo",
+    seq: blamed(later, (action) => wrote(action) || madeHoldingLive(action)),
+    touched: touched.record(holder.holdingRecord),
+  });
 };
 
 const goneRecordConflict = (
@@ -104,15 +133,21 @@ export const goneTargetConflict = async (
   { db, later }: Undoing,
   record: RecordRef,
   values: StoredValues,
+  restoredAlongside: Alongside,
 ) => {
   for (const { field, value } of linkValuesIn(
     (await liveTable(db, record.tableId))?.fields ?? [],
     values,
   )) {
-    const gone = await firstGoneTarget(db, await liveTable(db, field.targetTableId), value);
+    const tableId = field.targetTableId;
+    const gone = await firstGoneTarget(
+      db,
+      await liveTable(db, tableId),
+      value.filter((recordId) => !restoredAlongside({ tableId, recordId })),
+    );
     if (gone === undefined) continue;
     return goneRecordConflict(later, { tableId: record.tableId, field }, [record], {
-      tableId: field.targetTableId,
+      tableId,
       recordId: gone.recordId,
     });
   }

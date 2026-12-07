@@ -78,7 +78,7 @@ Document
   close(): Promise<void>                       // finishes the calls made before it; later calls reject with ClosedError
 
 Table<F>
-  apply(op: CreateRecordInput<F> | UpdateRecordInput<F>, options?: { expectedRevision?: Revision }): Promise<{ seq; result }>
+  apply(op: CreateRecordInput<F> | UpdateRecordInput<F> | DeleteRecordInput, options?: { expectedRevision?: Revision }): Promise<{ seq; result }>
   read(recordId: RecordId): Promise<RecordOf<F>>  // { id: RecordId; version: Version; created_at: Timestamp; updated_at: Timestamp; [name]: Value | null }; a link reads as RecordId[]
   query(query: QueryInput<F>): Promise<{ records: RecordOf<F>[]; rowCount: number; revision: Revision }>  // writes nothing
   recordSchema(): Promise<RecordSchema<F>>     // strict; writes use .omit({ id: true }).partial()
@@ -96,11 +96,12 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | `deleteField`  | `doc.apply`                | `fieldId`                                                               |                       |
 | `createRecord` | `table.apply`              | `values` (missing Fields have no Value)                                 | `recordId`, `version` |
 | `updateRecord` | `table.apply`              | `recordId`, `expectedVersion`, `values` (missing Fields unchanged)      | `version`             |
+| `deleteRecord` | `table.apply`              | `recordId`, `expectedVersion`                                           |                       |
 | `batch`        | `doc.apply`, `table.apply` | `operations`: schema Operations, or Record Operations of that Table     | tuple of results      |
 | `undo`         | `doc.apply`                | `seq` of any Journal entry; not inside a batch                          |                       |
 
 - Every call that touches a Document returns a `Promise`, and the calls of one Document run one at a time in the order they were made, reads included. Each `Promise` settles with its own call's result or error; a failed call leaves the queue running.
-- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion` and a refused undo are rejected with a `ConflictError` carrying its reason; an unknown id with an `UnknownIdError`; a clock reading that is not an integer of epoch milliseconds in years 0001–9999 fails the Operation, batch or undo with a `ClockError` carrying the reading; a call on a closed Document rejects with a `ClosedError`; all four are distinct from validation errors.
+- An invalid Operation or Value is rejected with a `ZodError` whose path names the offending Field; the Document is unchanged. A stale `expectedRevision`, a stale `expectedVersion`, a delete of a linked Record and a refused undo are rejected with a `ConflictError` carrying its reason (`revision`, `version`, `linked`, `undo`); an unknown id with an `UnknownIdError`; a clock reading that is not an integer of epoch milliseconds in years 0001–9999 fails the Operation, batch or undo with a `ClockError` carrying the reading; a call on a closed Document rejects with a `ClosedError`; all four are distinct from validation errors.
 - A **Timestamp** is a branded string, ISO 8601 UTC with milliseconds, `YYYY-MM-DDTHH:mm:ss.sssZ`, in years 0001–9999; it sorts as text in time order.
 - A **Query** (`table.query`) returns the Records of one Table matching all its conditions, sorted by its keys with missing Values last and `id` ascending as the last key, cut to its page, with the number of matching Records and the current Revision; `records` and `rowCount` come from one transaction, and it writes nothing. An invalid Query is a `ZodError` at its path in the Query, a stale `expectedRevision` a `ConflictError` of reason `revision`, checked first. Operators, Values and order per Field type: [Queries](queries.md).
 - Changing a Field's type is not an Operation yet.
@@ -109,9 +110,12 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 - A Link Field has no Column: its Links live in a link table named by its `fieldId` (ADR 0007), so renaming a Table or a Field leaves them in place.
 - `deleteTable` of a Table that live Link Fields of other Tables point at is rejected with a `ZodError` at `["tableId"]` whose message names those Fields as `<Table Name>.<Field Name>`; the Document is unchanged. A Link of a Table to itself does not block deleting it. Deleting the Link Fields first, in the same schema batch if wanted, lets the Table go.
 - Deleting a Link Field, or a Table that holds one, keeps its Links; undo brings them back exactly. Links of a deleted Link Field block nothing until that undo.
+- `deleteRecord` removes the Record with its Values and its Links, in live and soft-deleted Fields alike, and changes no other Record; ids are never reused. Checked in order: a `ZodError`; an `UnknownIdError` for an id that is not a Record of the Table; a `ConflictError` of reason `version` for a stale `expectedVersion`; a `ConflictError` of reason `linked`, with the `recordId` and `touched` holding the first Record, by Table id, Field id and Record id, that holds a live Link to it. A live Link is one of a live Link Field of a live Table. The Record's own Link to itself, and Links held by Records the same batch deletes, do not refuse it. A Host application finds the holding Records with a Query by `includes` and clears their Links first (ADR 0017).
+- In a batch, `deleteRecord` states the Version from before the batch, as `updateRecord` does, and deleting a Record created earlier in the batch is refused with reason `version`. A later Operation of the batch naming a deleted id is refused with an `UnknownIdError` at its path.
+- After a delete, `read`, `updateRecord` and `deleteRecord` of its id reject with an `UnknownIdError`, no Query returns it, `id in` skips it, and a Link to it is refused as above.
 - An undo that would leave a Link pointing at nothing is refused with a `ConflictError` of reason `undo`, naming the `seq` of the later entry in the way and what it touched; the Document is unchanged:
-  - undo of `createRecord` of a Record that a live Link Field points at: the entry that last wrote that Link, touching the Record that holds it;
-  - undo that would write back a Link to a Record that is gone: the entry that removed the Record, touching it;
+  - undo of `createRecord`, or redo of `deleteRecord`, of a Record that a live Link Field points at: the entry that last wrote that Link, touching the Record that holds it; a Link held by the Record itself, or by a Record the same entry removes, does not count;
+  - undo that would write back a Link to a Record that is gone, and that the same entry does not bring back: the entry that removed the Record, touching it;
   - undo of `deleteField` of a Link Field, or of `deleteTable` of a Table holding one: when its target Table is not live, the entry that deleted that Table, touching it; when a Record it points at is gone, the entry that removed the Record, touching it;
   - undo of `createTable`, or of the undo that restored a Table, while live Link Fields of other Tables point at that Table: the entry that made those Link Fields live, touching them.
 - A rename of a Name is an `ALTER TABLE … RENAME` in the same transaction as the Metadata change.
@@ -120,7 +124,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 ### Journal, `seq` and Revision (ADR 0010)
 
 - Every Operation of either kind is appended to one Journal; `seq` is its `INTEGER PRIMARY KEY AUTOINCREMENT`.
-- For Record Operations the Journal stores only the inverse: old Values of the changed Fields, or the created `recordId`. Every entry also records what it touched.
+- For Record Operations the Journal stores only the inverse: old Values of the changed Fields, the created `recordId`, or the deleted Record whole: its id, Values in every Column, Links in every Link Field, Version and Timestamps. Every entry also records what it touched.
 - The Revision is stored in the Document, grows by exactly 1 with each schema Operation, is unchanged by Record Operations, and never decreases, not even on undo.
 - `prune({ keepLast })` keeps the latest `keepLast` entries, ends undo of the dropped ones, and drops the Tables and Columns they soft-deleted. Neither counter resets.
 - Undo is `{ type: "undo", seq }`, appended to the Journal like any other Operation; see [Reversibility](reversibility.md).
@@ -150,6 +154,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 10 Constrained text types      | `url` and `email` Field types, `Url`, `Email` and `CalendarDate` brands on reads                                                    |
 | 12 Engine on Turso             | Turso driver, every call returns a `Promise`, one queue of calls per Document, Turso's own tables ignored by invariants             |
 | 13 Queries                     | `Table.query`, the Query schema, `querySchemaOf`                                                                                    |
+| 15 Record deletion             | `deleteRecord`, `ConflictError` of reason `linked`, undo of a delete                                                                |
 
 ## Testing Decisions
 
@@ -159,4 +164,4 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 
 ## Out of Scope
 
-Changing a Field's type, reordering Fields, deleting Records, Field options.
+Changing a Field's type, reordering Fields, Field options.

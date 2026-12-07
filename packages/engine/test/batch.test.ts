@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
+import {
+  ConflictError,
+  type Document,
+  openDocument,
+  type Table,
+  UnknownIdError,
+} from "@tablecore/engine";
 import {
   type CreateTableInput,
   type CreateTableResult,
@@ -14,6 +20,7 @@ import { z, ZodError } from "zod";
 
 import {
   notesTable,
+  rejectionOf,
   sequentially,
   testClock,
   untyped,
@@ -576,5 +583,143 @@ describe("Record batch with Links", () => {
         },
       ),
     );
+  });
+});
+
+const expectUnchanged = async (
+  doc: Document,
+  tasks: Table<TasksFields>,
+  before: Awaited<ReturnType<typeof readTasks>>,
+) => {
+  expect(await readTasks(tasks)).toEqual(before);
+  expect((await tasks.apply({ type: "createRecord", values: {} })).result.recordId).toBe(
+    recordId.parse(taskCount + 1),
+  );
+  expect(await doc.checkInvariants()).toEqual([]);
+};
+
+const readTasks = (tasks: Table<TasksFields>) =>
+  sequentially(ids(taskCount), (id) => tasks.read(recordId.parse(id)));
+
+const firstTask = recordId.parse(1);
+
+const secondTask = recordId.parse(2);
+
+describe("Record batch with deleteRecord", () => {
+  test("update then delete of one Record, both stating the Version from before the batch, deletes it, and undo brings it back as before", async () => {
+    await withLinkedTasks(async (doc, tasks) => {
+      const before = await readTasks(tasks);
+      const expectedVersion = (await tasks.read(firstTask)).version;
+
+      const applied = await tasks.apply({
+        type: "batch",
+        operations: [
+          { type: "updateRecord", recordId: firstTask, expectedVersion, values: { title: "x" } },
+          { type: "deleteRecord", recordId: firstTask, expectedVersion },
+        ],
+      });
+
+      expect(applied.result).toEqual([{ version: versionAt(applied.seq) }, {}]);
+      expect(await rejectionOf(() => tasks.read(firstTask))).toBeInstanceOf(UnknownIdError);
+      expect(await doc.checkInvariants()).toEqual([]);
+      await doc.apply({ type: "undo", seq: applied.seq });
+      expect(await readTasks(tasks)).toEqual(before);
+      expect(await doc.checkInvariants()).toEqual([]);
+    });
+  });
+
+  test("create then delete of the created Record is refused with reason version, as an update of it is", async () => {
+    await withLinkedTasks(async (doc, tasks) => {
+      const before = await readTasks(tasks);
+      const created = recordId.parse(taskCount + 1);
+
+      const error = await rejectionOf(() =>
+        tasks.apply({
+          type: "batch",
+          operations: [
+            { type: "createRecord", values: {} },
+            { type: "deleteRecord", recordId: created, expectedVersion: versionAt(1) },
+          ],
+        }),
+      );
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        conflict: { reason: "version", recordId: created },
+        path: ["operations", 1],
+      });
+      await expectUnchanged(doc, tasks, before);
+    });
+  });
+
+  test("an update, a second delete or a Link naming a Record deleted earlier in the batch is an UnknownIdError at its position", async () => {
+    for (const later of ["updateRecord", "deleteRecord", "link"] as const) {
+      await withLinkedTasks(async (doc, tasks) => {
+        const before = await readTasks(tasks);
+        const [first, second] = before.map(({ version }) => version);
+        const deleting = { type: "deleteRecord", recordId: firstTask, expectedVersion: first };
+        const naming = {
+          updateRecord: {
+            type: "updateRecord",
+            recordId: firstTask,
+            expectedVersion: first,
+            values: {},
+          },
+          deleteRecord: deleting,
+          link: {
+            type: "updateRecord",
+            recordId: secondTask,
+            expectedVersion: second,
+            values: { parent: [firstTask] },
+          },
+        };
+
+        const error = await rejectionOf(() =>
+          untyped(tasks).apply({ type: "batch", operations: [deleting, naming[later]] }),
+        );
+
+        expect(error).toBeInstanceOf(UnknownIdError);
+        expect(error).toMatchObject({
+          kind: "record",
+          id: firstTask,
+          path: ["operations", 1, ...(later === "link" ? ["values", "parent", 0] : [])],
+        });
+        await expectUnchanged(doc, tasks, before);
+      });
+    }
+  });
+
+  test("a Link to the Record written earlier in the batch refuses its delete with reason linked", async () => {
+    await withLinkedTasks(async (doc, tasks) => {
+      const before = await readTasks(tasks);
+      const [first, second] = before.map(({ version }) => version);
+      const tasksId = (await doc.schema()).tables.find(({ name }) => name === "tasks")?.id;
+
+      const error = await rejectionOf(() =>
+        untyped(tasks).apply({
+          type: "batch",
+          operations: [
+            {
+              type: "updateRecord",
+              recordId: secondTask,
+              expectedVersion: second,
+              values: { parent: [firstTask] },
+            },
+            { type: "deleteRecord", recordId: firstTask, expectedVersion: first },
+          ],
+        }),
+      );
+
+      expect(error).toBeInstanceOf(ConflictError);
+      expect(error).toMatchObject({
+        conflict: {
+          reason: "linked",
+          recordId: firstTask,
+          touched: [{ kind: "record", tableId: tasksId, recordId: secondTask }],
+        },
+        path: ["operations", 1],
+      });
+      await expectUnchanged(doc, tasks, before);
+    });
   });
 });
