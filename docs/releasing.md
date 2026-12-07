@@ -21,7 +21,7 @@ npm publish /tmp/tablecore-release/tablecore-tanstack-table-0.1.0.tgz
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-Publish in this order: the engine and the adapter depend on the schema. This first publish carries no provenance. Pushing the `v0.1.0` tag before trusted publishing is configured makes the Release workflow fail at `npm publish`; create the GitHub Release for it by hand instead (`gh release create v0.1.0 --generate-notes`), or push the tag only for the next release.
+Publish in this order: the engine and the adapter depend on the schema. This first publish carries no provenance. The Release workflow skips a version already on npm, so pushing the `v0.1.0` tag afterwards only creates its GitHub Release.
 
 ## Trusted publishing (once per package)
 
@@ -46,4 +46,4 @@ Then, under **Settings → Publishing access**, require two-factor authenticatio
    git push origin main vX.Y.Z
    ```
 
-The Release workflow (`.github/workflows/release.yml`) runs `bun run verify`, fails unless the tag is `v` followed by the version of all three packages, builds, packs and publishes them in order with provenance, and creates the GitHub Release with generated notes.
+The Release workflow (`.github/workflows/release.yml`) runs `bun run verify`, fails unless the tag is `v` followed by the version of all three packages, builds, packs and publishes them in order with provenance, and creates the GitHub Release with generated notes. A package whose version is already on npm is skipped, so if a release fails halfway, re-running the workflow for the same tag publishes the rest.
