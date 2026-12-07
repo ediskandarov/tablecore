@@ -64,6 +64,12 @@ export const openSqlite = async (path: string): Promise<Sqlite> => {
         throw error;
       }
     },
-    close: () => db.close(),
+    close: async () => {
+      try {
+        await db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      } finally {
+        await db.close();
+      }
+    },
   };
 };

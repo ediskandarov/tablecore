@@ -50,7 +50,7 @@ export const withNotes = (
   run: (table: Table<typeof notesTable.fields>, doc: Document) => Promise<void> | void,
 ) => withTable(notesTable, run);
 
-export const withTempFile = async <T>(run: (path: string) => Promise<T>): Promise<T> => {
+export const withTempFile = async <T>(run: (path: string) => Promise<T> | T): Promise<T> => {
   const directory = mkdtempSync(join(tmpdir(), "tablecore-"));
   try {
     return await run(join(directory, "document.sqlite"));
