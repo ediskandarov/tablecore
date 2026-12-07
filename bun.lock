@@ -28,11 +28,30 @@
         "zod": "^4.6.7",
       },
     },
+    "packages/tanstack-table": {
+      "name": "@tablecore/tanstack-table",
+      "version": "0.0.0",
+      "dependencies": {
+        "@tablecore/schema": "workspace:*",
+        "zod": "^4.6.7",
+      },
+      "devDependencies": {
+        "@tablecore/engine": "workspace:*",
+        "@tanstack/table-core": "8.21.3",
+      },
+      "peerDependencies": {
+        "@tanstack/table-core": "^8",
+      },
+    },
   },
   "packages": {
     "@tablecore/engine": ["@tablecore/engine@workspace:packages/engine"],
 
     "@tablecore/schema": ["@tablecore/schema@workspace:packages/schema"],
+
+    "@tablecore/tanstack-table": ["@tablecore/tanstack-table@workspace:packages/tanstack-table"],
+
+    "@tanstack/table-core": ["@tanstack/table-core@8.21.3", "", {}, "sha512-ldZXEhOBb8Is7xLs01fR3YEc3DERiz5silj8tnGkFZytt1abEvl/GhUmCE0PMLaMPTa3Jk4HbKmRlHmu+gCftg=="],
 
     "@tsconfig/bun": ["@tsconfig/bun@1.0.12", "", {}, "sha512-/7sosWfGyWpPtJGwQtTcq8piOWZF8Xjy57lx//8MGBdn5a03Q6qcDTcZ9Zo3Qv3Ui764mp1HZiMlL+RYU6WarA=="],
 

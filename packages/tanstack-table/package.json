@@ -1,0 +1,21 @@
+{
+  "name": "@tablecore/tanstack-table",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tablecore/schema": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tablecore/engine": "workspace:*",
+    "@tanstack/table-core": "8.21.3"
+  },
+  "peerDependencies": {
+    "@tanstack/table-core": "^8"
+  }
+}
