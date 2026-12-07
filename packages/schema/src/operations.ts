@@ -196,6 +196,17 @@ export type UpdateRecordInput<F extends FieldShapes = FieldShapes> = InputWith<
   { recordId: z.output<typeof recordId>; expectedVersion: Version; values: ValuesOf<F> }
 >;
 
+export const deleteRecord = z.strictObject({
+  type: z.literal("deleteRecord"),
+  recordId,
+  expectedVersion: version,
+});
+
+export type DeleteRecordInput = InputWith<
+  typeof deleteRecord,
+  { recordId: z.output<typeof recordId>; expectedVersion: Version }
+>;
+
 export const createRecordResult = z.strictObject({ recordId, version });
 
 export type CreateRecordResult = z.output<typeof createRecordResult>;
@@ -204,16 +215,25 @@ export const updateRecordResult = z.strictObject({ version });
 
 export type UpdateRecordResult = z.output<typeof updateRecordResult>;
 
-export const recordOperation = z.discriminatedUnion("type", [createRecord, updateRecord]);
+export const deleteRecordResult = z.strictObject({});
+
+export type DeleteRecordResult = z.output<typeof deleteRecordResult>;
+
+export const recordOperation = z.discriminatedUnion("type", [
+  createRecord,
+  updateRecord,
+  deleteRecord,
+]);
 
 export type RecordOperation = z.output<typeof recordOperation>;
 
 export type RecordOperationInput<F extends FieldShapes = FieldShapes> =
-  CreateRecordInput<F> | UpdateRecordInput<F>;
+  CreateRecordInput<F> | UpdateRecordInput<F> | DeleteRecordInput;
 
 type RecordResults = {
   createRecord: CreateRecordResult;
   updateRecord: UpdateRecordResult;
+  deleteRecord: DeleteRecordResult;
 };
 
 export type RecordResultOf<Op> = Op extends { readonly type: infer T extends keyof RecordResults }
