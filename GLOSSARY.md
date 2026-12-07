@@ -53,7 +53,7 @@ _Avoid_: title, display name
 ### Data
 
 **Record**:
-One entry of a **Table**, holding a **Value** for each of its **Fields**.
+One entry of a **Table**, holding a **Value** for each of its **Fields**, from its creation until it is deleted. A deleted Record's id is never given to another Record.
 _Avoid_: row, item, entry
 
 **Value**:
@@ -86,7 +86,7 @@ An **Operation** that reverses one earlier entry of the **Journal**; it is appen
 _Avoid_: rollback, revert
 
 **Conflict**:
-The reason a write or an **Undo** is refused: the schema has a newer **Revision** than the client expected, the **Record** has a newer **Version** than the write was based on, or what the Undo would restore has changed since.
+The reason a write or an **Undo** is refused: the schema has a newer **Revision** than the client expected, the **Record** has a newer **Version** than the write was based on, the Record to delete is still the target of a **Link**, or what the Undo would restore has changed since.
 
 **Prune**:
 To drop all but the latest entries of the **Journal**; entries dropped can no longer be undone, and **Tables** and **Fields** they deleted are removed for good.
