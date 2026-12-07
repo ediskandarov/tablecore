@@ -4,7 +4,7 @@ import { openDocument } from "@tablecore/engine";
 import { revision } from "@tablecore/schema";
 import { ZodError } from "zod";
 
-import { notesTable, withNotes } from "./support.ts";
+import { notesTable, rejectionOf, tableNameTaken, takenOf, withNotes } from "./support.ts";
 
 const issuePaths = async (attempt: () => Promise<unknown>) => {
   try {
@@ -65,13 +65,13 @@ describe("schema", () => {
     await doc.close();
   });
 
-  test("createTable rejects a Name already used by another Table", async () => {
+  test("createTable refuses a Name already used by another Table with a NameTakenError", async () => {
     await withNotes(async (_, doc) => {
       const before = await doc.schema();
 
-      expect(await issuePaths(() => doc.apply({ ...notesTable, label: "Again" }))).toEqual([
-        ["name"],
-      ]);
+      expect(
+        takenOf(await rejectionOf(() => doc.apply({ ...notesTable, label: "Again" }))),
+      ).toEqual(tableNameTaken("notes"));
       expect(await doc.schema()).toEqual(before);
     });
   });

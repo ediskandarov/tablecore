@@ -1,7 +1,7 @@
 import { batchOf } from "@tablecore/schema";
 import { z, ZodError } from "zod";
 
-import { ConflictError, UnknownIdError } from "./errors.ts";
+import { ConflictError, NameTakenError, UnknownIdError } from "./errors.ts";
 
 const batch = batchOf(z.unknown());
 
@@ -17,6 +17,9 @@ const atOperation = (index: number, error: unknown) => {
   }
   if (error instanceof UnknownIdError) {
     return new UnknownIdError(error.kind, error.id, [...prefix, ...error.path]);
+  }
+  if (error instanceof NameTakenError) {
+    return new NameTakenError(error.taken, [...prefix, ...error.path]);
   }
   if (error instanceof ConflictError) {
     return new ConflictError(error.conflict, [...prefix, ...error.path]);

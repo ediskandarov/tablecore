@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   ConflictError,
   type Document,
+  NameTakenError,
   openDocument,
   type Table,
   UnknownIdError,
@@ -124,6 +125,10 @@ type Real = {
 type Rejection =
   | { by: "zod"; paths: PropertyKey[][]; naming?: string[] }
   | { by: "unknownId"; kind?: "seq"; path?: PropertyKey[] }
+  | {
+      by: "nameTaken";
+      taken: { kind: "table"; name: string } | { kind: "field"; name: string; tableId: TableId };
+    }
   | { by: "conflict"; seq: number; touched: Touch[] }
   | { by: "revision"; revision: number }
   | { by: "version"; recordId: number; version: number }
@@ -174,6 +179,14 @@ const withPlaceholderIds = (expected: Touch, received: Touch) =>
 const zod = (...paths: PropertyKey[][]): Rejection => ({ by: "zod", paths });
 const unknown: Rejection = { by: "unknownId" };
 const unknownAt = (...path: PropertyKey[]): Rejection => ({ by: "unknownId", path });
+const tableNameTakenRejection = (name: string): Rejection => ({
+  by: "nameTaken",
+  taken: { kind: "table", name },
+});
+const fieldNameTakenRejection = (tableId: TableId, name: string): Rejection => ({
+  by: "nameTaken",
+  taken: { kind: "field", name, tableId },
+});
 const accepted = (commit: Commit, placeholder: Placeholder = () => ({})): Outcome => ({
   by: "none",
   placeholder,
@@ -244,6 +257,13 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
       ...(rejection.path ?? []),
     ]);
     if (rejection.kind !== undefined) expect(error).toHaveProperty("kind", rejection.kind);
+    return;
+  }
+  if (rejection.by === "nameTaken") {
+    expect(error).toBeInstanceOf(NameTakenError);
+    if (!(error instanceof NameTakenError)) return;
+    const { taken, path } = error;
+    expect({ taken, path }).toEqual<unknown>({ taken: rejection.taken, path: [...prefix, "name"] });
     return;
   }
   expect(error).toBeInstanceOf(ZodError);
@@ -423,12 +443,13 @@ class CreateTable implements Step<Model> {
     const planOf = (outcome: Outcome) => ({ op: { ...op, fields }, outcome });
     const invalid = invalidPaths({ name: this.name, label: this.label });
     if (invalid.length > 0) return planOf(zod(...invalid));
-    if (model.tables.some(({ name }) => name === op.name)) return planOf(zod(["name"]));
     const missing = fields.findIndex(
       (field) =>
         field.fieldType === "link" && !model.tables.some(({ id }) => id === field.targetTableId),
     );
     if (missing !== -1) return planOf(unknownAt("fields", missing, "targetTableId"));
+    if (model.tables.some(({ name }) => name === op.name))
+      return planOf(tableNameTakenRejection(op.name));
     return planOf(
       accepted(
         (applied) => {
@@ -484,12 +505,14 @@ class AddField implements Step<Model> {
     const invalid = invalidPaths({ name: this.name, label: this.label });
     if (invalid.length > 0) return { op, outcome: zod(...invalid) };
     if (table === undefined) return { op, outcome: unknown };
-    if (table.fields.some((other) => other.name === name)) return { op, outcome: zod(["name"]) };
     if (
       field.fieldType === "link" &&
       !model.tables.some((other) => other.id === field.targetTableId)
     ) {
       return { op, outcome: unknownAt("targetTableId") };
+    }
+    if (table.fields.some((other) => other.name === name)) {
+      return { op, outcome: fieldNameTakenRejection(table.id, name) };
     }
     return {
       op,
@@ -527,8 +550,11 @@ class RenameTable implements Step<Model> {
     const rejected = renameRejection(this.name, this.label);
     if (rejected !== undefined) return { op, outcome: rejected };
     if (table === undefined) return { op, outcome: unknown };
-    if (model.tables.some((other) => other !== table && other.name === rename.name)) {
-      return { op, outcome: zod(["name"]) };
+    if (
+      rename.name !== undefined &&
+      model.tables.some((other) => other !== table && other.name === rename.name)
+    ) {
+      return { op, outcome: tableNameTakenRejection(rename.name) };
     }
     return {
       op,
@@ -569,8 +595,11 @@ class RenameField implements Step<Model> {
     const found = lookupField(model, id);
     if (found === undefined) return { op, outcome: unknown };
     const { table, field } = found;
-    if (table.fields.some((other) => other !== field && other.name === rename.name)) {
-      return { op, outcome: zod(["name"]) };
+    if (
+      rename.name !== undefined &&
+      table.fields.some((other) => other !== field && other.name === rename.name)
+    ) {
+      return { op, outcome: fieldNameTakenRejection(table.id, rename.name) };
     }
     return {
       op,

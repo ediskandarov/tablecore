@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Document, openDocument } from "@tablecore/engine";
+import { type Document, NameTakenError, openDocument } from "@tablecore/engine";
 import {
   type FieldId,
   fieldId,
@@ -194,10 +194,6 @@ const kinds: { [K in Step["kind"]]: Kind<K> } = {
 
 const kindOf = <K extends Step["kind"]>(s: StepOf<K>): Kind<K> => kinds[s.kind];
 
-const isNameTaken = (error: unknown) =>
-  error instanceof ZodError &&
-  error.issues.every((issue) => issue.message.startsWith("This Name is already used"));
-
 const withNotesDocument = async (
   run: (doc: Document, target: RecordId) => Promise<void> | void,
 ) => {
@@ -236,8 +232,7 @@ describe("hostile input", () => {
             const outcome = await attempt(() => kind.apply(doc, target, s));
 
             if ("error" in outcome) {
-              expect(outcome.error).toBeInstanceOf(ZodError);
-              if (kind.isValid(s)) expect(isNameTaken(outcome.error)).toBe(true);
+              expect(outcome.error).toBeInstanceOf(kind.isValid(s) ? NameTakenError : ZodError);
               expect(await snapshot()).toEqual(before);
             } else {
               expect(kind.isValid(s)).toBe(true);

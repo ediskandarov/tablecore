@@ -28,7 +28,7 @@ const uniqueNames = (fields: readonly { name: string }[], ctx: z.RefinementCtx) 
   const seen = new Set<string>();
   for (const [index, { name }] of fields.entries()) {
     if (seen.has(name)) {
-      ctx.addIssue(nameTaken([index, "name"], name, "Field of the Table"));
+      ctx.addIssue(nameTaken([index, "name"], name, "field"));
     }
     seen.add(name);
   }

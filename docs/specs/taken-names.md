@@ -1,6 +1,6 @@
 # Guarantee 16: Taken Names
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
@@ -41,16 +41,19 @@ The engine refuses a taken Name with its own error class, next to `UnknownIdErro
 
 ### Error
 
-- `NameTakenError` is a new error class exported by `@tablecore/engine`, shaped like `UnknownIdError`:
+- `NameTakenError` is a new error class exported by `@tablecore/engine`, shaped like `ConflictError`: it parses its payload with the `takenName` schema of `@tablecore/schema`.
 
   ```ts
-  new NameTakenError(kind: "table" | "field", name: Name, path: readonly PropertyKey[], tableId?: TableId)
+  new NameTakenError(taken: TakenName, path?: readonly PropertyKey[])
+
+  type TakenName = { kind: "table"; name: Name } | { kind: "field"; name: Name; tableId: TableId };
   ```
 
-  - `kind` says where the Name is taken: among the live Tables of the Document, or among the live Fields of a Table.
-  - `tableId` is that Table, for `kind: "field"` only.
+  - `taken.kind` says where the Name is taken: among the live Tables of the Document, or among the live Fields of a Table.
+  - `taken.name` is the Name.
+  - `taken.tableId` is that Table, for `kind: "field"` only.
   - `path` points at the Name in the Operation: `["name"]`, or `["operations", i, "name"]` inside a Batch.
-  - Its message stays "This Name is already used by another Table" or "… another Field of the Table".
+  - Its message stays "This Name is already used by another Table" or "… another Field of the Table", from `takenNameMessage` of `@tablecore/schema`, which the `nameTaken` issue also uses.
   - It does not name the Table or Field that holds the Name; `schema()` shows it.
 
 - `operations.md` lists it among the errors that are distinct from validation errors, which become five.
@@ -58,7 +61,7 @@ The engine refuses a taken Name with its own error class, next to `UnknownIdErro
 ### Operations
 
 - `createTable` (its own Name), `addField`, `renameTable` and `renameField` refuse with `NameTakenError` when the Name is held, when they run, by another live Table of the Document, or by another live Field of the same Table. Inside a schema Batch the state is the one the earlier Operations of the Batch left.
-- Refusals come in this order: `ZodError` for invalid input, `ConflictError` of reason `revision`, `UnknownIdError`, then `NameTakenError`. After each, the Document is unchanged.
+- Refusals come in this order: `ConflictError` of reason `revision`, checked before the input is parsed (Guarantee 6), then `ZodError` for invalid input, `UnknownIdError`, also for a link target such as `targetTableId`, then `NameTakenError`. After each, the Document is unchanged.
 - Not taken, as today: a Table's or Field's own Name when it is renamed, the Name of a soft-deleted Table or Field, and a Field Name held by a Field of another Table.
 
 ### What stays
@@ -78,8 +81,8 @@ The engine refuses a taken Name with its own error class, next to `UnknownIdErro
 - **The race**: a property test starts two Operations at once on one Document, both taking one Name: arbitrary pairs of `createTable`, `addField` to one Table, `renameTable` and `renameField`. The first applies; the second rejects with `NameTakenError` of the right `kind`, `name`, `tableId` and `path`; `schema()` equals what the first alone gives, and `checkInvariants()` is empty. Prior art: `queue.test.ts`.
 - **Each Operation**: the cases in `names.test.ts` that expect a `ZodError` at `["name"]` for a taken Name expect `NameTakenError`. Examples: a rename to the own Name applies; the Name of a deleted Table or Field is free; one Field Name in two Tables is allowed; two Fields with one Name in one `createTable` stay a `ZodError`.
 - **Batch**: two `createTable` with one Name in one Batch reject with `NameTakenError` at `["operations", 1, "name"]`, and the Batch leaves the Document unchanged. Prior art: `batch.test.ts`.
-- **Order**: a stale `expectedRevision` with a taken Name gives `ConflictError` of reason `revision`; `addField` to an unknown Table with a taken Name gives `UnknownIdError`.
-- **Model-based test**: where the model expects a `ZodError` for a taken Name, it expects `NameTakenError` with the same fields. Prior art: `model.test.ts`.
+- **Order**: a stale `expectedRevision` with a taken Name gives `ConflictError` of reason `revision`; invalid input with a taken Name gives `ZodError`; `addField` to an unknown Table, or a Link Field to an unknown `targetTableId`, with a taken Name gives `UnknownIdError`.
+- **Model-based test**: where the model expected a `ZodError` for a taken Name, it expects `NameTakenError` with its `taken` and `path`. Prior art: `model.test.ts`.
 - **Undo**: an undo onto a taken Name still gives `ConflictError` of reason `undo`; existing tests keep proving it.
 - The whole suite runs on Turso (Guarantee 12).
 

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   ConflictError,
   type Document,
+  NameTakenError,
   openDocument,
   type Table,
   UnknownIdError,
@@ -22,6 +23,8 @@ import {
   notesTable,
   rejectionOf,
   sequentially,
+  tableNameTaken,
+  takenOf,
   testClock,
   untyped,
   versionAt,
@@ -34,7 +37,7 @@ const resultOf = (applied: unknown) => z.object({ result: z.unknown() }).parse(a
 
 const pathOf = (error: unknown) => {
   if (error instanceof ZodError) return error.issues.map((issue) => issue.path);
-  if (error instanceof UnknownIdError) return [error.path];
+  if (error instanceof UnknownIdError || error instanceof NameTakenError) return [error.path];
   throw error;
 };
 
@@ -66,6 +69,10 @@ const applyOneByOne = async (
 const expectSameRejection = (batch: unknown, oneByOne: { index: number; error: unknown }) => {
   expect(batch instanceof ZodError).toBe(oneByOne.error instanceof ZodError);
   expect(batch instanceof UnknownIdError).toBe(oneByOne.error instanceof UnknownIdError);
+  expect(batch instanceof NameTakenError).toBe(oneByOne.error instanceof NameTakenError);
+  if (batch instanceof NameTakenError && oneByOne.error instanceof NameTakenError) {
+    expect(batch.taken).toEqual(oneByOne.error.taken);
+  }
   expect(pathOf(batch)).toEqual(
     pathOf(oneByOne.error).map((path) => ["operations", oneByOne.index, ...path]),
   );
@@ -156,6 +163,23 @@ describe("schema batch", () => {
         (await attempt(() => untyped(doc).apply({ type: "batch", operations: [nested] }))).error,
       ).toBeInstanceOf(ZodError);
       expect(await doc.schema()).toEqual(before);
+    });
+  });
+
+  test("a Name an earlier Operation of the batch took is refused with a NameTakenError at its Operation, and changes nothing", async () => {
+    await withNotesDocument(async (doc) => {
+      const before = await doc.schema();
+      const tags = { type: "createTable", name: "tags", label: "Tags", fields: [] } as const;
+
+      expect(
+        takenOf(
+          await rejectionOf(() =>
+            doc.apply({ type: "batch", operations: [tags, { ...tags, label: "Again" }] }),
+          ),
+        ),
+      ).toEqual(tableNameTaken("tags", ["operations", 1, "name"]));
+      expect(await doc.schema()).toEqual(before);
+      expect(await doc.checkInvariants()).toEqual([]);
     });
   });
 });

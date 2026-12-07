@@ -3,7 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
+import {
+  type Document,
+  NameTakenError,
+  openDocument,
+  type Table,
+  UnknownIdError,
+} from "@tablecore/engine";
 import {
   type CreateTableInput,
   type CreateTableResult,
@@ -11,6 +17,7 @@ import {
   isEngineColumn,
   type RecordId,
   type TableId,
+  takenNameMessage,
   timestamp,
   type Touch,
   urlLimit,
@@ -138,6 +145,40 @@ export const rejectionOf = async (attempt: () => Promise<unknown>) => {
   }
   throw new Error("expected a rejection");
 };
+
+type Taken = {
+  taken: { kind: "table"; name: string } | { kind: "field"; name: string; tableId: number };
+  path: readonly PropertyKey[];
+  message: string;
+};
+
+export const takenOf = (error: unknown): Taken => {
+  if (!(error instanceof NameTakenError)) throw error;
+  const { taken, path, message } = error;
+  return { taken, path, message };
+};
+
+export const tableNameTaken = (name: string, path: PropertyKey[] = ["name"]): Taken => ({
+  taken: { kind: "table", name },
+  path,
+  message: takenNameMessage("table"),
+});
+
+export const fieldNameTaken = (
+  tableId: number,
+  name: string,
+  path: PropertyKey[] = ["name"],
+): Taken => ({
+  taken: { kind: "field", name, tableId },
+  path,
+  message: takenNameMessage("field"),
+});
+
+export const outcomeOf = (promise: Promise<unknown>) =>
+  promise.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
 
 export const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
   kind: "record",
