@@ -1,6 +1,6 @@
 # Guarantee 13: Queries
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
