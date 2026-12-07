@@ -57,9 +57,9 @@ An End user who adds a Record by mistake, or no longer needs one, cannot remove 
 
 - `deleteRecord` is a Record Operation of one Table, applied with `table.apply`:
 
-  | Operation      | Applied with  | Input                         | Result    |
-  | -------------- | ------------- | ----------------------------- | --------- |
-  | `deleteRecord` | `table.apply` | `recordId`, `expectedVersion` | `{ seq }` |
+  | Operation      | Applied with  | Input                         | Result                         |
+  | -------------- | ------------- | ----------------------------- | ------------------------------ |
+  | `deleteRecord` | `table.apply` | `recordId`, `expectedVersion` | none; `seq` as every Operation |
 
 - Its schema lives in `@tablecore/schema` next to `updateRecord`, with a branded `recordId` and a required `expectedVersion`; it has its own `apply` overload.
 - It removes the Record's Row, its Values, its Links in every Link Field of its Table, and its Values and Links in that Table's soft-deleted Fields. Nothing marks a Record as deleted: the Journal entry holds what an undo needs.
@@ -117,7 +117,7 @@ Checked in this order; each leaves the Document unchanged:
 - **Batch**: update then delete of one Record; create then delete; delete then update; a Link to the Record added earlier in the same Batch; each with the outcome above and an unchanged Document when refused. Prior art: `batch.test.ts`.
 - **Model-based test**: the `fc.commands` model gains a `deleteRecord` command, with the model refusing linked Records the same way, so deletes are checked among renames, deleted Fields and Tables, undo, prune and Queries. Prior art: `model.test.ts`.
 - **Schema agreement**: the `deleteRecord` schema from `@tablecore/schema` accepts and rejects the same Operations as the engine. Prior art: `agreement.test.ts`.
-- **Types**: `types.test.ts` proves that `deleteRecord` has its own overload returning `{ seq }`, takes a branded `recordId` and a required `expectedVersion`, and rejects extra properties with `@ts-expect-error`.
+- **Types**: `types.test.ts` proves that `deleteRecord` has its own overload returning an empty result, takes a branded `recordId` and a required `expectedVersion`, and rejects extra properties with `@ts-expect-error`.
 - The whole suite runs on Turso (Guarantee 12).
 
 ## Out of Scope

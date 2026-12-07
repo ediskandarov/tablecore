@@ -70,7 +70,7 @@ A Link is a new Field type. Its Value is an ordered list of `recordId`s of one t
 
 ### Refusals
 
-- **Undo of `createRecord`** of a Record that a live Link Field points at: `ConflictError` with reason `undo` and the `seq` of the later entry that wrote that Link.
+- **Undo of `createRecord`** of a Record that a live Link Field points at: `ConflictError` with reason `undo` and the `seq` of the later entry that wrote that Link. Links held by the Record itself, or by Records the same entry deletes, do not refuse it.
 - **Undo that would restore a Link to a Record that is gone**: `ConflictError` with reason `undo` and the `seq` of the later entry that removed it.
 - **Undo of `deleteField` of a Link Field, or of `deleteTable` of a Table holding one,** when its target Table is not live or a Record it points at is gone: `ConflictError` with reason `undo`. Links of a deleted Link Field do not block anything while it is deleted, not even an undo that brings back a Record holding one; the check happens at undo of the delete. For every refusal over a gone Record, the `seq` named is that of the later entry in effect that removed the Record; when the Record was removed before the undone entry, it is the later entry that made the Link Field or its Table live again, or else the later entry that brought back the Link to it. Such an entry always exists, so a refusal never fails to name one.
 - **`deleteTable` of a Table that live Link Fields of other Tables point at**: rejected with a `ZodError` at `["tableId"]` naming those Fields, like a taken Name. The Host application deletes those Link Fields first, in the same schema batch if it wants one Operation. A Link of a Table to itself does not block deleting that Table.
