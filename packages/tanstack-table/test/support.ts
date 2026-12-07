@@ -1,14 +1,17 @@
 import { type Document, openDocument, type Table } from "@tablecore/engine";
 import type { RecordOf, Revision, TableMetadata } from "@tablecore/schema";
 import {
-  type ColumnDef,
-  createTable,
-  getCoreRowModel,
-  getFilteredRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
+  columnFilteringFeature,
+  constructTable,
+  createFilteredRowModel,
+  createPaginatedRowModel,
+  createSortedRowModel,
+  rowPaginationFeature,
+  rowSortingFeature,
+  tableFeatures,
   type TableOptions,
 } from "@tanstack/table-core";
+import { storeReactivityBindings } from "@tanstack/table-core/store-reactivity-bindings";
 import { ZodError } from "zod";
 
 import { columnsOf, gridOptionsOf, type GridState, queryOf } from "../src/index.ts";
@@ -62,35 +65,33 @@ export const untypedGrid = (target: {
   updateOf(table: TableMetadata, record: unknown, columnId: string, value: unknown): unknown;
 }) => target;
 
-const gridOf = (
-  options: Omit<
-    TableOptions<RecordOf>,
-    | "state"
-    | "onStateChange"
-    | "renderFallbackValue"
-    | "getCoreRowModel"
-    | "getFilteredRowModel"
-    | "getSortedRowModel"
-    | "getPaginationRowModel"
-  > & { columns: ColumnDef<RecordOf>[] },
-  state: GridState,
-) => {
-  const grid = createTable<RecordOf>({
-    ...options,
-    state: {},
-    onStateChange: () => {},
-    renderFallbackValue: null,
-    autoResetPageIndex: false,
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
-  });
-  grid.setOptions((previous) => ({ ...previous, state: { ...grid.initialState, ...state } }));
+export const features = tableFeatures({
+  coreReactivityFeature: storeReactivityBindings(),
+  columnFilteringFeature,
+  rowSortingFeature,
+  rowPaginationFeature,
+  filteredRowModel: createFilteredRowModel(),
+  sortedRowModel: createSortedRowModel(),
+  paginatedRowModel: createPaginatedRowModel(),
+});
+
+type GridOptions = Pick<
+  TableOptions<typeof features, RecordOf>,
+  | "columns"
+  | "data"
+  | "getRowId"
+  | "rowCount"
+  | "manualFiltering"
+  | "manualSorting"
+  | "manualPagination"
+>;
+
+const gridOf = (options: GridOptions, state: GridState) => {
+  const grid = constructTable({ ...options, features, state, autoResetPageIndex: false });
   const rows = grid.getRowModel().rows;
   return {
-    ids: rows.map(({ id }) => id),
-    records: rows.map(({ original }) => original),
+    ids: rows.map((row) => row.id),
+    records: rows.map((row) => row.original),
     values: rows.map((row) => row.getAllCells().map((cell) => [cell.column.id, cell.getValue()])),
     rowCount: grid.getRowCount(),
   };
@@ -99,7 +100,7 @@ const gridOf = (
 export const inBrowser = (meta: TableMetadata, records: readonly RecordOf[], state: GridState) =>
   gridOf(
     {
-      columns: columnsOf(meta),
+      columns: columnsOf(features, meta),
       data: records.toSorted((a, b) => a.id - b.id),
       getRowId: (record) => String(record.id),
     },
@@ -111,7 +112,14 @@ export const onServer = async (
   meta: TableMetadata,
   revision: Revision,
   state: GridState,
-) => gridOf(gridOptionsOf(meta, await table.query(queryOf(meta, state, revision))), state);
+) =>
+  gridOf(
+    {
+      columns: columnsOf(features, meta),
+      ...gridOptionsOf(await table.query(queryOf(meta, state, revision))),
+    },
+    state,
+  );
 
 export const tasksTable = {
   type: "createTable",

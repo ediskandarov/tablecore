@@ -13,15 +13,15 @@ None.
 
 ## Acceptance criteria
 
-- [ ] `@tanstack/table-core` is a peer dependency `^9` and a development dependency pinned at 9.3.1; nothing of v8 remains.
-- [ ] `columnsOf(features, table)` returns columns typed for the host's features; features without `columnFilteringFeature` or `rowSortingFeature` are a compile error, proved with `@ts-expect-error`.
-- [ ] Columns carry `sortFn`, `sortUndefined: "last"` and their own `filterFn`; no column looks up its sort direction.
-- [ ] `ColumnMeta` is augmented with the v9 type parameters, and `meta.fieldType` and `meta.operators` are typed for the host.
-- [ ] `gridOptionsOf(result)` returns `data`, `rowCount`, `getRowId` and the three manual modes, and no columns.
-- [ ] `GridState` is `{ sorting: SortingState; columnFilters: ColumnFiltersState; pagination: PaginationState }`.
-- [ ] Tests build their tables with `constructTable` and the host's features, and the browser-equals-server property passes on 9.3.1.
-- [ ] An example sorts by several keys whose first has missing Values, ascending and descending, and the browser and the server agree.
-- [ ] An empty filter value still removes the filter in v9, where only `autoRemove` decides.
-- [ ] If an `as` is needed on the result of `columnsOf`, there is exactly one, and `CLAUDE.md` names the exception; `CLAUDE.md` says TanStack Table v9.
-- [ ] Every package is at version 0.2.0 and `bun.lock` matches.
-- [ ] `bun run verify` and `bun run test:deep` pass.
+- [x] `@tanstack/table-core` is a peer dependency `^9` and a development dependency pinned at 9.3.1; nothing of v8 remains.
+- [x] `columnsOf(features, table)` returns columns typed for the host's features; features without `columnFilteringFeature` or `rowSortingFeature` are a compile error, proved with `@ts-expect-error`.
+- [x] Columns carry `sortFn`, `sortUndefined: "last"` and their own `filterFn`; no column looks up its sort direction.
+- [x] `ColumnMeta` is augmented with the v9 type parameters, and `meta.fieldType` and `meta.operators` are typed for the host.
+- [x] `gridOptionsOf(result)` returns `data`, `rowCount`, `getRowId` and the three manual modes, and no columns.
+- [x] `GridState` is `{ sorting: SortingState; columnFilters: ColumnFiltersState; pagination: PaginationState }`.
+- [x] Tests build their tables with `constructTable` and the host's features, and the browser-equals-server property passes on 9.3.1.
+- [x] An example sorts by several keys whose first has missing Values, ascending and descending, and the browser and the server agree.
+- [x] An empty filter value still removes the filter in v9, where only `autoRemove` decides.
+- [x] If an `as` is needed on the result of `columnsOf`, there is exactly one, and `CLAUDE.md` names the exception; `CLAUDE.md` says TanStack Table v9.
+- [x] Every package is at version 0.2.0 and `bun.lock` matches.
+- [x] `bun run verify` and `bun run test:deep` pass.

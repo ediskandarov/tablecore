@@ -1,6 +1,6 @@
 {
   "name": "@tablecore/engine",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Keeps user-defined tables, fields and records in one SQLite file, changed by Operations and read by Queries.",
   "keywords": [
     "database",

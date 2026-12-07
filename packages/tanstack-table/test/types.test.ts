@@ -1,6 +1,7 @@
 import { describe, expectTypeOf, test } from "bun:test";
 
 import {
+  type Operator,
   type QueryInput,
   type RecordOf,
   type Revision,
@@ -8,14 +9,39 @@ import {
   type UpdateRecordInput,
   type UpdateRecordResult,
 } from "@tablecore/schema";
-import { type ColumnDef, createTable, getCoreRowModel, type Row } from "@tanstack/table-core";
+import {
+  type ColumnDef,
+  columnFilteringFeature,
+  columnVisibilityFeature,
+  constructTable,
+  type Row,
+  rowSortingFeature,
+  tableFeatures,
+} from "@tanstack/table-core";
+import { storeReactivityBindings } from "@tanstack/table-core/store-reactivity-bindings";
 
-import { columnsOf, gridOptionsOf, type GridState, queryOf, updateOf } from "../src/index.ts";
+import {
+  columnsOf,
+  type ColumnType,
+  gridOptionsOf,
+  type GridState,
+  queryOf,
+  updateOf,
+} from "../src/index.ts";
 import { described, tasksTable, withDocument } from "./support.ts";
 
 const compileOnly = (_check: () => unknown) => {};
 
 type Fields = typeof tasksTable.fields;
+
+const features = tableFeatures({
+  coreReactivityFeature: storeReactivityBindings(),
+  columnFilteringFeature,
+  rowSortingFeature,
+  columnVisibilityFeature,
+});
+
+type Features = typeof features;
 
 const state: GridState = {
   sorting: [{ id: "title", desc: true }],
@@ -35,26 +61,28 @@ describe("adapter types", () => {
       expectTypeOf(query).toExtend<Parameters<typeof tasks.query>[0]>();
       const queried = await tasks.query(query);
 
-      const options = gridOptionsOf(meta, queried);
+      const columns = columnsOf<Features, Fields>(features, meta);
+      expectTypeOf(columns).toEqualTypeOf<ColumnDef<Features, RecordOf<Fields>>[]>();
+      const withActions: ColumnDef<Features, RecordOf<Fields>>[] = [
+        ...columns,
+        { id: "actions", enableHiding: false },
+      ];
+
+      const options = gridOptionsOf(queried);
       expectTypeOf(options.data).toEqualTypeOf<RecordOf<Fields>[]>();
-      expectTypeOf(options.columns).toEqualTypeOf<ColumnDef<RecordOf<Fields>>[]>();
       expectTypeOf(options.rowCount).toEqualTypeOf<number>();
       expectTypeOf(options.manualFiltering).toEqualTypeOf<true>();
       expectTypeOf(options.manualSorting).toEqualTypeOf<true>();
       expectTypeOf(options.manualPagination).toEqualTypeOf<true>();
-      expectTypeOf(columnsOf<Fields>(meta)).toEqualTypeOf<ColumnDef<RecordOf<Fields>>[]>();
 
-      const grid = createTable({
-        ...options,
-        state: {},
-        onStateChange: () => {},
-        renderFallbackValue: null,
-        getCoreRowModel: getCoreRowModel(),
-      });
-      expectTypeOf(grid.getRowModel().rows).toEqualTypeOf<Row<RecordOf<Fields>>[]>();
+      const grid = constructTable({ ...options, features, columns: withActions, state });
+      expectTypeOf(grid.getRowModel().rows).toEqualTypeOf<Row<Features, RecordOf<Fields>>[]>();
       expectTypeOf(grid.getRowModel().rows[0]?.original.estimate).toEqualTypeOf<
         number | null | undefined
       >();
+      const columnMeta = grid.getColumn("title")?.columnDef.meta;
+      expectTypeOf(columnMeta?.fieldType).toEqualTypeOf<ColumnType | undefined>();
+      expectTypeOf(columnMeta?.operators).toEqualTypeOf<readonly Operator[] | undefined>();
 
       const { recordId } = (await tasks.apply({ type: "createRecord", values: {} })).result;
       const record = await tasks.read(recordId);
@@ -80,7 +108,14 @@ describe("adapter types", () => {
         // @ts-expect-error a Record has an id and a Version
         updateOf(meta, { title: "a" }, "title", "a");
         // @ts-expect-error grid options come from a Query result
-        gridOptionsOf(meta, { records: [] });
+        gridOptionsOf({ records: [] });
+        // @ts-expect-error columns need row sorting for their sortFn
+        columnsOf(tableFeatures({ columnFilteringFeature }), meta);
+        // @ts-expect-error columns need column filtering for their filterFn
+        columnsOf(tableFeatures({ rowSortingFeature }), meta);
+        const other = tableFeatures({ columnFilteringFeature, rowSortingFeature });
+        // @ts-expect-error columns are typed for the features they were built for
+        constructTable({ features: other, columns, data: options.data });
       });
       expectTypeOf<Parameters<typeof queryOf>[2]>().toEqualTypeOf<Revision>();
     });

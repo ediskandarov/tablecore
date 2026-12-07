@@ -6,7 +6,7 @@ TypeScript monorepo with Bun workspaces.
 
 - `packages/schema` — `@tablecore/schema`: Zod schemas, types and code shared by client and server
 - `packages/engine` — `@tablecore/engine`: SQLite, operations, queries
-- `packages/tanstack-table` — `@tablecore/tanstack-table`: pure functions between TanStack Table v8 and a Table: columns, grid state to Query, result to grid options, cell edit to Operation
+- `packages/tanstack-table` — `@tablecore/tanstack-table`: pure functions between TanStack Table v9 and a Table: columns, grid state to Query, result to grid options, cell edit to Operation
 - `GLOSSARY.md` — domain terms
 - `docs/adr/` — architecture decisions
 - `docs/specs/` — guarantees (one spec each) and their tickets
@@ -42,7 +42,7 @@ TypeScript monorepo with Bun workspaces.
   - Brand ids and Names with `.brand()`. A brand comes only from `parse` or an engine result, so a plain number never stands in for an id.
   - Give each Operation its own `apply` overload, so every call gets excess-property checks and its own result type.
   - Validate with Zod at runtime as well: types guide the caller, Zod guards the engine.
-  - Assert types with `as` only where a schema is derived from runtime Metadata.
+  - Assert types with `as` only where a schema is derived from runtime Metadata, and once on the result of `columnsOf`, which widens columns built for `GridFeatures` to the Host application's TanStack Table v9 features.
   - Prove types in `packages/engine/test/types.test.ts` with `expectTypeOf` and `@ts-expect-error`. Tests that send invalid input on purpose go through `untyped()`.
 
 ## Agent skills

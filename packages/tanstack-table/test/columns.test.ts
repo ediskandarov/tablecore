@@ -1,25 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
-import { engineOperators, operators, type RecordOf } from "@tablecore/schema";
-import { createTable, getCoreRowModel } from "@tanstack/table-core";
+import { engineOperators, operators, type RecordOf, type TableMetadata } from "@tablecore/schema";
+import { constructTable } from "@tanstack/table-core";
 
 import { columnsOf, gridOptionsOf } from "../src/index.ts";
-import { withTasks } from "./support.ts";
+import { features, withTasks } from "./support.ts";
 
-const gridOf = (columns: ReturnType<typeof columnsOf>, data: RecordOf[]) =>
-  createTable<RecordOf>({
-    columns,
-    data,
-    state: {},
-    onStateChange: () => {},
-    renderFallbackValue: null,
-    getCoreRowModel: getCoreRowModel(),
-  });
+const gridOf = (meta: TableMetadata, data: RecordOf[]) =>
+  constructTable({ features, columns: columnsOf(features, meta), data });
 
 describe("columns follow the Table's Metadata", () => {
   test("one column per live Field in Metadata order, then id, created_at and updated_at", async () => {
     await withTasks(({ meta }) => {
-      const columns = columnsOf(meta).map(({ id, header, meta: columnMeta }) => ({
+      const columns = columnsOf(features, meta).map(({ id, header, meta: columnMeta }) => ({
         id,
         header,
         meta: columnMeta,
@@ -68,7 +61,7 @@ describe("columns follow the Table's Metadata", () => {
           meta: { fieldType: "updated_at", operators: ["eq", "before", "after"] },
         },
       ]);
-      for (const { meta: columnMeta } of columnsOf(meta)) {
+      for (const { meta: columnMeta } of columnsOf(features, meta)) {
         const type = columnMeta?.fieldType;
         const expected =
           type === "id" || type === "created_at" || type === "updated_at"
@@ -90,7 +83,7 @@ describe("columns follow the Table's Metadata", () => {
       const { tables } = await doc.schema();
       const changed = tables.find(({ id }) => id === meta.id);
       if (changed === undefined) throw new Error("tasks is described");
-      const columns = columnsOf(changed);
+      const columns = columnsOf(features, changed);
       expect(columns.map(({ id }) => id)).toEqual([
         "cost",
         "done",
@@ -108,7 +101,7 @@ describe("columns follow the Table's Metadata", () => {
 
   test("a Link cannot be sorted, every other column can, and every column can be filtered", async () => {
     await withTasks(({ meta }) => {
-      const grid = gridOf(columnsOf(meta), []);
+      const grid = gridOf(meta, []);
       expect(
         Object.fromEntries(grid.getAllLeafColumns().map((c) => [c.id, c.getCanSort()])),
       ).toEqual({
@@ -135,7 +128,7 @@ describe("columns follow the Table's Metadata", () => {
         values: { estimate: 0, done: false, parent: [first.recordId] },
       });
       const records = [await tasks.read(first.recordId), await tasks.read(second.recordId)];
-      const grid = gridOf(columnsOf(meta), records);
+      const grid = gridOf(meta, records);
       const cells = grid
         .getRowModel()
         .rows.map((row) =>
@@ -172,9 +165,11 @@ describe("columns follow the Table's Metadata", () => {
 
   test("an empty filter value removes the filter, any other keeps it", async () => {
     await withTasks(({ meta }) => {
-      const grid = gridOf(columnsOf(meta), []);
-      const removes = (id: string, value: unknown) =>
-        grid.getColumn(id)?.getFilterFn()?.autoRemove?.(value);
+      const removes = (id: string, value: unknown) => {
+        const grid = gridOf(meta, []);
+        grid.getColumn(id)?.setFilterValue(value);
+        return grid.store.state.columnFilters.length === 0;
+      };
       expect(removes("title", "")).toBe(true);
       expect(removes("estimate", [undefined, undefined])).toBe(true);
       expect(removes("due", [])).toBe(true);
@@ -188,8 +183,8 @@ describe("columns follow the Table's Metadata", () => {
 });
 
 describe("grid options from a Query result", () => {
-  test("rows are the Records with their ids, the count is the Query's and every manual mode is on", async () => {
-    await withTasks(async ({ tasks, meta }) => {
+  test("rows are the Records with their ids, the count is the Query's, every manual mode is on and no columns", async () => {
+    await withTasks(async ({ tasks }) => {
       for (const title of ["b", "a", "c"]) {
         await tasks.apply({ type: "createRecord", values: { title } });
       }
@@ -197,16 +192,17 @@ describe("grid options from a Query result", () => {
         sort: [{ field: "title" }],
         page: { index: 0, size: 2 },
       });
-      const options = gridOptionsOf(meta, result);
-      expect(options).toMatchObject({
+      const options = gridOptionsOf(result);
+      const { getRowId, ...rest } = options;
+      expect(rest).toEqual({
         data: result.records,
         rowCount: 3,
         manualFiltering: true,
         manualSorting: true,
         manualPagination: true,
       });
-      expect(options.columns.map(({ id }) => id)).toEqual(columnsOf(meta).map(({ id }) => id));
-      expect(result.records.map(options.getRowId)).toEqual(["2", "1"]);
+      expect(options).not.toHaveProperty("columns");
+      expect(result.records.map(getRowId)).toEqual(["2", "1"]);
     });
   });
 });

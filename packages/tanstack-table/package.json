@@ -1,7 +1,7 @@
 {
   "name": "@tablecore/tanstack-table",
-  "version": "0.1.1",
-  "description": "Pure functions between TanStack Table v8 and a tablecore Table.",
+  "version": "0.2.0",
+  "description": "Pure functions between TanStack Table v9 and a tablecore Table.",
   "keywords": [
     "data-grid",
     "spreadsheet",
@@ -38,10 +38,10 @@
   },
   "devDependencies": {
     "@tablecore/engine": "workspace:*",
-    "@tanstack/table-core": "8.21.3"
+    "@tanstack/table-core": "9.3.1"
   },
   "peerDependencies": {
-    "@tanstack/table-core": "^8"
+    "@tanstack/table-core": "^9"
   },
   "engines": {
     "node": ">=22"

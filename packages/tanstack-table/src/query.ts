@@ -5,12 +5,16 @@ import {
   type Revision,
   type TableMetadata,
 } from "@tablecore/schema";
-import type { TableState } from "@tanstack/table-core";
+import type { ColumnFiltersState, PaginationState, SortingState } from "@tanstack/table-core";
 import { z } from "zod";
 
 import { filterValueOf, gridColumnsOf, nonEmpty, type Part, pathOf } from "./rules.ts";
 
-export type GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">;
+export type GridState = {
+  sorting: SortingState;
+  columnFilters: ColumnFiltersState;
+  pagination: PaginationState;
+};
 
 const filteredOnce = (filters: readonly { id: string }[], ctx: z.RefinementCtx) => {
   const seen = new Set<string>();
