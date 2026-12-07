@@ -1,8 +1,11 @@
 import { describe, expectTypeOf, test } from "bun:test";
 
 import {
+  type DeleteRecordInput,
+  type DeleteRecordResult,
   type Operator,
   type QueryInput,
+  type RecordBatchInput,
   type RecordOf,
   type Revision,
   revision,
@@ -23,6 +26,7 @@ import { storeReactivityBindings } from "@tanstack/table-core/store-reactivity-b
 import {
   columnsOf,
   type ColumnType,
+  deleteOf,
   gridOptionsOf,
   type GridState,
   queryOf,
@@ -50,7 +54,7 @@ const state: GridState = {
 };
 
 describe("adapter types", () => {
-  test("rows are RecordOf<F>, queryOf gives what table.query takes and updateOf what table.apply takes", async () => {
+  test("rows are RecordOf<F>, queryOf gives what table.query takes, updateOf and deleteOf what table.apply takes", async () => {
     await withDocument(async (doc) => {
       const { result } = await doc.apply(tasksTable);
       const tasks = await doc.table(result.tableId);
@@ -96,6 +100,15 @@ describe("adapter types", () => {
       expectTypeOf((await anyTable.query(anyQuery)).records).toEqualTypeOf<RecordOf[]>();
       await anyTable.apply(updateOf(meta, await anyTable.read(recordId), "title", "b"));
 
+      const other = (await tasks.apply({ type: "createRecord", values: {} })).result.recordId;
+      const deletion = deleteOf([await tasks.read(recordId), await tasks.read(other)]);
+      expectTypeOf(deletion).toEqualTypeOf<
+        RecordBatchInput<Fields, readonly [DeleteRecordInput, ...DeleteRecordInput[]]>
+      >();
+      expectTypeOf((await tasks.apply(deletion)).result).toEqualTypeOf<
+        [DeleteRecordResult, ...DeleteRecordResult[]]
+      >();
+
       compileOnly(() => {
         // @ts-expect-error a plain number is not a Revision
         queryOf(meta, state, 1);
@@ -107,6 +120,10 @@ describe("adapter types", () => {
         queryOf(meta, state, revision);
         // @ts-expect-error a Record has an id and a Version
         updateOf(meta, { title: "a" }, "title", "a");
+        // @ts-expect-error a deletion has a Record
+        deleteOf([]);
+        // @ts-expect-error a Record has an id and a Version from the engine
+        deleteOf([{ id: 1, version: 1 }]);
         // @ts-expect-error grid options come from a Query result
         gridOptionsOf({ records: [] });
         // @ts-expect-error columns need row sorting for their sortFn

@@ -63,6 +63,7 @@ export const untyped = (target: { apply(op: unknown): Promise<unknown> }) => tar
 export const untypedGrid = (target: {
   queryOf(table: TableMetadata, state: unknown, revision: Revision): unknown;
   updateOf(table: TableMetadata, record: unknown, columnId: string, value: unknown): unknown;
+  deleteOf(records: unknown): unknown;
 }) => target;
 
 export const features = tableFeatures({
