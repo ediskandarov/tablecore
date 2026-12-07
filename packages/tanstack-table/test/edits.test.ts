@@ -6,6 +6,7 @@ import { z, ZodError } from "zod";
 
 import * as adapter from "../src/index.ts";
 import { deleteOf, updateOf } from "../src/index.ts";
+import { nonEmpty } from "../src/rules.ts";
 import {
   issuePaths,
   rejectionOf,
@@ -137,12 +138,6 @@ describe("a cell edit becomes an updateRecord with the Record's Version", () => 
   );
 });
 
-const nonEmpty = <T>(items: readonly T[]): readonly [T, ...T[]] => {
-  const [first, ...rest] = items;
-  if (first === undefined) throw new Error("a selection has a Record");
-  return [first, ...rest];
-};
-
 const createTasks = async (tasks: Table, parents: readonly (readonly number[])[]) => {
   const ids = await sequentially(parents, async (_, index) => {
     const { result } = await tasks.apply({ type: "createRecord", values: { title: `t${index}` } });
@@ -165,22 +160,22 @@ const createTasks = async (tasks: Table, parents: readonly (readonly number[])[]
 const allRecords = async (tasks: Table) =>
   (await tasks.query({ page: { index: 0, size: 500 } })).records;
 
-const linkedFromOutsideOnly = (
+const closedUnderIncomingLinks = (
   parents: readonly (readonly number[])[],
   seeds: readonly number[],
 ) => {
-  const selected = [...seeds];
+  const closed = [...seeds];
   let grown = true;
   while (grown) {
     grown = false;
     for (const [index, targets] of parents.entries()) {
-      if (!selected.includes(index) && targets.some((target) => selected.includes(target))) {
-        selected.push(index);
+      if (!closed.includes(index) && targets.some((target) => closed.includes(target))) {
+        closed.push(index);
         grown = true;
       }
     }
   }
-  return selected;
+  return closed;
 };
 
 const deletionArb = fc.integer({ min: 1, max: 6 }).chain((count) =>
@@ -199,7 +194,7 @@ describe("the selected Records become one Batch of deleteRecord", () => {
       fc.asyncProperty(deletionArb, ({ parents, seeds }) =>
         withTasks(async ({ tasks }) => {
           const records = await createTasks(tasks, parents);
-          const chosen = linkedFromOutsideOnly(parents, seeds);
+          const chosen = closedUnderIncomingLinks(parents, seeds);
           const selection = nonEmpty(chosen.flatMap((index) => records[index] ?? []));
           const others = records.filter((_, index) => !chosen.includes(index));
 
@@ -236,7 +231,7 @@ describe("the selected Records become one Batch of deleteRecord", () => {
     });
   });
 
-  test("a stale Record is refused with reason version, a Record linked from outside the selection with reason linked; the Document is unchanged", async () => {
+  test("a stale Record is refused with reason version, a Record linked from outside the selection with reason linked, a gone Record with UnknownIdError; the Document is unchanged", async () => {
     await withTasks(async ({ tasks, meta }) => {
       const [child, parent, other] = await createTasks(tasks, [[1], [], []]);
       if (child === undefined || parent === undefined || other === undefined) {
@@ -254,6 +249,13 @@ describe("the selected Records become one Batch of deleteRecord", () => {
       expect(linked).toBeInstanceOf(ConflictError);
       expect(linked).toMatchObject({ conflict: { reason: "linked", recordId: parent.id } });
       expect(await allRecords(tasks)).toEqual(before);
+
+      await tasks.apply(deleteOf([child]));
+      const after = await allRecords(tasks);
+      expect(await rejectionOf(() => tasks.apply(deleteOf([child])))).toBeInstanceOf(
+        UnknownIdError,
+      );
+      expect(await allRecords(tasks)).toEqual(after);
     });
   });
 

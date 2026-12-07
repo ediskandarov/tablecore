@@ -93,6 +93,15 @@ export const nonEmpty = <T>([first, ...rest]: readonly T[]): [T, ...T[]] => {
   return [first, ...rest];
 };
 
+export const onlyOnce =
+  (message: string) => (items: readonly { id: unknown }[], ctx: z.RefinementCtx) => {
+    const seen = new Set<unknown>();
+    for (const [index, { id }] of items.entries()) {
+      if (seen.has(id)) ctx.addIssue({ code: "custom", path: [index, "id"], message, input: id });
+      seen.add(id);
+    }
+  };
+
 export const pathOf = ({ at, whole }: Part, rest: readonly PropertyKey[]) => [
   ...at,
   ...(whole ? rest : []),

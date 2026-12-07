@@ -1,6 +1,6 @@
 # Delete the selected Records
 
-Status: ready-for-agent
+Status: done
 Part of: [Guarantee 14: TanStack Table adapter](../tanstack-table.md)
 
 ## What to build

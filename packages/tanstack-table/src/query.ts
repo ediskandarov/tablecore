@@ -8,27 +8,12 @@ import {
 import type { ColumnFiltersState, PaginationState, SortingState } from "@tanstack/table-core";
 import { z } from "zod";
 
-import { filterValueOf, gridColumnsOf, nonEmpty, type Part, pathOf } from "./rules.ts";
+import { filterValueOf, gridColumnsOf, nonEmpty, onlyOnce, type Part, pathOf } from "./rules.ts";
 
 export type GridState = {
   sorting: SortingState;
   columnFilters: ColumnFiltersState;
   pagination: PaginationState;
-};
-
-const filteredOnce = (filters: readonly { id: string }[], ctx: z.RefinementCtx) => {
-  const seen = new Set<string>();
-  for (const [index, { id }] of filters.entries()) {
-    if (seen.has(id)) {
-      ctx.addIssue({
-        code: "custom",
-        path: [index, "id"],
-        message: "A grid filters each column once",
-        input: id,
-      });
-    }
-    seen.add(id);
-  }
 };
 
 const gridStateSchemaOf = (table: TableMetadata) =>
@@ -45,7 +30,7 @@ const gridStateSchemaOf = (table: TableMetadata) =>
           ),
         ),
       )
-      .superRefine(filteredOnce),
+      .superRefine(onlyOnce("A grid filters each column once")),
     pagination: z.strictObject({ pageIndex: z.unknown(), pageSize: z.unknown() }),
   });
 

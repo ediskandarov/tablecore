@@ -3,7 +3,6 @@ import {
   type DeleteRecordInput,
   type FieldShapes,
   type RecordBatchInput,
-  type RecordId,
   type RecordOf,
   recordValue,
   type TableMetadata,
@@ -11,6 +10,8 @@ import {
   type UpdateRecordInput,
 } from "@tablecore/schema";
 import { z } from "zod";
+
+import { onlyOnce } from "./rules.ts";
 
 const notAField = z.custom(() => false, "Only a live Field of the Table is edited");
 
@@ -38,29 +39,16 @@ export const updateOf = <F extends FieldShapes = FieldShapes>(
 
 type Deletes = readonly [DeleteRecordInput, ...DeleteRecordInput[]];
 
-const selected = z.object({
+const selectedRecord = z.object({
   id: deleteRecord.shape.recordId,
   version: deleteRecord.shape.expectedVersion,
 });
 
-const listedOnce = (records: readonly { id: RecordId }[], ctx: z.RefinementCtx) => {
-  const seen = new Set<RecordId>();
-  for (const [index, { id }] of records.entries()) {
-    if (seen.has(id)) {
-      ctx.addIssue({
-        code: "custom",
-        path: [index, "id"],
-        message: "A Record is deleted once",
-        input: id,
-      });
-    }
-    seen.add(id);
-  }
-};
+const selectedRecords = z
+  .tuple([selectedRecord], selectedRecord)
+  .superRefine(onlyOnce("A Record is deleted once"));
 
-const selection = z.tuple([selected], selected).superRefine(listedOnce);
-
-const deleteRecordOf = ({ id, version }: z.output<typeof selected>): DeleteRecordInput => ({
+const deleteRecordOf = ({ id, version }: z.output<typeof selectedRecord>): DeleteRecordInput => ({
   type: "deleteRecord",
   recordId: id,
   expectedVersion: version,
@@ -69,6 +57,6 @@ const deleteRecordOf = ({ id, version }: z.output<typeof selected>): DeleteRecor
 export const deleteOf = <F extends FieldShapes = FieldShapes>(
   records: readonly [RecordOf<F>, ...RecordOf<F>[]],
 ): RecordBatchInput<F, Deletes> => {
-  const [first, ...rest] = selection.parse(records);
+  const [first, ...rest] = selectedRecords.parse(records);
   return { type: "batch", operations: [deleteRecordOf(first), ...rest.map(deleteRecordOf)] };
 };
