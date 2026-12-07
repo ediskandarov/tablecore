@@ -1,6 +1,6 @@
 # Guarantee 12: Engine on Turso
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 
