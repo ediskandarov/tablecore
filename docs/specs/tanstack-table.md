@@ -1,10 +1,10 @@
 # Guarantee 14: TanStack Table adapter
 
-Status: done
+Status: ready-for-agent
 
 ## Problem Statement
 
-A Host application developer who builds a grid for a Table reaches for TanStack Table, the common headless grid for React, Vue, Solid and plain TypeScript. To drive it from tablecore today they must write their own glue: turn each Field into a column, turn the grid's sorting, column filters and page into a Query, map the result back to rows, and turn a cell edit into an `updateRecord` with the right Version. Each host writes this glue differently and gets the edges wrong. TanStack's own filter and sort functions also disagree with the engine: `includesString` ignores case while `contains` does not, `inNumberRange` lets a missing Value through because `null >= 0` is true in JavaScript, and its default text sort is not code point order. So the same grid shows different rows depending on whether it filters on the server or in the browser.
+A Host application developer who builds a grid for a Table reaches for TanStack Table v9, the common headless grid for React, Vue, Solid and plain TypeScript. To drive it from tablecore today they must write their own glue: turn each Field into a column, turn the grid's sorting, column filters and page into a Query, map the result back to rows, and turn a cell edit into an `updateRecord` with the right Version. Each host writes this glue differently and gets the edges wrong. TanStack's own filter and sort functions also disagree with the engine: `includesString` ignores case while `contains` does not, and `alphanumeric` orders the digits inside text by number, not by code point. So the same grid shows different rows depending on whether it filters on the server or in the browser.
 
 ## Solution
 
@@ -40,15 +40,18 @@ A Host application developer who builds a grid for a Table reaches for TanStack 
 24. As a Host application developer, I want one call that turns a cell edit into an `updateRecord` with the Record's Version as `expectedVersion`, so that a concurrent edit is refused instead of overwritten.
 25. As a Host application developer, I want an edit of `id`, `created_at` or `updated_at`, or a Value of the wrong type, rejected before sending, so that I can show the error at once.
 26. As a Host application developer, I want the adapter not to depend on the engine, so that it runs in the browser.
-27. As a Host application developer, I want the adapter not to depend on React or any framework, so that I use TanStack's binding for mine.
-28. As a Host application developer, I want everything typed from the Table's Fields where the compiler knows them, so that rows are `RecordOf<F>`.
-29. As an engine maintainer, I want a test that compares the server path with TanStack Table's own browser-side row models over arbitrary grid states, so that the adapter and the engine never drift apart.
+27. As a Host application developer, I want columns typed for the table features I chose, so that I add column visibility, row selection or any other feature next to the adapter's columns.
+28. As a Host application developer, I want the compiler to refuse a set of features without column filtering or row sorting, so that the columns' filter and sort functions are never silently dropped.
+29. As a Host application developer, I want to build columns once per Revision and grid options once per Query result, so that a new page never rebuilds the columns.
+30. As a Host application developer, I want the adapter not to depend on React or any framework, so that I use TanStack's binding for mine.
+31. As a Host application developer, I want everything typed from the Table's Fields where the compiler knows them, so that rows are `RecordOf<F>`.
+32. As an engine maintainer, I want a test that compares the server path with TanStack Table's own browser-side row models over arbitrary grid states, so that the adapter and the engine never drift apart.
 
 ## Implementation Decisions
 
 ### Package
 
-- A new package `@tablecore/tanstack-table` in the workspace. It depends on `@tablecore/schema` and `zod`. `@tanstack/table-core` v8 is a peer dependency. `@tablecore/engine` is only a development dependency, for tests. No framework is a dependency.
+- A new package `@tablecore/tanstack-table` in the workspace. It depends on `@tablecore/schema` and `zod`. `@tanstack/table-core` `^9` is a peer dependency; v8 is not supported, since its column types cannot serve v9. `@tablecore/engine` is only a development dependency, for tests. No framework is a dependency.
 - `CLAUDE.md` lists the new package under Repository.
 - The package is pure functions with no I/O and no state. The Host application loads pages and sends Operations itself; this replaces the `fetchPage` and `apply` parameters of the earlier draft, because loading state belongs to the framework (React Query, SWR or the host's own hooks).
 
@@ -57,27 +60,33 @@ A Host application developer who builds a grid for a Table reaches for TanStack 
 Type shape, trimmed to the decisions:
 
 ```ts
-columnsOf<F>(table: TableMetadata): ColumnDef<RecordOf<F>>[]
+columnsOf<TFeatures extends GridFeatures, F>(features: TFeatures, table: TableMetadata): ColumnDef<TFeatures, RecordOf<F>>[]
 queryOf<F>(table: TableMetadata, state: GridState, revision: Revision): QueryInput<F>
-gridOptionsOf<F>(table: TableMetadata, result: QueryResult<F>): {
-  columns; data; rowCount; getRowId; manualFiltering: true; manualSorting: true; manualPagination: true
+gridOptionsOf<F>(result: QueryResult<F>): {
+  data; rowCount; getRowId; manualFiltering: true; manualSorting: true; manualPagination: true
 }
 updateOf<F>(table: TableMetadata, record: RecordOf<F>, columnId: string, value: unknown): UpdateRecordInput<F>
 
-GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">
+GridFeatures = features that include columnFilteringFeature and rowSortingFeature
+GridState = { sorting: SortingState; columnFilters: ColumnFiltersState; pagination: PaginationState }
 ```
 
 `TableMetadata` is a Table from `schema()`, and `revision` is the Revision `schema()` returned with it.
 
+- `features` is the Host application's own `tableFeatures(...)` object, the one it passes to its table. In TanStack Table v9 every column type carries the table's features and is invariant in them, so the columns are typed for exactly the host's features, whatever else they hold. The adapter exports no set of features of its own.
+- The host builds columns once per Revision and passes them to its table next to `gridOptionsOf(result)`, which holds no columns, so a new page keeps the same columns.
+- `GridState` names the three state slices directly, since v9's `TableState` holds only the slices of the features in use.
+- If the compiler cannot carry the host's features through the column definitions without it, one `as` on the result of `columnsOf` is allowed, and `CLAUDE.md` names this exception next to the one for runtime Metadata.
+
 ### Columns
 
 - One column per live Field, in Metadata order, then `id`, `created_at` and `updated_at`. `version` gets no column.
-- A column's `id` is the Name, its `header` the Label (the engine Column's own name for the three engine columns), and its `meta` holds the Field type and the filter operators from `@tablecore/schema`. For the three engine columns the Field type is the column's own name.
+- A column's `id` is the Name, its `header` the Label (the engine Column's own name for the three engine columns), and its `meta` holds the Field type and the filter operators from `@tablecore/schema`. The adapter adds these keys to TanStack's global `ColumnMeta` interface; a host that sets its own `columnMeta` in its features replaces that interface for its table and loses them. For the three engine columns the Field type is the column's own name.
 - The accessor returns the Record's Value, with a missing Value as `undefined`; a Link returns its `RecordId[]`.
 - A Link column has `enableSorting: false`.
-- Every column's `sortingFn` puts a missing Value last in both directions itself. `sortUndefined: "last"` is not used: in TanStack Table 8.21 it ends the comparison when both Values are missing, so the next sort key is never consulted.
+- Every column has `sortUndefined: "last"`, which puts a missing Value last in both directions and, when both Values are missing, goes on to the next sort key. Its `sortFn` compares only present Values.
 - TanStack Table breaks the remaining ties by input order, so in browser-side mode the Host application passes Records in `id` order, as a Query returns them.
-- Every column has its own `sortingFn` and `filterFn` that follow the engine's rules (Guarantee 13): text, url and email by code point; numbers by value; dates and Timestamps as their ISO strings; unchecked before checked; filter conditions as in Guarantee 13, including that a missing Value never matches a comparison.
+- Every column has its own `sortFn` and `filterFn` that follow the engine's rules (Guarantee 13): text, url and email by code point; numbers by value; dates and Timestamps as their ISO strings; unchecked before checked; filter conditions as in Guarantee 13, including that a missing Value never matches a comparison. They are functions, not names, so the host registers none of TanStack's built-in `filterFns` or `sortFns` for them.
 
 ### Grid state to Query
 
@@ -98,7 +107,7 @@ GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">
 
 ### Result to grid options
 
-- `data` is the Query's `records`, `rowCount` its `rowCount`, and `getRowId` gives the Record's `id` as a string. Manual filtering, sorting and pagination are on.
+- `data` is the Query's `records`, `rowCount` its `rowCount`, and `getRowId` gives the Record's `id` as a string. Manual filtering, sorting and pagination are on. The columns come from `columnsOf`, not from here.
 
 ### Cell edits
 
@@ -108,13 +117,13 @@ GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">
 
 ## Testing Decisions
 
-- A good test drives the adapter as a Host application does: real `@tanstack/table-core` with the columns and options the adapter returns, and the real engine as the server, called in process. It never asserts how the adapter is built.
-- **Browser equals server**: a property test builds a Table with Fields of every Field type and a Link, writes arbitrary Records through the engine, and generates arbitrary grid states: sorting on several columns, column filters in every accepted form including empty ones, and pages including past the last. On one side, TanStack Table gets all Records and its own filtered, sorted and paginated row models, with manual modes off. On the other, `queryOf`, `table.query` and `gridOptionsOf`, with manual modes on. The row ids, their Values and the row count must be equal. Prior art: `queries.test.ts` and its model.
-- **Columns**: ids, headers, `meta`, `getCanSort()` false for a Link, the three engine columns.
+- A good test drives the adapter as a Host application does: real `@tanstack/table-core` v9, a table built with `constructTable` and the host's own features, with the columns and options the adapter returns, and the real engine as the server, called in process. It never asserts how the adapter is built.
+- **Browser equals server**: a property test builds a Table with Fields of every Field type and a Link, writes arbitrary Records through the engine, and generates arbitrary grid states: sorting on several columns, column filters in every accepted form including empty ones, and pages including past the last. On one side, TanStack Table gets all Records and its own filtered, sorted and paginated row models, with manual modes off. An example sorts by several keys where the first has missing Values, in both directions. On the other, `queryOf`, `table.query` and `gridOptionsOf`, with manual modes on. The row ids, their Values and the row count must be equal. Prior art: `queries.test.ts` and its model.
+- **Columns**: ids, headers, `meta`, `getCanSort()` false for a Link, the three engine columns, and `gridOptionsOf` holding no columns.
 - **Rejections**: every rule of the grid state mapping throws a `ZodError` at its path.
 - **Revision**: a Query from columns built before a schema change is refused by the engine with a `ConflictError`.
 - **Edits**: an Operation from `updateOf` applies through `table.apply`; one built from a stale Record is refused with a `ConflictError`; an edit of an engine column or with a wrong Value throws a `ZodError`.
-- **Types**: the package's own type test proves that rows are `RecordOf<F>`, that `queryOf` returns a `QueryInput<F>` that `table.query` accepts, and that `updateOf` returns what `table.apply` accepts.
+- **Types**: the package's own type test proves that the columns fit `constructTable` with the host's features, that features without column filtering or row sorting are refused, that rows are `RecordOf<F>`, that `queryOf` returns a `QueryInput<F>` that `table.query` accepts, and that `updateOf` returns what `table.apply` accepts.
 - Every test runs on Turso through the engine (Guarantee 12).
 
 ## Out of Scope
@@ -130,4 +139,5 @@ GridState = Pick<TableState, "sorting" | "columnFilters" | "pagination">
 ## Further Notes
 
 - The decisions come from the grilling of the TanStack Table integration and the agreement on test seams.
-- The browser-equals-server test refuted `sortUndefined: "last"` on TanStack Table 8.21.3; it is what proves the order on any later version.
+- The browser-equals-server test refuted `sortUndefined: "last"` on TanStack Table 8.21.3, which ended the comparison when both Values were missing. Version 9 goes on to the next key instead, as a probe on 9.3.1 showed; the same test proves the order on 9 and any later version.
+- The move from v8 to v9 is [ticket 01](tanstack-table/01-tanstack-table-v9.md); it ships as 0.2.0 of all three packages.
