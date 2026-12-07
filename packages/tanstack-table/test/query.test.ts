@@ -7,7 +7,7 @@ import { z, ZodError } from "zod";
 
 import * as adapter from "../src/index.ts";
 import { columnsOf, queryOf } from "../src/index.ts";
-import { described, issuePaths, rejectionOf, untypedGrid, withTasks } from "./support.ts";
+import { described, features, issuePaths, rejectionOf, untypedGrid, withTasks } from "./support.ts";
 
 const pagination = { pageIndex: 2, pageSize: 25 };
 
@@ -279,7 +279,7 @@ describe("an invalid grid state is a ZodError whose path points into the grid st
   test("a column's filterFn refuses the same filter values at the same paths", async () => {
     await withTasks(async ({ meta }) => {
       const resolverOf = (id: string) => {
-        const filterFn = columnsOf(meta).find((column) => column.id === id)?.filterFn;
+        const filterFn = columnsOf(features, meta).find((column) => column.id === id)?.filterFn;
         if (typeof filterFn !== "function") throw new Error("a column has its own filterFn");
         return filterFn.resolveFilterValue;
       };

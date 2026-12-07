@@ -15,7 +15,7 @@
     },
     "packages/engine": {
       "name": "@tablecore/engine",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@tablecore/schema": "workspace:*",
         "@tursodatabase/database": "0.8.4",
@@ -24,24 +24,24 @@
     },
     "packages/schema": {
       "name": "@tablecore/schema",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "zod": "^4.6.7",
       },
     },
     "packages/tanstack-table": {
       "name": "@tablecore/tanstack-table",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "dependencies": {
         "@tablecore/schema": "workspace:*",
         "zod": "^4.6.7",
       },
       "devDependencies": {
         "@tablecore/engine": "workspace:*",
-        "@tanstack/table-core": "8.21.3",
+        "@tanstack/table-core": "9.3.1",
       },
       "peerDependencies": {
-        "@tanstack/table-core": "^8",
+        "@tanstack/table-core": "^9",
       },
     },
   },
@@ -52,7 +52,9 @@
 
     "@tablecore/tanstack-table": ["@tablecore/tanstack-table@workspace:packages/tanstack-table"],
 
-    "@tanstack/table-core": ["@tanstack/table-core@8.21.3", "", {}, "sha512-ldZXEhOBb8Is7xLs01fR3YEc3DERiz5silj8tnGkFZytt1abEvl/GhUmCE0PMLaMPTa3Jk4HbKmRlHmu+gCftg=="],
+    "@tanstack/store": ["@tanstack/store@0.11.3", "", {}, "sha512-/Mt3h2Qe67HmRMc5SJ+8jM2Fp7O4fBbwOlS0ujUvx34KgAvkvdLSHrJatv0PJG5fbvlDsACTawMMY4ptCpVI8w=="],
+
+    "@tanstack/table-core": ["@tanstack/table-core@9.3.1", "", { "dependencies": { "@tanstack/store": "^0.11.2" } }, "sha512-zQvlxSNi2qGM3L4jh85Z6hqMfdIR5qOfD9KHOU32nuKFJGN0RlJ7UvV1lsPb1fPVhpFYI0VP3jJGxLdLDpTKjQ=="],
 
     "@tsconfig/bun": ["@tsconfig/bun@1.0.12", "", {}, "sha512-/7sosWfGyWpPtJGwQtTcq8piOWZF8Xjy57lx//8MGBdn5a03Q6qcDTcZ9Zo3Qv3Ui764mp1HZiMlL+RYU6WarA=="],
 

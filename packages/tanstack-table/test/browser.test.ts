@@ -205,6 +205,53 @@ describe("a grid driven by the adapter shows what TanStack Table shows with all 
   });
 });
 
+describe("a Record with no Value comes last in either direction and the next key orders it", () => {
+  const values = [
+    { a: null, b: 2 },
+    { a: 1, b: 1 },
+    { a: null, b: 1 },
+    { a: 2, b: null },
+    { a: null, b: null },
+    { a: 1, b: 2 },
+  ];
+
+  test.each([
+    [false, false, ["2", "6", "4", "3", "1", "5"]],
+    [false, true, ["6", "2", "4", "1", "3", "5"]],
+    [true, false, ["4", "2", "6", "3", "1", "5"]],
+    [true, true, ["4", "6", "2", "1", "3", "5"]],
+  ])("a desc %p, then b desc %p", async (aDesc, bDesc, ids) => {
+    await withDocument(async (doc) => {
+      await doc.apply({
+        type: "createTable",
+        name: "pairs",
+        label: "Pairs",
+        fields: [
+          { name: "a", label: "A", fieldType: "number" },
+          { name: "b", label: "B", fieldType: "number" },
+        ],
+      });
+      const { meta, revision } = await described(doc, "pairs");
+      const pairs = await doc.table(meta.id);
+      const records = await sequentially(values, async (value) => {
+        const { result } = await pairs.apply({ type: "createRecord", values: value });
+        return pairs.read(result.recordId);
+      });
+      const state = {
+        sorting: [
+          { id: "a", desc: aDesc },
+          { id: "b", desc: bDesc },
+        ],
+        columnFilters: [],
+        pagination: { pageIndex: 0, pageSize: 10 },
+      };
+      const server = await onServer(pairs, meta, revision, state);
+      expect(server.ids).toEqual(ids);
+      expect(server).toEqual(inBrowser(meta, records, state));
+    });
+  });
+});
+
 describe("text compares exactly and sorts by code point in the browser as on the server", () => {
   const someText = fc.oneof(
     fc.string({ unit: "binary", maxLength: 3 }),
