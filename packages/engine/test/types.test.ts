@@ -1,14 +1,22 @@
 import { describe, expectTypeOf, test } from "bun:test";
 
-import { openDocument, type Table } from "@tablecore/engine";
+import { type Document, openDocument, type Table, type Violation } from "@tablecore/engine";
 import {
+  type AddFieldResult,
+  type Applied,
   type CalendarDate,
+  type CreateRecordResult,
+  type CreateTableResult,
+  type DocumentSchema,
   type Email,
   type FieldId,
   type Name,
   name,
+  type RecordBatchResult,
   type RecordId,
   recordId,
+  type RecordSchema,
+  type Revised,
   type Revision,
   revision,
   type Seq,
@@ -16,6 +24,8 @@ import {
   tableId,
   type Timestamp,
   timestamp,
+  type UndoResult,
+  type UpdateRecordResult,
   type Url,
   type Version,
 } from "@tablecore/schema";
@@ -77,6 +87,61 @@ describe("end-to-end types", () => {
     } finally {
       await doc.close();
     }
+  });
+
+  test("every call that touches a Document returns a Promise of the result it returned before", () => {
+    type Fields = typeof tasksTable.fields;
+    expectTypeOf(openDocument).returns.toEqualTypeOf<Promise<Document>>();
+
+    compileOnly(async () => {
+      const doc = await openDocument(":memory:");
+      expectTypeOf(doc.apply(tasksTable)).toEqualTypeOf<
+        Promise<Revised<CreateTableResult<Fields>>>
+      >();
+      const { result, seq } = await doc.apply(tasksTable);
+      expectTypeOf(
+        doc.apply({
+          type: "addField",
+          tableId: result.tableId,
+          name: name.parse("x"),
+          label: "X",
+          fieldType: "text",
+        }),
+      ).toEqualTypeOf<Promise<Revised<AddFieldResult>>>();
+      expectTypeOf(doc.apply({ type: "undo", seq })).toEqualTypeOf<Promise<Revised<UndoResult>>>();
+      expectTypeOf(doc.table(result.tableId)).toEqualTypeOf<Promise<Table<Fields>>>();
+      expectTypeOf(doc.schema()).toEqualTypeOf<Promise<DocumentSchema>>();
+      expectTypeOf(doc.prune({ keepLast: 1 })).toEqualTypeOf<Promise<void>>();
+      expectTypeOf(doc.checkInvariants()).toEqualTypeOf<Promise<Violation[]>>();
+      expectTypeOf(doc.close()).toEqualTypeOf<Promise<void>>();
+
+      const table = await doc.table(result.tableId);
+      const created = table.apply({ type: "createRecord", values: { title: "a" } });
+      expectTypeOf(created).toEqualTypeOf<Promise<Applied<CreateRecordResult>>>();
+      const { recordId: id, version } = (await created).result;
+      expectTypeOf(
+        table.apply({ type: "updateRecord", recordId: id, expectedVersion: version, values: {} }),
+      ).toEqualTypeOf<Promise<Applied<UpdateRecordResult>>>();
+      expectTypeOf(
+        table.apply({
+          type: "batch",
+          operations: [{ type: "createRecord", values: { done: true } }],
+        }),
+      ).toEqualTypeOf<
+        Promise<Applied<RecordBatchResult<[{ type: "createRecord"; values: { done: true } }]>>>
+      >();
+      expectTypeOf(table.read(id))
+        .resolves.toHaveProperty("estimate")
+        .toEqualTypeOf<number | null>();
+      expectTypeOf(table.recordSchema()).toEqualTypeOf<Promise<RecordSchema<Fields>>>();
+
+      // @ts-expect-error a result is a Promise, not the result itself
+      expectTypeOf(table.read(id)).toHaveProperty("estimate");
+      // @ts-expect-error an unknown Field Name still does not compile
+      await table.apply({ type: "createRecord", values: { titel: "a" } });
+      // @ts-expect-error a number Field still does not take text
+      await table.apply({ type: "createRecord", values: { estimate: "1" } });
+    });
   });
 
   test("url, email and date Values are written as plain strings and read as Url, Email and CalendarDate", async () => {
