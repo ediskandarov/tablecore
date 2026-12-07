@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@tablecore/schema": "workspace:*",
+    "@tursodatabase/database": "0.8.4",
     "zod": "^4.6.7"
   }
 }
