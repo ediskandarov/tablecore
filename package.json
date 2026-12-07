@@ -10,8 +10,8 @@
   "scripts": {
     "prepare": "lefthook install",
     "typecheck": "bun check",
-    "test": "bun test --pass-with-no-tests",
-    "test:deep": "TABLECORE_DEEP_TESTS=1 bun test --pass-with-no-tests",
+    "test": "bun test --conditions=@tablecore/source --pass-with-no-tests",
+    "test:deep": "TABLECORE_DEEP_TESTS=1 bun test --conditions=@tablecore/source --pass-with-no-tests",
     "verify": "bun run typecheck && bun lint --max-warnings 0 && bun fmt --check && bun run test"
   },
   "devDependencies": {
