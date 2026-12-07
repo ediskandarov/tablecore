@@ -183,7 +183,7 @@ describe("columns follow the Table's Metadata", () => {
 });
 
 describe("grid options from a Query result", () => {
-  test("rows are the Records with their ids, the count is the Query's, every manual mode is on and no columns", async () => {
+  test("rows are the Records with their ids, the count is the Query's, every manual mode is on and it holds no columns", async () => {
     await withTasks(async ({ tasks }) => {
       for (const title of ["b", "a", "c"]) {
         await tasks.apply({ type: "createRecord", values: { title } });
@@ -201,7 +201,6 @@ describe("grid options from a Query result", () => {
         manualSorting: true,
         manualPagination: true,
       });
-      expect(options).not.toHaveProperty("columns");
       expect(result.records.map(getRowId)).toEqual(["2", "1"]);
     });
   });

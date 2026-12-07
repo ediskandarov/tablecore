@@ -10,7 +10,6 @@ import type {
   ColumnDef,
   FilterFn,
   RowData,
-  SortFn,
   StockFeatures,
   TableFeatures,
 } from "@tanstack/table-core";
@@ -61,11 +60,6 @@ const filterFnOf = <TData extends RowData>(type: ColumnType): FilterFn<GridFeatu
   return filterFn;
 };
 
-const sortFnOf =
-  <TData extends RowData>(): SortFn<GridFeatures, TData> =>
-  (rowA, rowB, columnId) =>
-    compareValues(rowA.getValue(columnId), rowB.getValue(columnId));
-
 export const columnsOf = <TFeatures extends GridFeatures, F extends FieldShapes = FieldShapes>(
   _features: TFeatures,
   table: TableMetadata,
@@ -77,7 +71,8 @@ export const columnsOf = <TFeatures extends GridFeatures, F extends FieldShapes 
     meta: { fieldType: type, operators: operatorsOf(type) },
     enableSorting: type !== "link",
     sortUndefined: "last",
-    sortFn: sortFnOf<RecordOf<F>>(),
+    sortFn: (rowA, rowB, columnId) =>
+      compareValues(rowA.getValue(columnId), rowB.getValue(columnId)),
     filterFn: filterFnOf<RecordOf<F>>(type),
   })) as ColumnDef<TFeatures, RecordOf<F>>[];
 

@@ -1,6 +1,6 @@
 # Guarantee 14: TanStack Table adapter
 
-Status: ready-for-agent
+Status: done
 
 ## Problem Statement
 

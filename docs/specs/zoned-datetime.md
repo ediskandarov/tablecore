@@ -19,4 +19,4 @@ Decisions from the grilling of Guarantee 10, kept here until this Guarantee is s
 - 2026-12-07: deferred. Guarantees 12–14 went ahead of it; its number is kept. Questions to grill before specifying, raised since Guarantees 12–14:
   - Queries (Guarantee 13): which filter operators a datetime Field gets, and how it sorts. Its strings do not sort by moment across offsets: `10:00+03:00` is earlier than `08:00+00:00`.
   - Turso (ADR 0014): comparing by moment in SQL without registered functions, either with SQLite date functions on the part before `[Zone]` or with a UTC key the engine writes; both to be checked on Turso.
-  - TanStack Table adapter (Guarantee 14): the column's `filterFn` and `sortingFn`, and the shape of its filter value.
+  - TanStack Table adapter (Guarantee 14): the column's `filterFn` and `sortFn`, and the shape of its filter value.

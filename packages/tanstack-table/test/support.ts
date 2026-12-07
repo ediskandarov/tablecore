@@ -77,17 +77,17 @@ export const features = tableFeatures({
 
 type GridOptions = Pick<
   TableOptions<typeof features, RecordOf>,
-  | "columns"
-  | "data"
-  | "getRowId"
-  | "rowCount"
-  | "manualFiltering"
-  | "manualSorting"
-  | "manualPagination"
+  "data" | "getRowId" | "rowCount" | "manualFiltering" | "manualSorting" | "manualPagination"
 >;
 
-const gridOf = (options: GridOptions, state: GridState) => {
-  const grid = constructTable({ ...options, features, state, autoResetPageIndex: false });
+const gridOf = (meta: TableMetadata, options: GridOptions, state: GridState) => {
+  const grid = constructTable({
+    ...options,
+    features,
+    columns: columnsOf(features, meta),
+    state,
+    autoResetPageIndex: false,
+  });
   const rows = grid.getRowModel().rows;
   return {
     ids: rows.map((row) => row.id),
@@ -99,8 +99,8 @@ const gridOf = (options: GridOptions, state: GridState) => {
 
 export const inBrowser = (meta: TableMetadata, records: readonly RecordOf[], state: GridState) =>
   gridOf(
+    meta,
     {
-      columns: columnsOf(features, meta),
       data: records.toSorted((a, b) => a.id - b.id),
       getRowId: (record) => String(record.id),
     },
@@ -112,14 +112,7 @@ export const onServer = async (
   meta: TableMetadata,
   revision: Revision,
   state: GridState,
-) =>
-  gridOf(
-    {
-      columns: columnsOf(features, meta),
-      ...gridOptionsOf(await table.query(queryOf(meta, state, revision))),
-    },
-    state,
-  );
+) => gridOf(meta, gridOptionsOf(await table.query(queryOf(meta, state, revision))), state);
 
 export const tasksTable = {
   type: "createTable",
