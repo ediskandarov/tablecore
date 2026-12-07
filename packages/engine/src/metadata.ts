@@ -18,6 +18,7 @@ import { UnknownIdError } from "./errors.ts";
 import {
   type ColumnField,
   dropLinkTable,
+  type Holding,
   isColumnField,
   isLinkField,
   type LinkField,
@@ -124,11 +125,13 @@ export const listLinkFields = async (db: Sqlite) =>
     return isLinkField(field) ? [{ tableId: tableId.parse(table), field, live: live === 1 }] : [];
   });
 
-export const linkFieldsInto = async (db: Sqlite, target: TableId) =>
-  (await listLinkFields(db)).filter(
-    ({ tableId: holdingTableId, field, live }) =>
-      live && field.targetTableId === target && holdingTableId !== target,
+export const liveLinkFieldsInto = async (db: Sqlite, target: TableId): Promise<Holding[]> =>
+  (await listLinkFields(db)).flatMap(({ live, ...holding }) =>
+    live && holding.field.targetTableId === target ? [holding] : [],
   );
+
+export const linkFieldsInto = async (db: Sqlite, target: TableId) =>
+  (await liveLinkFieldsInto(db, target)).filter(({ tableId }) => tableId !== target);
 
 const liveFieldsOf = (db: Sqlite, table: TableId) => fieldsIn(db, table, "live");
 

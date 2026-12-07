@@ -13,6 +13,7 @@ import {
 import type { Entry } from "./entry.ts";
 import { ConflictError } from "./errors.ts";
 import {
+  type Alongside,
   goneTargetConflict,
   holdingRecordConflict,
   linkedTableConflict,
@@ -81,9 +82,9 @@ const recordConflict = async (
   return new ConflictError({ reason: "undo", seq: changer.seq, touched: touched.record(record) });
 };
 
-const inEntry =
-  (type: "deleteRecord" | "insertRecord", { target }: Undoing) =>
-  (record: RecordRef) =>
+const alongside =
+  (type: "deleteRecord" | "insertRecord", { target }: Undoing): Alongside =>
+  (record) =>
     target.inverse.some(
       (action) => action.type === type && keyOf(itsRecord(action)) === keyOf(record),
     );
@@ -167,7 +168,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     ],
     conflict: async (undoing, action) =>
       (await recordConflict(undoing, action, action.expectedVersion)) ??
-      goneTargetConflict(undoing, action, action.values, inEntry("insertRecord", undoing)),
+      goneTargetConflict(undoing, action, action.values, alongside("insertRecord", undoing)),
     run: async (db, _, action) => {
       const table = await findTable(db, action.tableId);
       const updatedAt = await updatedAtOf(db, table, action.recordId);
@@ -188,13 +189,9 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     requirements: itsTable,
     conflict: async (undoing, action) =>
       (await recordConflict(undoing, action, action.expectedVersion)) ??
-      holdingRecordConflict(undoing, action, inEntry("deleteRecord", undoing)),
-    run: async (db, _, { tableId, recordId }) => ({
-      type: "insertRecord",
-      tableId,
-      recordId,
-      ...(await deleteRow(db, await findTable(db, tableId), recordId)),
-    }),
+      holdingRecordConflict(undoing, action, alongside("deleteRecord", undoing)),
+    run: async (db, _, { tableId, recordId }) =>
+      deleteRow(db, await findTable(db, tableId), recordId),
   },
   insertRecord: {
     kind: "record",
@@ -202,7 +199,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     requirements: itsTable,
     conflict: async (undoing, action) =>
       (await recordConflict(undoing, action, undefined)) ??
-      goneTargetConflict(undoing, action, action.values, inEntry("insertRecord", undoing)),
+      goneTargetConflict(undoing, action, action.values, alongside("insertRecord", undoing)),
     run: async (db, _, { tableId, recordId, version, createdAt, updatedAt, values }) => {
       await insertRow(
         db,

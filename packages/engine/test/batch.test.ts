@@ -601,12 +601,13 @@ const expectUnchanged = async (
 const readTasks = (tasks: Table<TasksFields>) =>
   sequentially(ids(taskCount), (id) => tasks.read(recordId.parse(id)));
 
-const [firstTask, secondTask] = ids(taskCount).map((id) => recordId.parse(id));
+const firstTask = recordId.parse(1);
+
+const secondTask = recordId.parse(2);
 
 describe("Record batch with deleteRecord", () => {
   test("update then delete of one Record, both stating the Version from before the batch, deletes it, and undo brings it back as before", async () => {
     await withLinkedTasks(async (doc, tasks) => {
-      if (firstTask === undefined) throw new Error("a task");
       const before = await readTasks(tasks);
       const expectedVersion = (await tasks.read(firstTask)).version;
 
@@ -654,7 +655,6 @@ describe("Record batch with deleteRecord", () => {
   test("an update, a second delete or a Link naming a Record deleted earlier in the batch is an UnknownIdError at its position", async () => {
     for (const later of ["updateRecord", "deleteRecord", "link"] as const) {
       await withLinkedTasks(async (doc, tasks) => {
-        if (firstTask === undefined || secondTask === undefined) throw new Error("two tasks");
         const before = await readTasks(tasks);
         const [first, second] = before.map(({ version }) => version);
         const deleting = { type: "deleteRecord", recordId: firstTask, expectedVersion: first };
@@ -691,7 +691,6 @@ describe("Record batch with deleteRecord", () => {
 
   test("a Link to the Record written earlier in the batch refuses its delete with reason linked", async () => {
     await withLinkedTasks(async (doc, tasks) => {
-      if (firstTask === undefined || secondTask === undefined) throw new Error("two tasks");
       const before = await readTasks(tasks);
       const [first, second] = before.map(({ version }) => version);
       const tasksId = (await doc.schema()).tables.find(({ name }) => name === "tasks")?.id;

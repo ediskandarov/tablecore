@@ -550,12 +550,12 @@ describe("client and engine agree on deleteRecord", () => {
             for (const candidate of candidates) {
               const checked = deleteRecord.safeParse(candidate);
               expect(recordOperation.safeParse(candidate).success).toBe(checked.success);
-              const error = await untyped(table)
-                .apply(candidate)
-                .then(
-                  () => undefined,
-                  (rejected: unknown) => rejected,
-                );
+              let error: unknown;
+              try {
+                await untyped(table).apply(candidate);
+              } catch (rejected) {
+                error = rejected;
+              }
               if (checked.success) {
                 seen.accepted += 1;
                 expect({ candidate, zod: error instanceof ZodError }).toEqual({

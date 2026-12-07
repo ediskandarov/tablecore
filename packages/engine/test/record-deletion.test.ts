@@ -14,7 +14,6 @@ import {
   recordId,
   type Seq,
   type TableId,
-  type Touch,
   type ValuesOf,
 } from "@tablecore/schema";
 import fc from "fast-check";
@@ -24,11 +23,15 @@ import {
   acceptedEmail,
   acceptedNumber,
   acceptedUrl,
+  readOrGone,
   realDay,
+  recordTouch,
   rejectionOf,
   sequentially,
+  snapshotOf,
   untyped,
   untypedQuery,
+  update,
   versionAt,
   wellFormedText,
 } from "./support.ts";
@@ -129,14 +132,6 @@ type Records = {
   target: number;
 };
 
-const update = async (table: Table, id: RecordId, values: ValuesOf) =>
-  table.apply({
-    type: "updateRecord",
-    recordId: id,
-    expectedVersion: (await table.read(id)).version,
-    values,
-  });
-
 const deleteOf = async (table: Table, id: RecordId) =>
   table.apply({
     type: "deleteRecord",
@@ -193,34 +188,15 @@ const clearLinksTo = async ({ projects, tasks }: Setup, target: RecordId) => {
   }
 };
 
-const readOrGone = async (table: Table, id: RecordId) => {
-  try {
-    return await table.read(id);
-  } catch (error) {
-    if (error instanceof UnknownIdError) return "gone";
-    throw error;
-  }
-};
-
-const snapshotOf = async (
+const snapshotOfSetup = (
   { doc, projects, tasks }: Setup,
   { projectIds, taskIds }: { projectIds: RecordId[]; taskIds: RecordId[] },
-) => ({
-  schema: await doc.schema(),
-  projects: await sequentially(projectIds, (id) => readOrGone(projects, id)),
-  tasks: await sequentially(taskIds, (id) => readOrGone(tasks, id)),
-});
+) => snapshotOf(doc, { projects: [projects, projectIds], tasks: [tasks, taskIds] });
 
 const expectUnknownRecord = (error: unknown, id: RecordId, path: PropertyKey[] = []) => {
   expect(error).toBeInstanceOf(UnknownIdError);
   expect(error).toMatchObject({ kind: "record", id, path });
 };
-
-const recordTouch = (tableId: TableId, id: RecordId): Touch => ({
-  kind: "record",
-  tableId,
-  recordId: id,
-});
 
 describe("a deleted Record", () => {
   test("is gone from read, updateRecord, deleteRecord, every Query and every Link, and its id is never reused", async () => {
@@ -233,7 +209,7 @@ describe("a deleted Record", () => {
           await clearLinksTo(setup, target);
           const version = (await projects.read(target)).version;
           const others = { ...written, projectIds: projectIds.filter((id) => id !== target) };
-          const before = await snapshotOf(setup, others);
+          const before = await snapshotOfSetup(setup, others);
 
           const deleted = await projects.apply({
             type: "deleteRecord",
@@ -242,7 +218,7 @@ describe("a deleted Record", () => {
           });
 
           expect(deleted).toEqual({ seq: deleted.seq, result: {} });
-          expect(await snapshotOf(setup, others)).toEqual(before);
+          expect(await snapshotOfSetup(setup, others)).toEqual(before);
           expectUnknownRecord(await rejectionOf(() => projects.read(target)), target);
           for (const op of [
             { type: "updateRecord", recordId: target, expectedVersion: version, values: {} },
@@ -274,7 +250,7 @@ describe("a deleted Record", () => {
               ["values", field, 0],
             );
           }
-          expect(await snapshotOf(setup, others)).toEqual(before);
+          expect(await snapshotOfSetup(setup, others)).toEqual(before);
           const next = await projects.apply({ type: "createRecord", values: {} });
           expect(next.result.recordId).toBe(recordId.parse(Math.max(...projectIds) + 1));
           expect(await doc.checkInvariants()).toEqual([]);
@@ -327,7 +303,7 @@ describe("deleteRecord is refused, and changes nothing", () => {
               }
             : written;
           const holder = expectedHolder(setup, records, ids);
-          const before = await snapshotOf(setup, ids);
+          const before = await snapshotOfSetup(setup, ids);
 
           const error = await rejectionOf(() => deleteOf(projects, target));
 
@@ -336,7 +312,7 @@ describe("deleteRecord is refused, and changes nothing", () => {
             conflict: { reason: "linked", recordId: target, touched: [holder] },
             path: [],
           });
-          expect(await snapshotOf(setup, ids)).toEqual(before);
+          expect(await snapshotOfSetup(setup, ids)).toEqual(before);
           expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
@@ -351,7 +327,7 @@ describe("deleteRecord is refused, and changes nothing", () => {
           const written = await writeRecords(setup, records);
           const { target } = written;
           const { version } = await projects.read(target);
-          const before = await snapshotOf(setup, written);
+          const before = await snapshotOfSetup(setup, written);
 
           const error = await rejectionOf(() =>
             projects.apply({
@@ -365,7 +341,7 @@ describe("deleteRecord is refused, and changes nothing", () => {
           expect(error).toMatchObject({
             conflict: { reason: "version", recordId: target, version },
           });
-          expect(await snapshotOf(setup, written)).toEqual(before);
+          expect(await snapshotOfSetup(setup, written)).toEqual(before);
           expect(await doc.checkInvariants()).toEqual([]);
         });
       }),
@@ -380,7 +356,7 @@ describe("deleteRecord is refused, and changes nothing", () => {
         tasks: [],
         target: 0,
       });
-      const before = await snapshotOf(setup, written);
+      const before = await snapshotOfSetup(setup, written);
       const unknownId = recordId.parse(999);
 
       expectUnknownRecord(
@@ -404,7 +380,7 @@ describe("deleteRecord is refused, and changes nothing", () => {
           unknown[]
         >([path]);
       }
-      expect(await snapshotOf(setup, written)).toEqual(before);
+      expect(await snapshotOfSetup(setup, written)).toEqual(before);
       expect(await doc.checkInvariants()).toEqual([]);
     });
   });
@@ -517,13 +493,13 @@ describe("undo of deleteRecord", () => {
           const { target } = written;
           await clearLinksTo(setup, target);
           await update(projects, target, later);
-          const before = await snapshotOf(setup, written);
+          const before = await snapshotOfSetup(setup, written);
           const revision = before.schema.revision;
 
           const deleted = await deleteOf(projects, target);
           const undone = await undo(doc, deleted.seq);
 
-          expect(await snapshotOf(setup, written)).toEqual(before);
+          expect(await snapshotOfSetup(setup, written)).toEqual(before);
           expect(undone.revision).toBe(revision);
           expect(await doc.checkInvariants()).toEqual([]);
 
@@ -532,7 +508,7 @@ describe("undo of deleteRecord", () => {
           expect(await doc.checkInvariants()).toEqual([]);
 
           await undo(doc, redone.seq);
-          expect(await snapshotOf(setup, written)).toEqual(before);
+          expect(await snapshotOfSetup(setup, written)).toEqual(before);
           expect(await doc.checkInvariants()).toEqual([]);
         });
       }),

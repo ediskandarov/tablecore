@@ -17,7 +17,6 @@ import {
   type RecordBatchInput,
   type RecordBatchResult,
   type RecordId,
-  recordId,
   type RecordOf,
   type RecordOperationInput,
   type RecordSchema,
@@ -40,7 +39,7 @@ import { applyOneOrBatch } from "./batch.ts";
 import { codecs } from "./codecs.ts";
 import { ConflictError, UnknownIdError } from "./errors.ts";
 import { changedOneOrBatch, journaled } from "./journal.ts";
-import { linkedConflict } from "./linkConflicts.ts";
+import { type Alongside, linkedConflict } from "./linkConflicts.ts";
 import { firstGoneTarget, isLinkField, linkValuesIn, linkValuesOf } from "./links.ts";
 import { findTable, liveTable } from "./metadata.ts";
 import { runQuery } from "./queries.ts";
@@ -116,7 +115,7 @@ const requireLiveTargets = async (
   }
 };
 
-const deletion = z.object({ type: z.literal("deleteRecord"), recordId });
+const deletion = deleteRecord.pick({ type: true, recordId: true }).loose();
 
 const deletedIn = (input: unknown): ReadonlySet<RecordId> =>
   new Set(
@@ -129,7 +128,7 @@ const deletedIn = (input: unknown): ReadonlySet<RecordId> =>
       }),
   );
 
-type Batched = {
+type Applying = {
   seq: Seq;
   at: Timestamp;
   table: TableMetadata;
@@ -151,7 +150,7 @@ export const openTable = async <F extends FieldShapes>(
   await current();
 
   const requireVersionBefore = async (
-    { seq, table, versionsBefore }: Batched,
+    { seq, table, versionsBefore }: Applying,
     { recordId, expectedVersion }: { recordId: RecordId; expectedVersion: Version },
   ) => {
     const version = await versionOf(db, table, recordId);
@@ -165,12 +164,12 @@ export const openTable = async <F extends FieldShapes>(
   };
 
   const runRecordOperation = async (
-    batched: Batched,
+    applying: Applying,
     op: TableRecordOperation,
   ): Promise<
     Changed<CreateRecordResult | UpdateRecordResult | DeleteRecordResult, RecordChange>
   > => {
-    const { seq, at, table, createdInBatch, deletedInBatch } = batched;
+    const { seq, at, table, createdInBatch, deletedInBatch } = applying;
     const written = versionAt(seq);
     switch (op.type) {
       case "createRecord": {
@@ -192,7 +191,7 @@ export const openTable = async <F extends FieldShapes>(
       }
       case "updateRecord": {
         const values = writtenValues(table, op.values);
-        const version = await requireVersionBefore(batched, op);
+        const version = await requireVersionBefore(applying, op);
         await requireLiveTargets(db, table, values, createdInBatch);
         const updatedAt = await updatedAtOf(db, table, op.recordId);
         const old = await replaceValues(db, table, op.recordId, values);
@@ -213,25 +212,19 @@ export const openTable = async <F extends FieldShapes>(
         };
       }
       case "deleteRecord": {
-        await requireVersionBefore(batched, op);
-        const record = { tableId: table.id, recordId: op.recordId };
+        await requireVersionBefore(applying, op);
+        const deletedAlongside: Alongside = (holder) =>
+          holder.tableId === table.id &&
+          (holder.recordId === op.recordId || deletedInBatch.has(holder.recordId));
         const linked = await linkedConflict(
           db,
-          record,
-          (holding) =>
-            holding.tableId === table.id &&
-            (holding.recordId === op.recordId || deletedInBatch.has(holding.recordId)),
+          { tableId: table.id, recordId: op.recordId },
+          deletedAlongside,
         );
         if (linked !== undefined) throw linked;
         return {
           result: deleteRecordResult.parse({}),
-          change: {
-            inverse: {
-              type: "insertRecord",
-              ...record,
-              ...(await deleteRow(db, table, op.recordId)),
-            },
-          },
+          change: { inverse: await deleteRow(db, table, op.recordId) },
         };
       }
     }
@@ -256,7 +249,7 @@ export const openTable = async <F extends FieldShapes>(
     return queue.run(async () => {
       const { seq, result } = await journaled(db, clock, options, async (appended, at) => {
         const table = await current();
-        const batched: Batched = {
+        const applying: Applying = {
           seq: appended,
           at,
           table,
@@ -266,7 +259,7 @@ export const openTable = async <F extends FieldShapes>(
         };
         return changedOneOrBatch(
           await applyOneOrBatch(input, recordOperationOf(table), (op) =>
-            runRecordOperation(batched, op),
+            runRecordOperation(applying, op),
           ),
         );
       });

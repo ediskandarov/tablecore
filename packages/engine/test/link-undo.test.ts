@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
 
 import { ConflictError, type Document, openDocument, type Table } from "@tablecore/engine";
-import type { RecordId, Seq, TableId, ValuesOf } from "@tablecore/schema";
+import type { RecordId, Seq, TableId } from "@tablecore/schema";
 import fc from "fast-check";
 
-import { rejectionOf, sequentially, stamped, testClock } from "./support.ts";
+import {
+  readOrGone,
+  rejectionOf,
+  sequentially,
+  snapshotOf,
+  stamped,
+  testClock,
+  update,
+} from "./support.ts";
 
 type Holder = "task" | "project";
 
@@ -83,27 +91,8 @@ const countArb = fc.integer({ min: 1, max: 5 });
 
 const holderArb = fc.constantFrom<Holder>("task", "project");
 
-const readOrGone = async (table: Table, id: RecordId) => {
-  try {
-    return await table.read(id);
-  } catch {
-    return "gone";
-  }
-};
-
-const snapshotOf = async ({ doc, tableOf }: Setup, ids: Record<Holder, RecordId[]>) => ({
-  schema: await doc.schema(),
-  tasks: await sequentially(ids.task, (id) => readOrGone(tableOf.task, id)),
-  projects: await sequentially(ids.project, (id) => readOrGone(tableOf.project, id)),
-});
-
-const update = async (table: Table, recordId: RecordId, values: ValuesOf) =>
-  table.apply({
-    type: "updateRecord",
-    recordId,
-    expectedVersion: (await table.read(recordId)).version,
-    values,
-  });
+const snapshotOfSetup = ({ doc, tableOf }: Setup, ids: Record<Holder, RecordId[]>) =>
+  snapshotOf(doc, { tasks: [tableOf.task, ids.task], projects: [tableOf.project, ids.project] });
 
 const writeLink = async (
   { tableOf, projects }: Setup,
@@ -234,7 +223,7 @@ describe("undo of Link writes", () => {
               task: holder === "task" ? [recordId] : [],
               project: [...projects, recordId],
             };
-            const before = await snapshotOf(setup, ids);
+            const before = await snapshotOfSetup(setup, ids);
 
             const error = await rejectionOf(() => doc.apply({ type: "undo", seq: updated.seq }));
 
@@ -246,7 +235,7 @@ describe("undo of Link writes", () => {
                 touched: [{ kind: "record", tableId: setup.tableIdOf[holder], recordId }],
               },
             });
-            expect(await snapshotOf(setup, ids)).toEqual(before);
+            expect(await snapshotOfSetup(setup, ids)).toEqual(before);
             expect(await doc.checkInvariants()).toEqual([]);
           });
         },
@@ -278,7 +267,7 @@ describe("undo of createRecord of a linked Record", () => {
               task: holder === "task" ? [written.recordId] : [],
               project: [...projects, target.recordId, written.recordId],
             };
-            const before = await snapshotOf(setup, ids);
+            const before = await snapshotOfSetup(setup, ids);
 
             const error = await rejectionOf(() => doc.apply({ type: "undo", seq: target.seq }));
 
@@ -292,7 +281,7 @@ describe("undo of createRecord of a linked Record", () => {
                 ],
               },
             });
-            expect(await snapshotOf(setup, ids)).toEqual(before);
+            expect(await snapshotOfSetup(setup, ids)).toEqual(before);
             expect(await doc.checkInvariants()).toEqual([]);
           });
         },
@@ -365,7 +354,7 @@ describe("undo that would restore a Link to a Record removed since", () => {
               task: holder === "task" ? [written.recordId] : [],
               project: [...projects, target.recordId, written.recordId],
             };
-            const before = await snapshotOf(setup, ids);
+            const before = await snapshotOfSetup(setup, ids);
 
             const error = await rejectionOf(() => doc.apply({ type: "undo", seq: cleared.seq }));
 
@@ -379,7 +368,7 @@ describe("undo that would restore a Link to a Record removed since", () => {
                 ],
               },
             });
-            expect(await snapshotOf(setup, ids)).toEqual(before);
+            expect(await snapshotOfSetup(setup, ids)).toEqual(before);
             expect(await doc.checkInvariants()).toEqual([]);
           });
         },
@@ -403,7 +392,7 @@ describe("undo that would restore a Link to a Record removed since", () => {
             task: holder === "task" ? [written.recordId] : [],
             project: [...projects, target.recordId, written.recordId],
           };
-          const before = await snapshotOf(setup, ids);
+          const before = await snapshotOfSetup(setup, ids);
 
           const error = await rejectionOf(() => doc.apply({ type: "undo", seq: unwritten.seq }));
 
@@ -417,7 +406,7 @@ describe("undo that would restore a Link to a Record removed since", () => {
               ],
             },
           });
-          expect(await snapshotOf(setup, ids)).toEqual(before);
+          expect(await snapshotOfSetup(setup, ids)).toEqual(before);
           expect(await doc.checkInvariants()).toEqual([]);
         });
       }),

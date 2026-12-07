@@ -34,7 +34,14 @@ import fc from "fast-check";
 import { z, ZodError } from "zod";
 
 import { expectedQuery, type ModelCondition } from "./queryModel.ts";
-import { rejectionOf, sequentially, untyped, untypedQuery, withTempFile } from "./support.ts";
+import {
+  recordTouch,
+  rejectionOf,
+  sequentially,
+  untyped,
+  untypedQuery,
+  withTempFile,
+} from "./support.ts";
 
 type Value = string | number | boolean | RecordId[];
 type Values = [FieldId, Value | null][];
@@ -157,7 +164,7 @@ const unknownId = 999_999;
 
 const firstPlaceholderId = 1_000_000;
 
-const createdInBatch = (expected: Touch, received: Touch) =>
+const withPlaceholderIds = (expected: Touch, received: Touch) =>
   expected.kind === "record" &&
   expected.recordId >= firstPlaceholderId &&
   received.kind === "record"
@@ -213,7 +220,7 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
       conflict.reason === "linked"
         ? conflict.touched.map((touch, index) => {
             const expected = rejection.touched[index];
-            return expected === undefined ? touch : createdInBatch(expected, touch);
+            return expected === undefined ? touch : withPlaceholderIds(expected, touch);
           })
         : [];
     expect({ conflict: { ...conflict, touched }, path: error.path }).toEqual<unknown>({
@@ -353,8 +360,8 @@ type Holding = { table: TableModel; field: LinkFieldModel };
 
 const isLinkModel = (field: FieldModel): field is LinkFieldModel => field.fieldType === "link";
 
-const liveLinkFields = (model: Model): Holding[] =>
-  model.tables
+const liveLinkFields = ({ tables }: { tables: readonly TableModel[] }): Holding[] =>
+  tables
     .flatMap((table) => table.fields.filter(isLinkModel).map((field) => ({ table, field })))
     .toSorted((a, b) => a.field.id - b.field.id);
 
@@ -772,11 +779,9 @@ const valuesOf = (scope: Scope, targets: Scope, choices: ValueChoice[], unknownK
     missing: entries
       .toSorted((a, b) => table.fields.indexOf(a.field) - table.fields.indexOf(b.field))
       .flatMap(({ field, candidate }) => {
-        if (
-          field.fieldType !== "link" ||
-          (!candidate.accepted && candidate.unknownAt === undefined)
-        )
-          return [];
+        const namesNoRecordIds =
+          field.fieldType !== "link" || (!candidate.accepted && candidate.unknownAt === undefined);
+        if (namesNoRecordIds) return [];
         const live = scope.tables.find(({ id }) => id === field.targetTableId)?.records ?? [];
         const ids = Array.isArray(candidate.input) ? candidate.input : [];
         const at = ids.findIndex((id) => !live.some((record) => record.id === id));
@@ -920,25 +925,16 @@ class UpdateRecord implements Step<Scope> {
   }
 }
 
-const linkedBy = ({ tables, table, deleting }: Scope, recordId: RecordId) => {
-  const holdings = tables
-    .flatMap((holding) =>
-      holding.fields.filter(isLinkModel).map((field) => ({ table: holding, field })),
-    )
-    .filter(({ field }) => field.targetTableId === table.id)
-    .toSorted((a, b) => a.table.id - b.table.id || a.field.id - b.field.id);
-  for (const holding of holdings) {
-    const holdingRecord = holding.table.records
-      .filter((record) => linksOf(record, holding.field).includes(recordId))
-      .filter(
-        (record) =>
-          holding.table.id !== table.id ||
-          (record.id !== recordId && !deleting.includes(record.id)),
-      )
-      .toSorted(byId)[0];
-    if (holdingRecord !== undefined) return recordTouch(holding.table.id, holdingRecord.id);
-  }
-  return undefined;
+const linkedBy = (scope: Scope, recordId: RecordId) => {
+  const { table, deleting } = scope;
+  const holder = firstHolder(
+    scope,
+    { tableId: table.id, recordId },
+    (holding) =>
+      holding.tableId === table.id &&
+      (holding.recordId === recordId || deleting.includes(holding.recordId)),
+  );
+  return holder && recordTouch(holder.holding.table.id, holder.holdingRecord.id);
 };
 
 class DeleteRecord implements Step<Scope> {
@@ -1597,12 +1593,6 @@ const runInverse = (model: Model, inverse: Inverse): Inverse => {
 
 const conflict = (seq: number, touched: Touch[]): Rejection => ({ by: "conflict", seq, touched });
 
-const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
-  kind: "record",
-  tableId,
-  recordId,
-});
-
 const versionConflict = (
   model: Model,
   target: number,
@@ -1656,35 +1646,48 @@ const linksOf = (record: RecordModel, field: FieldModel) => {
   return Array.isArray(value) ? value : [];
 };
 
-type InEntry = (tableId: TableId, recordId: RecordId) => boolean;
+type RecordKey = { tableId: TableId; recordId: RecordId };
 
-const inEntry =
-  (entry: Entry, does: "deleteRecord" | "insertRecord"): InEntry =>
-  (tableId, recordId) =>
+type Alongside = (record: RecordKey) => boolean;
+
+const alongside =
+  (entry: Entry, does: "deleteRecord" | "insertRecord"): Alongside =>
+  ({ tableId, recordId }) =>
     entry.inverse.some((inverse) => inverse.do === does && isRecordOf(inverse, tableId, recordId));
+
+const firstHolder = (
+  { tables }: { tables: readonly TableModel[] },
+  { tableId, recordId }: RecordKey,
+  deletedAlongside: Alongside,
+) => {
+  const holdings = liveLinkFields({ tables })
+    .filter(({ field }) => field.targetTableId === tableId)
+    .toSorted((a, b) => a.table.id - b.table.id || a.field.id - b.field.id);
+  for (const holding of holdings) {
+    const holdingRecord = holding.table.records
+      .filter((record) => linksOf(record, holding.field).includes(recordId))
+      .filter((record) => !deletedAlongside({ tableId: holding.table.id, recordId: record.id }))
+      .toSorted(byId)[0];
+    if (holdingRecord !== undefined) return { holding, holdingRecord };
+  }
+  return undefined;
+};
 
 const holdingRecordConflict = (
   model: Model,
   later: Entry[],
-  { tableId, recordId }: { tableId: TableId; recordId: RecordId },
-  deletedTogether: InEntry,
+  record: RecordKey,
+  deletedAlongside: Alongside,
 ) => {
-  for (const { table, field } of liveLinkFields(model)) {
-    if (field.targetTableId !== tableId) continue;
-    const holdingRecord = table.records
-      .filter((record) => linksOf(record, field).includes(recordId))
-      .filter((record) => !deletedTogether(table.id, record.id))
-      .toSorted(byId)[0];
-    if (holdingRecord === undefined) continue;
-    const seq = blame(
-      later,
-      (inverse) =>
-        wroteLink(table.id, holdingRecord.id, field.id)(inverse) ||
-        madeLive(table.id, field)(inverse),
-    );
-    return conflict(seq, [recordTouch(table.id, holdingRecord.id)]);
-  }
-  return undefined;
+  const holder = firstHolder(model, record, deletedAlongside);
+  if (holder === undefined) return undefined;
+  const { table, field } = holder.holding;
+  const { id } = holder.holdingRecord;
+  const seq = blame(
+    later,
+    (inverse) => wroteLink(table.id, id, field.id)(inverse) || madeLive(table.id, field)(inverse),
+  );
+  return conflict(seq, [recordTouch(table.id, id)]);
 };
 
 const removedRecord = (tableId: TableId, recordId: RecordId) => (inverse: Inverse) =>
@@ -1729,15 +1732,17 @@ const goneRecordConflict = (
 const goneTargetConflict = (
   model: Model,
   later: Entry[],
-  { tableId, recordId }: { tableId: TableId; recordId: RecordId },
+  { tableId, recordId }: RecordKey,
   values: Values,
-  insertedTogether: InEntry,
+  restoredAlongside: Alongside,
 ) => {
   const written = new Map(values);
   for (const field of liveTable(model, tableId).fields.filter(isLinkModel)) {
     const value = written.get(field.id);
     if (!Array.isArray(value)) continue;
-    const restored = value.filter((id) => !insertedTogether(field.targetTableId, id));
+    const restored = value.filter(
+      (id) => !restoredAlongside({ tableId: field.targetTableId, recordId: id }),
+    );
     const gone = missingIn(model, field.targetTableId, restored);
     if (gone !== undefined) return goneRecordConflict(later, { tableId, field }, [recordId], gone);
   }
@@ -1817,10 +1822,10 @@ const linkConflict = (
         later,
         inverse,
         inverse.values,
-        inEntry(entry, "insertRecord"),
+        alongside(entry, "insertRecord"),
       );
     case "deleteRecord":
-      return holdingRecordConflict(model, later, inverse, inEntry(entry, "deleteRecord"));
+      return holdingRecordConflict(model, later, inverse, alongside(entry, "deleteRecord"));
     case "renameTable":
     case "deleteField":
     case "renameField":

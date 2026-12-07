@@ -3,14 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Document, openDocument, type Table } from "@tablecore/engine";
+import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
 import {
   type CreateTableInput,
   type CreateTableResult,
   type FieldInput,
   isEngineColumn,
+  type RecordId,
+  type TableId,
   timestamp,
+  type Touch,
   urlLimit,
+  type ValuesOf,
   version,
 } from "@tablecore/schema";
 import { connect } from "@tursodatabase/database";
@@ -134,6 +138,42 @@ export const rejectionOf = async (attempt: () => Promise<unknown>) => {
   }
   throw new Error("expected a rejection");
 };
+
+export const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
+  kind: "record",
+  tableId,
+  recordId,
+});
+
+export const update = async (table: Table, recordId: RecordId, values: ValuesOf) =>
+  table.apply({
+    type: "updateRecord",
+    recordId,
+    expectedVersion: (await table.read(recordId)).version,
+    values,
+  });
+
+export const readOrGone = async (table: Table, recordId: RecordId) => {
+  try {
+    return await table.read(recordId);
+  } catch (error) {
+    if (error instanceof UnknownIdError) return "gone";
+    throw error;
+  }
+};
+
+export const snapshotOf = async (
+  doc: Document,
+  records: Record<string, readonly [Table, readonly RecordId[]]>,
+) => ({
+  schema: await doc.schema(),
+  records: Object.fromEntries(
+    await sequentially(Object.entries(records), async ([name, [table, ids]]) => [
+      name,
+      await sequentially(ids, (id) => readOrGone(table, id)),
+    ]),
+  ),
+});
 
 const anyCodePoints = fc.string({ unit: "binary" });
 
