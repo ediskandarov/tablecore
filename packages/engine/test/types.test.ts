@@ -1,6 +1,12 @@
 import { describe, expectTypeOf, test } from "bun:test";
 
-import { type Document, openDocument, type Table, type Violation } from "@tablecore/engine";
+import {
+  type Document,
+  NameTakenError,
+  openDocument,
+  type Table,
+  type Violation,
+} from "@tablecore/engine";
 import {
   type AddFieldResult,
   type Applied,
@@ -771,5 +777,20 @@ describe("SQL statements", () => {
     } finally {
       await db.close();
     }
+  });
+});
+
+describe("NameTakenError", () => {
+  test("carries a branded Name and TableId", () => {
+    const refused = new NameTakenError("field", name.parse("due"), ["name"], tableId.parse(1));
+
+    expectTypeOf(refused.kind).toEqualTypeOf<"table" | "field">();
+    expectTypeOf(refused.taken).toEqualTypeOf<Name>();
+    expectTypeOf(refused.tableId).toEqualTypeOf<TableId | undefined>();
+    expectTypeOf(refused.path).toEqualTypeOf<readonly PropertyKey[]>();
+    // @ts-expect-error a plain string is not a Name
+    expectTypeOf(new NameTakenError("table", "due")).toEqualTypeOf<NameTakenError>();
+    // @ts-expect-error a plain number is not a TableId
+    expectTypeOf(new NameTakenError("field", refused.taken, [], 1)).toEqualTypeOf<NameTakenError>();
   });
 });

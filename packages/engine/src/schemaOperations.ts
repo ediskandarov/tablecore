@@ -9,7 +9,6 @@ import {
   type FieldId,
   type FieldInput,
   type Name,
-  nameTaken,
   renameFieldResult,
   renameTableResult,
   type SchemaOperation,
@@ -19,7 +18,7 @@ import {
 import { ZodError } from "zod";
 
 import { type Changed, type SchemaChange, touched } from "./actions.ts";
-import { UnknownIdError } from "./errors.ts";
+import { NameTakenError, UnknownIdError } from "./errors.ts";
 import { createLinkTable, isColumnField, isLinkField } from "./links.ts";
 import {
   deletedColumnName,
@@ -49,8 +48,15 @@ type TableRename = Omit<SchemaOperationOf<"renameTable">, "type">;
 
 type FieldRename = Omit<SchemaOperationOf<"renameField">, "type">;
 
-const nameTakenError = (name: Name, owner: Parameters<typeof nameTaken>[2]) =>
-  new ZodError([nameTaken(["name"], name, owner)]);
+const requireFreeTableName = async (db: Sqlite, name: Name) => {
+  if (await isTableNameTaken(db, name)) throw new NameTakenError("table", name, ["name"]);
+};
+
+const requireFreeFieldName = async (db: Sqlite, tableId: TableId, name: Name) => {
+  if (await isFieldNameTaken(db, tableId, name)) {
+    throw new NameTakenError("field", name, ["name"], tableId);
+  }
+};
 
 const requireUnlinked = async (db: Sqlite, table: TableId) => {
   const holdingFieldNames = await inOrder(
@@ -82,10 +88,10 @@ const engineColumnTypes: Record<EngineColumn, Sql> = {
 };
 
 const createTable = async (db: Sqlite, op: SchemaOperationOf<"createTable">) => {
-  if (await isTableNameTaken(db, op.name)) throw nameTakenError(op.name, "Table");
   for (const [index, field] of op.fields.entries()) {
     await requireLiveTarget(db, field, ["fields", index, "targetTableId"]);
   }
+  await requireFreeTableName(db, op.name);
   const tableId = await insertTable(db, op);
   const fieldIds: FieldId[] = [];
   for (const field of op.fields) fieldIds.push(await insertField(db, tableId, field));
@@ -109,10 +115,8 @@ const createTable = async (db: Sqlite, op: SchemaOperationOf<"createTable">) => 
 
 const addField = async (db: Sqlite, op: SchemaOperationOf<"addField">) => {
   const table = await findTable(db, op.tableId);
-  if (await isFieldNameTaken(db, table.id, op.name)) {
-    throw nameTakenError(op.name, "Field of the Table");
-  }
   await requireLiveTarget(db, op, ["targetTableId"]);
+  await requireFreeFieldName(db, table.id, op.name);
   const fieldId = await insertField(db, table.id, op);
   if (isLinkField(op)) await createLinkTable(db, fieldId);
   else await db.run(sql`ALTER TABLE ${quote(table.name)} ADD COLUMN ${quote(op.name)}`);
@@ -129,7 +133,7 @@ export const renameTable = async (db: Sqlite, op: TableRename) => {
   const table = await findTable(db, op.tableId);
   const name = op.name ?? table.name;
   if (name !== table.name) {
-    if (await isTableNameTaken(db, name)) throw nameTakenError(name, "Table");
+    await requireFreeTableName(db, name);
     await db.run(sql`ALTER TABLE ${quote(table.name)} RENAME TO ${quote(name)}`);
   }
   await updateTable(db, table.id, { name, label: op.label ?? table.label });
@@ -145,9 +149,7 @@ export const renameTable = async (db: Sqlite, op: TableRename) => {
 export const renameField = async (db: Sqlite, op: FieldRename) => {
   const { table, field } = await findField(db, op.fieldId);
   const name = op.name ?? field.name;
-  if (name !== field.name && (await isFieldNameTaken(db, table.id, name))) {
-    throw nameTakenError(name, "Field of the Table");
-  }
+  if (name !== field.name) await requireFreeFieldName(db, table.id, name);
   if (name !== field.name && isColumnField(field)) {
     await db.run(
       sql`ALTER TABLE ${quote(table.name)} RENAME COLUMN ${quote(field.name)} TO ${quote(name)}`,
@@ -204,7 +206,7 @@ export const deleteField = async (db: Sqlite, seq: Seq, fieldId: FieldId) => {
 
 export const restoreTable = async (db: Sqlite, tableId: TableId) => {
   const table = await findDeletedTable(db, tableId);
-  if (await isTableNameTaken(db, table.name)) throw nameTakenError(table.name, "Table");
+  await requireFreeTableName(db, table.name);
   await markTableRestored(db, table.id);
   await db.run(
     sql`ALTER TABLE ${quote(deletedTableName(table.id))} RENAME TO ${quote(table.name)}`,
@@ -221,9 +223,7 @@ export const restoreTable = async (db: Sqlite, tableId: TableId) => {
 export const restoreField = async (db: Sqlite, tableId: TableId, fieldId: FieldId) => {
   const table = await findTable(db, tableId);
   const field = await findDeletedField(db, table.id, fieldId);
-  if (await isFieldNameTaken(db, table.id, field.name)) {
-    throw nameTakenError(field.name, "Field of the Table");
-  }
+  await requireFreeFieldName(db, table.id, field.name);
   await markFieldRestored(db, field.id);
   if (isColumnField(field)) {
     await db.run(

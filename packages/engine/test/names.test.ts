@@ -6,9 +6,13 @@ import fc from "fast-check";
 import { ZodError } from "zod";
 
 import {
+  fieldNameTaken,
   nameTail,
   notesTable,
+  rejectionOf,
   sequentially,
+  tableNameTaken,
+  takenOf,
   textWithLoneSurrogate,
   untyped,
   validName,
@@ -175,7 +179,7 @@ describe("Names and Labels", () => {
     );
   });
 
-  test("a Name already used by another Table is rejected, and the Document is unchanged", async () => {
+  test("a Name already used by another Table is refused with a NameTakenError, and the Document is unchanged", async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 1, maxLength: 5 }),
@@ -191,10 +195,12 @@ describe("Names and Labels", () => {
             if (taken === undefined) throw new Error("names is never empty");
 
             expect(
-              await issuePaths(() =>
-                doc.apply({ type: "createTable", name: taken, label: "Again", fields: [] }),
+              takenOf(
+                await rejectionOf(() =>
+                  doc.apply({ type: "createTable", name: taken, label: "Again", fields: [] }),
+                ),
               ),
-            ).toEqual([["name"]]);
+            ).toEqual(tableNameTaken(taken));
             expect(await doc.schema()).toEqual(before);
             expect(await doc.checkInvariants()).toEqual([]);
           } finally {
@@ -334,7 +340,7 @@ describe("Names and Labels", () => {
     );
   });
 
-  test("addField rejects a Name used by another Field of the Table, not of another Table", async () => {
+  test("addField refuses a Name used by another Field of the Table with a NameTakenError, not one of another Table", async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 1, maxLength: 5 }),
@@ -365,9 +371,9 @@ describe("Names and Labels", () => {
               fieldType: "text",
             } as const;
 
-            expect(await issuePaths(() => doc.apply({ ...op, tableId: mine.tableId }))).toEqual([
-              ["name"],
-            ]);
+            expect(
+              takenOf(await rejectionOf(() => doc.apply({ ...op, tableId: mine.tableId }))),
+            ).toEqual(fieldNameTaken(mine.tableId, taken));
             expect(await doc.schema()).toEqual(before);
 
             await doc.apply({ ...op, tableId: other.tableId });
@@ -445,7 +451,7 @@ describe("Names and Labels", () => {
     );
   });
 
-  test("renameTable rejects a Name used by another Table and accepts its own", async () => {
+  test("renameTable refuses a Name used by another Table with a NameTakenError and accepts its own", async () => {
     await fc.assert(
       fc.asyncProperty(fc.uniqueArray(validName, { minLength: 2, maxLength: 4 }), async (names) => {
         const doc = await openDocument(":memory:");
@@ -463,8 +469,12 @@ describe("Names and Labels", () => {
           const before = await doc.schema();
 
           expect(
-            await issuePaths(() => doc.apply({ type: "renameTable", tableId: first, name: taken })),
-          ).toEqual([["name"]]);
+            takenOf(
+              await rejectionOf(() =>
+                doc.apply({ type: "renameTable", tableId: first, name: taken }),
+              ),
+            ),
+          ).toEqual(tableNameTaken(taken));
           expect(await doc.schema()).toEqual(before);
 
           await doc.apply({ type: "renameTable", tableId: first, name: own, label: "Own" });
@@ -548,7 +558,7 @@ describe("Names and Labels", () => {
     );
   });
 
-  test("renameField rejects a Name used by another Field of the Table, not of another Table, and accepts its own", async () => {
+  test("renameField refuses a Name used by another Field of the Table with a NameTakenError, not one of another Table, and accepts its own", async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.uniqueArray(validName, { minLength: 2, maxLength: 5 }),
@@ -578,10 +588,12 @@ describe("Names and Labels", () => {
             const before = await doc.schema();
 
             expect(
-              await issuePaths(() =>
-                doc.apply({ type: "renameField", fieldId: renamed, name: taken }),
+              takenOf(
+                await rejectionOf(() =>
+                  doc.apply({ type: "renameField", fieldId: renamed, name: taken }),
+                ),
               ),
-            ).toEqual([["name"]]);
+            ).toEqual(fieldNameTaken(mine.tableId, taken));
             expect(await doc.schema()).toEqual(before);
 
             await doc.apply({ type: "renameField", fieldId: renamed, name: own, label: "Own" });

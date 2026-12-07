@@ -3,7 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { type Document, openDocument, type Table, UnknownIdError } from "@tablecore/engine";
+import {
+  type Document,
+  NameTakenError,
+  openDocument,
+  type Table,
+  UnknownIdError,
+} from "@tablecore/engine";
 import {
   type CreateTableInput,
   type CreateTableResult,
@@ -138,6 +144,40 @@ export const rejectionOf = async (attempt: () => Promise<unknown>) => {
   }
   throw new Error("expected a rejection");
 };
+
+type Taken = {
+  kind: string;
+  name: string;
+  path: readonly PropertyKey[];
+  tableId: number | undefined;
+  message: string;
+};
+
+export const takenOf = (error: unknown): Taken => {
+  if (!(error instanceof NameTakenError)) throw error;
+  const { kind, taken, path, tableId, message } = error;
+  return { kind, name: taken, path, tableId, message };
+};
+
+export const tableNameTaken = (name: string, path: PropertyKey[] = ["name"]): Taken => ({
+  kind: "table",
+  name,
+  path,
+  tableId: undefined,
+  message: "This Name is already used by another Table",
+});
+
+export const fieldNameTaken = (
+  tableId: number,
+  name: string,
+  path: PropertyKey[] = ["name"],
+): Taken => ({
+  kind: "field",
+  name,
+  path,
+  tableId,
+  message: "This Name is already used by another Field of the Table",
+});
 
 export const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
   kind: "record",
