@@ -136,6 +136,7 @@ Each Operation has its own `apply` overload, so the compiler checks Field Names 
 | 8 Referential integrity        | `link` Field type with `targetTableId`, Link Values, link tables, refusals that keep Links whole, Link invariant                    |
 | 9 Record timestamps            | clock option, `Timestamp`, `created_at` and `updated_at` on every Record, `at` on Journal entries, time invariant                   |
 | 10 Constrained text types      | `url` and `email` Field types, `Url`, `Email` and `CalendarDate` brands on reads                                                    |
+| 12 Engine on Turso             | Turso driver, every call returns a `Promise`, one queue of calls per Document, Turso's own tables ignored by invariants             |
 
 ## Testing Decisions
 

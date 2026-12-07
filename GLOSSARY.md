@@ -59,6 +59,10 @@ _Avoid_: row, item, entry
 **Value**:
 What a **Record** holds for one **Field**. A Record may hold no Value for a Field, which is different from any Value, including an empty text.
 
+**Query**:
+A read of the **Records** of one **Table**, filtered, sorted and cut into a page; it never changes the **Document** and leaves no entry in the **Journal**.
+_Avoid_: view, search, find
+
 **Normalization**:
 The documented, idempotent mapping from an accepted input to the **Value** the engine stores and returns for a **Field type**.
 _Avoid_: conversion, coercion, casting
