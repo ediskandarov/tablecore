@@ -5,6 +5,10 @@ import {
   type ColumnFieldType,
   columnFieldType,
   createRecordResult,
+  engineOperators,
+  type FieldType,
+  operators,
+  querySchemaOf,
   type RecordId,
   recordSchemaOf,
   type TableId,
@@ -25,6 +29,7 @@ import {
   notAUrl,
   realDay,
   rejectedNumber,
+  rejectionOf,
   sequentially,
   textWithLoneSurrogate,
   untyped,
@@ -328,5 +333,172 @@ describe("client and engine agree", () => {
         },
       ),
     );
+  });
+});
+
+const linkName = "linked";
+
+const plannedWithLink = plannedFields.filter(
+  (planned) =>
+    ![...planned.map(({ name }) => name), ...planned.flatMap(renamedFrom)].includes(linkName),
+);
+
+const operatorNames = [
+  ...new Set([
+    ...Object.values(operators).flatMap((ops) => Object.keys(ops)),
+    ...Object.values(engineOperators).flatMap((ops) => Object.keys(ops)),
+  ]),
+];
+
+const engineNames = ["id", "created_at", "updated_at", "version"];
+
+const queryValue = fc.oneof(
+  anyValue,
+  fc.integer({ min: 1, max: 5 }),
+  fc.array(fc.integer({ min: 0, max: 5 }), { maxLength: 3 }),
+  validTimestamp,
+  fc.constantFrom("", "a", undefined),
+);
+
+const textOperand = { eq: wellFormedText, contains: wellFormedText };
+
+const operandOf: Record<FieldType, Record<string, fc.Arbitrary<unknown>>> = {
+  text: textOperand,
+  url: textOperand,
+  email: textOperand,
+  number: Object.fromEntries(Object.keys(operators.number).map((op) => [op, acceptedNumber])),
+  date: Object.fromEntries(Object.keys(operators.date).map((op) => [op, realDay])),
+  checkbox: { eq: fc.boolean() },
+  link: { includes: fc.integer({ min: 1, max: 5 }) },
+};
+
+const columnOperands: Record<string, Record<string, fc.Arbitrary<unknown>>> = {
+  id: { in: fc.array(fc.integer({ min: 1, max: 5 }), { maxLength: 3 }) },
+  created_at: Object.fromEntries(Object.keys(operators.date).map((op) => [op, validTimestamp])),
+  updated_at: Object.fromEntries(Object.keys(operators.date).map((op) => [op, validTimestamp])),
+};
+
+const rarely = <T>(defect: fc.Arbitrary<T>) =>
+  fc.oneof({ arbitrary: fc.constant({}), weight: 8 }, { arbitrary: defect, weight: 1 });
+
+const candidateQueryOf = (planned: Planned[]) => {
+  const live: { name: string; fieldType: FieldType }[] = [
+    ...liveFields(planned),
+    { name: linkName, fieldType: "link" },
+  ];
+  const operands = [
+    ...live.map(({ name, fieldType }) => ({
+      name,
+      ops: operandOf[fieldType],
+      all: operators[fieldType],
+    })),
+    ...Object.entries(columnOperands).map(([name, ops]) => ({ name, ops, all: ops })),
+  ];
+  const names = fc.oneof(
+    fc.constantFrom(...live.map(({ name }) => name), ...engineNames),
+    unknownName(planned),
+  );
+  const fitting = fc.constantFrom(...operands).chain(({ name, ops, all }) =>
+    fc.constantFrom(...Object.keys(all)).chain((op) => {
+      const operand = ops[op];
+      return (operand === undefined ? fc.constant({}) : operand.map((value) => ({ value }))).map(
+        (value) => ({ field: name, op, ...value }),
+      );
+    }),
+  );
+  const loose = fc
+    .tuple(
+      names,
+      fc.constantFrom(...operatorNames, "like"),
+      fc.option(queryValue, { nil: undefined, freq: 4 }),
+    )
+    .map(([field, op, value]) => ({ field, op, ...(value === undefined ? {} : { value }) }));
+  const condition = fc
+    .tuple(
+      fc.oneof({ arbitrary: fitting, weight: 8 }, { arbitrary: loose, weight: 1 }),
+      rarely(fc.constant({ not: true })),
+    )
+    .map(([condition, extra]) => ({ ...condition, ...extra }));
+  const sortable = fc.constantFrom(
+    ...live.filter(({ fieldType }) => fieldType !== "link").map(({ name }) => name),
+    "id",
+    "created_at",
+    "updated_at",
+  );
+  const sortKey = fc
+    .tuple(
+      fc.oneof({ arbitrary: sortable, weight: 8 }, { arbitrary: names, weight: 1 }),
+      fc.option(fc.boolean(), { nil: undefined }),
+      rarely(fc.constant({ desc: "yes" })),
+    )
+    .map(([field, desc, defect]) => ({
+      field,
+      ...(desc === undefined ? {} : { desc }),
+      ...defect,
+    }));
+  const page = fc.record({
+    index: fc.oneof({ arbitrary: fc.nat({ max: 3 }), weight: 8 }, fc.constantFrom(-1, 0.5, "0")),
+    size: fc.oneof(
+      { arbitrary: fc.integer({ min: 1, max: 500 }), weight: 8 },
+      fc.constantFrom(0, 501, 1.5),
+    ),
+  });
+  return fc
+    .tuple(
+      fc.array(condition, { maxLength: 3 }),
+      fc.array(sortKey, { maxLength: 2 }),
+      page,
+      rarely(fc.constant({ page: undefined })),
+      rarely(fc.constantFrom({ expectedRevision: -1 }, { expectedRevision: "1" }, { limit: 1 })),
+    )
+    .map(([filter, sort, page, missing, extra]) => ({ filter, sort, page, ...missing, ...extra }));
+};
+
+const issuesOf = (error: unknown) =>
+  error instanceof ZodError ? error.issues.map(({ path, code }) => ({ path, code })) : error;
+
+describe("client and engine agree on Queries", () => {
+  test("querySchemaOf on schema() Fields and table.query accept and reject the same Queries", async () => {
+    const seen = { accepted: 0, rejected: 0 };
+    await fc.assert(
+      fc.asyncProperty(
+        plannedWithLink.chain((planned) =>
+          fc.tuple(fc.constant(planned), fc.array(candidateQueryOf(planned), { maxLength: 10 })),
+        ),
+        async ([planned, candidates]) => {
+          const { doc, table, tableId } = await buildTable(planned);
+          try {
+            await doc.apply({
+              type: "addField",
+              tableId,
+              name: linkName,
+              label: "Linked",
+              fieldType: "link",
+              targetTableId: tableId,
+            });
+            const client = querySchemaOf(await describedFields(doc, tableId));
+            const engine: { query(input: unknown): Promise<unknown> } = table;
+            for (const candidate of candidates) {
+              const checked = client.safeParse(candidate);
+              if (checked.success) {
+                seen.accepted += 1;
+                await engine.query(candidate);
+              } else {
+                seen.rejected += 1;
+                const error = await rejectionOf(() => engine.query(candidate));
+                expect({ candidate, engine: issuesOf(error) }).toEqual({
+                  candidate,
+                  engine: issuesOf(checked.error),
+                });
+              }
+            }
+          } finally {
+            await doc.close();
+          }
+        },
+      ),
+    );
+    expect(seen.accepted).toBeGreaterThan(0);
+    expect(seen.rejected).toBeGreaterThan(0);
   });
 });
