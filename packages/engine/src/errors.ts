@@ -20,6 +20,8 @@ const messageOf = (refused: Conflict) => {
       return `Record ${refused.recordId} is at Version ${refused.version}`;
     case "undo":
       return `Undo conflicts with the later entry ${refused.seq}`;
+    case "linked":
+      return `Links of other Records point at Record ${refused.recordId}`;
   }
 };
 

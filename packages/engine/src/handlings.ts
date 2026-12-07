@@ -81,6 +81,13 @@ const recordConflict = async (
   return new ConflictError({ reason: "undo", seq: changer.seq, touched: touched.record(record) });
 };
 
+const inEntry =
+  (type: "deleteRecord" | "insertRecord", { target }: Undoing) =>
+  (record: RecordRef) =>
+    target.inverse.some(
+      (action) => action.type === type && keyOf(itsRecord(action)) === keyOf(record),
+    );
+
 const containerConflict = async ({ db, target }: Undoing, tableId: TableId) => {
   const changed = await recordsChangedAfter(db, await findTable(db, tableId), target.seq);
   const latest = changed.toSorted((a, b) => b.version - a.version)[0]?.version;
@@ -160,7 +167,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     ],
     conflict: async (undoing, action) =>
       (await recordConflict(undoing, action, action.expectedVersion)) ??
-      goneTargetConflict(undoing, action, action.values),
+      goneTargetConflict(undoing, action, action.values, inEntry("insertRecord", undoing)),
     run: async (db, _, action) => {
       const table = await findTable(db, action.tableId);
       const updatedAt = await updatedAtOf(db, table, action.recordId);
@@ -181,7 +188,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     requirements: itsTable,
     conflict: async (undoing, action) =>
       (await recordConflict(undoing, action, action.expectedVersion)) ??
-      holdingRecordConflict(undoing, action),
+      holdingRecordConflict(undoing, action, inEntry("deleteRecord", undoing)),
     run: async (db, _, { tableId, recordId }) => ({
       type: "insertRecord",
       tableId,
@@ -195,7 +202,7 @@ const handlings: { [T in Action["type"]]: Handling<T> } = {
     requirements: itsTable,
     conflict: async (undoing, action) =>
       (await recordConflict(undoing, action, undefined)) ??
-      goneTargetConflict(undoing, action, action.values),
+      goneTargetConflict(undoing, action, action.values, inEntry("insertRecord", undoing)),
     run: async (db, _, { tableId, recordId, version, createdAt, updatedAt, values }) => {
       await insertRow(
         db,
