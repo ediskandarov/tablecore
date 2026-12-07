@@ -130,7 +130,7 @@ const statedRevision = z.looseObject({ expectedRevision: revision.optional() });
 
 export const runQuery = async <F extends FieldShapes>(
   db: Sqlite,
-  table: TableMetadata,
+  tableNow: () => Promise<TableMetadata>,
   input: unknown,
 ): Promise<QueryResult<F>> => {
   const current = await currentRevision(db);
@@ -138,6 +138,7 @@ export const runQuery = async <F extends FieldShapes>(
   if (stated.data?.expectedRevision !== undefined && stated.data.expectedRevision !== current) {
     throw new ConflictError({ reason: "revision", revision: current });
   }
+  const table = await tableNow();
   const query: Query = querySchemaOf(table.fields).parse(input);
   const where = whereOf(table, query.filter);
   const [row] = await db.all(

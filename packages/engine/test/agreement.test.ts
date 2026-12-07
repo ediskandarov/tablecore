@@ -33,6 +33,7 @@ import {
   sequentially,
   textWithLoneSurrogate,
   untyped,
+  untypedQuery,
   validName,
   validTimestamp,
   wellFormedText,
@@ -477,7 +478,7 @@ describe("client and engine agree on Queries", () => {
               targetTableId: tableId,
             });
             const client = querySchemaOf(await describedFields(doc, tableId));
-            const engine: { query(input: unknown): Promise<unknown> } = table;
+            const engine = untypedQuery(table);
             for (const candidate of candidates) {
               const checked = client.safeParse(candidate);
               if (checked.success) {

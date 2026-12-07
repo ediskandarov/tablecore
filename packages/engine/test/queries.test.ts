@@ -6,7 +6,14 @@ import fc from "fast-check";
 import { z, ZodError } from "zod";
 
 import { compareCodePoints, expectedQuery } from "./queryModel.ts";
-import { issuePaths, rejectionOf, sequentially, testClock, withNotes } from "./support.ts";
+import {
+  issuePaths,
+  rejectionOf,
+  sequentially,
+  testClock,
+  untypedQuery,
+  withNotes,
+} from "./support.ts";
 
 const othersTable = {
   type: "createTable",
@@ -192,10 +199,9 @@ const build = async (data: Data): Promise<Built> => {
       values: { mine: links, ...(title === undefined ? {} : { t: title }) },
     });
   }
-  const untypedTable: { query(input: unknown): Promise<unknown> } = table;
   return {
     doc,
-    query: (input) => untypedTable.query(input),
+    query: (input) => untypedQuery(table).query(input),
     records: () => sequentially(thingIds, (id) => table.read(id)),
   };
 };
@@ -314,8 +320,7 @@ describe("text compares exactly and sorts by code point", () => {
                 ? []
                 : [{ field: "title", op, value: given }];
             const q = { filter, sort: [{ field: "title", desc }], page: { index: 0, size: 500 } };
-            const untypedNotes: { query(input: unknown): Promise<unknown> } = notes;
-            expect(await untypedNotes.query(q)).toEqual({
+            expect(await untypedQuery(notes).query(q)).toEqual({
               ...expectedQuery(all, q),
               revision: 1,
             });
@@ -343,14 +348,21 @@ describe("a Query reads the Document in call order", () => {
     });
   });
 
-  test("a Query on a deleted Table rejects with UnknownIdError", async () => {
+  test("a Query on a deleted Table rejects with UnknownIdError, after a stale Revision as for apply", async () => {
     await withNotes(async (notes, doc) => {
       const [described] = (await doc.schema()).tables;
       if (described === undefined) throw new Error("notes is described");
-      await doc.apply({ type: "deleteTable", tableId: described.id });
+      const { revision } = await doc.apply({ type: "deleteTable", tableId: described.id });
       expect(await rejectionOf(() => notes.query({ page: { index: 0, size: 1 } }))).toBeInstanceOf(
         UnknownIdError,
       );
+      const stale = await rejectionOf(() =>
+        notes.query({ page: { index: 0, size: 1 }, expectedRevision: revision - 1 }),
+      );
+      expect(stale instanceof ConflictError && stale.conflict).toEqual({
+        reason: "revision",
+        revision,
+      });
     });
   });
 });
@@ -522,8 +534,7 @@ describe("an invalid Query is rejected and the Document is unchanged", () => {
       });
       const tasks = await doc.table(result.tableId);
       await tasks.apply({ type: "createRecord", values: { title: "a", estimate: 1 } });
-      const untypedTable: { query(input: unknown): Promise<unknown> } = tasks;
-      await run((input) => untypedTable.query(input), doc);
+      await run((input) => untypedQuery(tasks).query(input), doc);
     } finally {
       await doc.close();
     }

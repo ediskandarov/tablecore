@@ -218,8 +218,7 @@ export const openTable = async <F extends FieldShapes>(
           ...(await linkValuesOf(db, table.fields, id)),
         });
       }),
-    query: (query) =>
-      queue.run(() => db.transaction(async () => runQuery<F>(db, await current(), query))),
+    query: (query) => queue.run(() => db.transaction(() => runQuery<F>(db, current, query))),
     recordSchema: () => queue.run(async () => recordSchemaOf(fieldShapesOf<F>(await current()))),
   };
 };
