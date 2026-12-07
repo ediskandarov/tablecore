@@ -34,6 +34,7 @@ import {
   type Seq,
   type TableId,
   tableId,
+  type TakenName,
   type Timestamp,
   timestamp,
   type UndoResult,
@@ -58,7 +59,7 @@ const tasksTable = {
   ],
 } as const;
 
-const compileOnly = (_check: () => Promise<void>) => {};
+const compileOnly = (_check: () => unknown) => {};
 
 describe("end-to-end types", () => {
   test("a created Table carries its Fields' types into writes and reads", async () => {
@@ -781,16 +782,30 @@ describe("SQL statements", () => {
 });
 
 describe("NameTakenError", () => {
-  test("carries a branded Name and TableId", () => {
-    const refused = new NameTakenError("field", name.parse("due"), ["name"], tableId.parse(1));
+  test("carries a TakenName: a Table's Name, or a Field's Name with its TableId", () => {
+    const due = name.parse("due");
+    const notes = tableId.parse(1);
+    const refused = new NameTakenError({ kind: "field", name: due, tableId: notes }, ["name"]);
 
-    expectTypeOf(refused.kind).toEqualTypeOf<"table" | "field">();
-    expectTypeOf(refused.taken).toEqualTypeOf<Name>();
-    expectTypeOf(refused.tableId).toEqualTypeOf<TableId | undefined>();
+    expectTypeOf(refused.taken).toEqualTypeOf<TakenName>();
     expectTypeOf(refused.path).toEqualTypeOf<readonly PropertyKey[]>();
-    // @ts-expect-error a plain string is not a Name
-    expectTypeOf(new NameTakenError("table", "due")).toEqualTypeOf<NameTakenError>();
-    // @ts-expect-error a plain number is not a TableId
-    expectTypeOf(new NameTakenError("field", refused.taken, [], 1)).toEqualTypeOf<NameTakenError>();
+    expectTypeOf(refused.taken.kind).toEqualTypeOf<"table" | "field">();
+    expectTypeOf(refused.taken.name).toEqualTypeOf<Name>();
+    if (refused.taken.kind === "field") {
+      expectTypeOf(refused.taken.tableId).toEqualTypeOf<z.output<typeof tableId>>();
+    } else {
+      expectTypeOf(refused.taken).not.toHaveProperty("tableId");
+    }
+    expectTypeOf(new NameTakenError({ kind: "table", name: due })).toEqualTypeOf<NameTakenError>();
+    compileOnly(() => {
+      // @ts-expect-error a Field's taken Name needs its TableId
+      new NameTakenError({ kind: "field", name: due });
+      // @ts-expect-error a Table's taken Name has no TableId
+      new NameTakenError({ kind: "table", name: due, tableId: notes });
+      // @ts-expect-error a plain string is not a Name
+      new NameTakenError({ kind: "table", name: "due" });
+      // @ts-expect-error a plain number is not a TableId
+      new NameTakenError({ kind: "field", name: due, tableId: 1 });
+    });
   });
 });

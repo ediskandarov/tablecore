@@ -49,12 +49,12 @@ type TableRename = Omit<SchemaOperationOf<"renameTable">, "type">;
 type FieldRename = Omit<SchemaOperationOf<"renameField">, "type">;
 
 const requireFreeTableName = async (db: Sqlite, name: Name) => {
-  if (await isTableNameTaken(db, name)) throw new NameTakenError("table", name, ["name"]);
+  if (await isTableNameTaken(db, name)) throw new NameTakenError({ kind: "table", name }, ["name"]);
 };
 
 const requireFreeFieldName = async (db: Sqlite, tableId: TableId, name: Name) => {
   if (await isFieldNameTaken(db, tableId, name)) {
-    throw new NameTakenError("field", name, ["name"], tableId);
+    throw new NameTakenError({ kind: "field", name, tableId }, ["name"]);
   }
 };
 

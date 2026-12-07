@@ -125,7 +125,10 @@ type Real = {
 type Rejection =
   | { by: "zod"; paths: PropertyKey[][]; naming?: string[] }
   | { by: "unknownId"; kind?: "seq"; path?: PropertyKey[] }
-  | { by: "nameTaken"; kind: "table" | "field"; name: string; tableId?: TableId }
+  | {
+      by: "nameTaken";
+      taken: { kind: "table"; name: string } | { kind: "field"; name: string; tableId: TableId };
+    }
   | { by: "conflict"; seq: number; touched: Touch[] }
   | { by: "revision"; revision: number }
   | { by: "version"; recordId: number; version: number }
@@ -176,12 +179,13 @@ const withPlaceholderIds = (expected: Touch, received: Touch) =>
 const zod = (...paths: PropertyKey[][]): Rejection => ({ by: "zod", paths });
 const unknown: Rejection = { by: "unknownId" };
 const unknownAt = (...path: PropertyKey[]): Rejection => ({ by: "unknownId", path });
-const tableNameTaken = (name: string): Rejection => ({ by: "nameTaken", kind: "table", name });
-const fieldNameTaken = (tableId: TableId, name: string): Rejection => ({
+const tableNameTakenRejection = (name: string): Rejection => ({
   by: "nameTaken",
-  kind: "field",
-  name,
-  tableId,
+  taken: { kind: "table", name },
+});
+const fieldNameTakenRejection = (tableId: TableId, name: string): Rejection => ({
+  by: "nameTaken",
+  taken: { kind: "field", name, tableId },
 });
 const accepted = (commit: Commit, placeholder: Placeholder = () => ({})): Outcome => ({
   by: "none",
@@ -258,13 +262,8 @@ const expectRejection = (error: unknown, rejection: Rejection, prefix: PropertyK
   if (rejection.by === "nameTaken") {
     expect(error).toBeInstanceOf(NameTakenError);
     if (!(error instanceof NameTakenError)) return;
-    const { kind, taken, path, tableId } = error;
-    expect({ kind, name: taken, path, tableId }).toEqual<unknown>({
-      kind: rejection.kind,
-      name: rejection.name,
-      path: [...prefix, "name"],
-      tableId: rejection.tableId,
-    });
+    const { taken, path } = error;
+    expect({ taken, path }).toEqual<unknown>({ taken: rejection.taken, path: [...prefix, "name"] });
     return;
   }
   expect(error).toBeInstanceOf(ZodError);
@@ -449,7 +448,8 @@ class CreateTable implements Step<Model> {
         field.fieldType === "link" && !model.tables.some(({ id }) => id === field.targetTableId),
     );
     if (missing !== -1) return planOf(unknownAt("fields", missing, "targetTableId"));
-    if (model.tables.some(({ name }) => name === op.name)) return planOf(tableNameTaken(op.name));
+    if (model.tables.some(({ name }) => name === op.name))
+      return planOf(tableNameTakenRejection(op.name));
     return planOf(
       accepted(
         (applied) => {
@@ -512,7 +512,7 @@ class AddField implements Step<Model> {
       return { op, outcome: unknownAt("targetTableId") };
     }
     if (table.fields.some((other) => other.name === name)) {
-      return { op, outcome: fieldNameTaken(table.id, name) };
+      return { op, outcome: fieldNameTakenRejection(table.id, name) };
     }
     return {
       op,
@@ -554,7 +554,7 @@ class RenameTable implements Step<Model> {
       rename.name !== undefined &&
       model.tables.some((other) => other !== table && other.name === rename.name)
     ) {
-      return { op, outcome: tableNameTaken(rename.name) };
+      return { op, outcome: tableNameTakenRejection(rename.name) };
     }
     return {
       op,
@@ -599,7 +599,7 @@ class RenameField implements Step<Model> {
       rename.name !== undefined &&
       table.fields.some((other) => other !== field && other.name === rename.name)
     ) {
-      return { op, outcome: fieldNameTaken(table.id, rename.name) };
+      return { op, outcome: fieldNameTakenRejection(table.id, rename.name) };
     }
     return {
       op,

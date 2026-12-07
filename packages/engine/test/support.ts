@@ -17,6 +17,7 @@ import {
   isEngineColumn,
   type RecordId,
   type TableId,
+  takenNameMessage,
   timestamp,
   type Touch,
   urlLimit,
@@ -146,25 +147,21 @@ export const rejectionOf = async (attempt: () => Promise<unknown>) => {
 };
 
 type Taken = {
-  kind: string;
-  name: string;
+  taken: { kind: "table"; name: string } | { kind: "field"; name: string; tableId: number };
   path: readonly PropertyKey[];
-  tableId: number | undefined;
   message: string;
 };
 
 export const takenOf = (error: unknown): Taken => {
   if (!(error instanceof NameTakenError)) throw error;
-  const { kind, taken, path, tableId, message } = error;
-  return { kind, name: taken, path, tableId, message };
+  const { taken, path, message } = error;
+  return { taken, path, message };
 };
 
 export const tableNameTaken = (name: string, path: PropertyKey[] = ["name"]): Taken => ({
-  kind: "table",
-  name,
+  taken: { kind: "table", name },
   path,
-  tableId: undefined,
-  message: "This Name is already used by another Table",
+  message: takenNameMessage("table"),
 });
 
 export const fieldNameTaken = (
@@ -172,12 +169,16 @@ export const fieldNameTaken = (
   name: string,
   path: PropertyKey[] = ["name"],
 ): Taken => ({
-  kind: "field",
-  name,
+  taken: { kind: "field", name, tableId },
   path,
-  tableId,
-  message: "This Name is already used by another Field of the Table",
+  message: takenNameMessage("field"),
 });
+
+export const outcomeOf = (promise: Promise<unknown>) =>
+  promise.then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
 
 export const recordTouch = (tableId: TableId, recordId: RecordId): Touch => ({
   kind: "record",

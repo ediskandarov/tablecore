@@ -19,7 +19,7 @@ const atOperation = (index: number, error: unknown) => {
     return new UnknownIdError(error.kind, error.id, [...prefix, ...error.path]);
   }
   if (error instanceof NameTakenError) {
-    return new NameTakenError(error.kind, error.taken, [...prefix, ...error.path], error.tableId);
+    return new NameTakenError(error.taken, [...prefix, ...error.path]);
   }
   if (error instanceof ConflictError) {
     return new ConflictError(error.conflict, [...prefix, ...error.path]);

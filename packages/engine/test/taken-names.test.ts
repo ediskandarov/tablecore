@@ -1,11 +1,20 @@
 import { describe, expect, test } from "bun:test";
 
 import { ConflictError, type Document, openDocument, UnknownIdError } from "@tablecore/engine";
+import {
+  type ApplyOptions,
+  fieldId,
+  type RenameTableInput,
+  revision,
+  type SchemaOperationInput,
+  tableId,
+} from "@tablecore/schema";
 import fc from "fast-check";
 import { ZodError } from "zod";
 
 import {
   fieldNameTaken,
+  outcomeOf,
   rejectionOf,
   tableNameTaken,
   takenOf,
@@ -15,10 +24,10 @@ import {
 
 const deep = process.env["TABLECORE_DEEP_TESTS"] === "1";
 
-const notes = 1;
-const tags = 2;
-const title = 1;
-const done = 2;
+const notes = tableId.parse(1);
+const tags = tableId.parse(2);
+const title = fieldId.parse(1);
+const done = fieldId.parse(2);
 const unknownId = 999;
 
 const setup = [
@@ -53,9 +62,26 @@ const freeName = validName.filter((name) => !["notes", "tags", "title", "done"].
 
 const label = fc.constantFrom("A", "B", " Label ");
 
+const applyOne = (doc: Document, op: SchemaOperationInput, options?: ApplyOptions) => {
+  switch (op.type) {
+    case "createTable":
+      return doc.apply(op, options);
+    case "addField":
+      return doc.apply(op, options);
+    case "renameTable":
+      return doc.apply(op, options);
+    case "renameField":
+      return doc.apply(op, options);
+    case "deleteTable":
+      return doc.apply(op, options);
+    case "deleteField":
+      return doc.apply(op, options);
+  }
+};
+
 type Taking = {
   repeatable: boolean;
-  op: (name: string, label: string) => Record<string, unknown>;
+  op: (name: string, label: string) => SchemaOperationInput;
 };
 
 const takingTableName: Taking[] = [
@@ -103,22 +129,17 @@ const pair = fc.oneof(
 
 type Call = { taking: Taking; label: string; before: number | null };
 
-const relabel = { type: "renameTable", tableId: tags, label: "Relabeled" };
+const relabel: RenameTableInput = { type: "renameTable", tableId: tags, label: "Relabeled" };
 
 const inputOf = (name: string, { taking, label, before }: Call) => {
   const op = taking.op(name, label);
-  if (before === null) return { input: op, path: ["name"] };
+  if (before === null) return { apply: (doc: Document) => applyOne(doc, op), path: ["name"] };
+  const [first, ...rest] = [...Array.from({ length: before }, () => relabel), op];
   return {
-    input: { type: "batch", operations: [...Array.from({ length: before }, () => relabel), op] },
+    apply: (doc: Document) => doc.apply({ type: "batch", operations: [first, ...rest] }),
     path: ["operations", before, "name"],
   };
 };
-
-const outcomeOf = (promise: Promise<unknown>) =>
-  promise.then(
-    (value) => ({ value }),
-    (error: unknown) => ({ error }),
-  );
 
 describe("a taken Name", () => {
   test("of two Operations started at once taking one Name, the first applies and the second is refused with a NameTakenError", async () => {
@@ -127,14 +148,14 @@ describe("a taken Name", () => {
         const firstIn = inputOf(name, first);
         const secondIn = inputOf(name, second);
         const alone = await withSetup(async (doc) => {
-          await untyped(doc).apply(firstIn.input);
+          await firstIn.apply(doc);
           return doc.schema();
         });
 
         await withSetup(async (doc) => {
           const [applied, refused] = await Promise.all([
-            outcomeOf(untyped(doc).apply(firstIn.input)),
-            outcomeOf(untyped(doc).apply(secondIn.input)),
+            outcomeOf(firstIn.apply(doc)),
+            outcomeOf(secondIn.apply(doc)),
           ]);
 
           expect(applied).toHaveProperty("value");
@@ -151,7 +172,7 @@ describe("a taken Name", () => {
     );
   });
 
-  const takenBySetup = [
+  const takenBySetup: SchemaOperationInput[] = [
     { type: "createTable", name: "tags", label: "Again", fields: [] },
     { type: "addField", tableId: notes, name: "done", label: "Again", fieldType: "text" },
     { type: "renameTable", tableId: notes, name: "tags" },
@@ -163,7 +184,7 @@ describe("a taken Name", () => {
       const before = await doc.schema();
       for (const op of takenBySetup) {
         const error = await rejectionOf(() =>
-          untyped(doc).apply(op, { expectedRevision: before.revision - 1 }),
+          applyOne(doc, op, { expectedRevision: revision.parse(before.revision - 1) }),
         );
 
         expect(error instanceof ConflictError && error.conflict).toEqual<unknown>({

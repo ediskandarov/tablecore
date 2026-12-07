@@ -1,4 +1,10 @@
-import { type Conflict, conflict, type Name, type TableId } from "@tablecore/schema";
+import {
+  type Conflict,
+  conflict,
+  type TakenName,
+  takenName,
+  takenNameMessage,
+} from "@tablecore/schema";
 
 export class UnknownIdError extends Error {
   override name = "UnknownIdError";
@@ -12,21 +18,18 @@ export class UnknownIdError extends Error {
   }
 }
 
-const owners = { table: "Table", field: "Field of the Table" } as const;
-
 export class NameTakenError extends Error {
   override name = "NameTakenError";
 
-  readonly taken: Name;
+  readonly taken: TakenName;
 
   constructor(
-    readonly kind: "table" | "field",
-    name: Name,
+    taken: TakenName,
     readonly path: readonly PropertyKey[] = [],
-    readonly tableId?: TableId,
   ) {
-    super(`This Name is already used by another ${owners[kind]}`);
-    this.taken = name;
+    const parsed = takenName.parse(taken);
+    super(takenNameMessage(parsed.kind));
+    this.taken = parsed;
   }
 }
 

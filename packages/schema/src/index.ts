@@ -29,8 +29,11 @@ export {
   label,
   name,
   nameTaken,
+  takenName,
+  takenNameMessage,
   type EngineColumn,
   type Name,
+  type TakenName,
 } from "./names.ts";
 export {
   addField,

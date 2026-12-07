@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { tableId } from "./ids.ts";
+
 export const engineColumn = {
   id: "id",
   version: "version",
@@ -38,16 +40,24 @@ export const label = z
   .refine((value) => [...value].length <= 255, "A Label is at most 255 characters")
   .refine((value) => !/\p{Cc}/u.test(value), "A Label must not contain control characters");
 
-export const nameTaken = (
-  path: PropertyKey[],
-  input: string,
-  owner: "Table" | "Field of the Table",
-) =>
+export type Name = z.output<typeof name>;
+
+export const takenName = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("table"), name }),
+  z.strictObject({ kind: z.literal("field"), name, tableId }),
+]);
+
+export type TakenName = z.output<typeof takenName>;
+
+const owners = { table: "Table", field: "Field of the Table" } as const;
+
+export const takenNameMessage = (kind: TakenName["kind"]) =>
+  `This Name is already used by another ${owners[kind]}`;
+
+export const nameTaken = (path: PropertyKey[], input: string, kind: TakenName["kind"]) =>
   ({
     code: "custom",
     path,
-    message: `This Name is already used by another ${owner}`,
+    message: takenNameMessage(kind),
     input,
   }) satisfies z.core.$ZodIssueCustom;
-
-export type Name = z.output<typeof name>;

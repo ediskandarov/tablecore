@@ -71,8 +71,7 @@ const expectSameRejection = (batch: unknown, oneByOne: { index: number; error: u
   expect(batch instanceof UnknownIdError).toBe(oneByOne.error instanceof UnknownIdError);
   expect(batch instanceof NameTakenError).toBe(oneByOne.error instanceof NameTakenError);
   if (batch instanceof NameTakenError && oneByOne.error instanceof NameTakenError) {
-    const { kind, taken, tableId } = oneByOne.error;
-    expect(batch).toMatchObject({ kind, taken, tableId });
+    expect(batch.taken).toEqual(oneByOne.error.taken);
   }
   expect(pathOf(batch)).toEqual(
     pathOf(oneByOne.error).map((path) => ["operations", oneByOne.index, ...path]),

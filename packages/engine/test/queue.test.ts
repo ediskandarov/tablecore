@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Document, openDocument, type Table } from "@tablecore/engine";
+import { ClosedError, type Document, openDocument, type Table } from "@tablecore/engine";
 import { recordId, seq, tableId, timestamp } from "@tablecore/schema";
 import fc from "fast-check";
 
-import { testClock, untyped, untypedPrune, withTempFile } from "./support.ts";
+import { outcomeOf, testClock, untyped, untypedPrune, withTempFile } from "./support.ts";
 
 const deep = process.env["TABLECORE_DEEP_TESTS"] === "1";
 
@@ -108,14 +108,6 @@ const start = ({ doc, table }: Opened, c: Call): Promise<unknown> => {
   }
 };
 
-const outcomeOf = (promise: Promise<unknown>) =>
-  promise.then(
-    (value) => ({ value }),
-    (error: unknown) => ({
-      error: error instanceof Error ? { name: error.name, message: error.message } : error,
-    }),
-  );
-
 const stateOf = async ({ doc, table }: Opened) => ({
   schema: await doc.schema(),
   records: await Promise.all(
@@ -185,9 +177,7 @@ describe("close", () => {
         "done",
         "due",
       ]);
-      expect(await Promise.all(after)).toEqual(
-        after.map(() => ({ error: { name: "ClosedError", message: "The Document is closed" } })),
-      );
+      expect(await Promise.all(after)).toEqual(after.map(() => ({ error: new ClosedError() })));
 
       const reopened = await openDocument(path, { clock: testClock });
       try {
